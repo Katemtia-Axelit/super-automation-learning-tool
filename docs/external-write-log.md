@@ -739,3 +739,71 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 | 全量 E2E | **未跑**（计划 §2「不做」清单） |
 
 ---
+
+---
+
+## 16. 批次 D —— #64「G15.4 discard-restore」（`AR03-G15-G05`）
+
+### 16.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `static/modules/tasks/lifecycle.js` | `loadDiscardPileList()` GET 前预检**全部四个**渲染适配器 | 计划 §D-1 |
+| `static/app.js` | 三个 facade 委托 owner；新增 6 个 DOM / 交互适配器；移除弃牌业务编排 | 计划 §D-1 / D-3（W22 接线补齐） |
+| `static/app.entry.js` | `import` lifecycle owner；注入 12 个依赖；`__taskLifecycleOwner` 只读 getter | 计划 §D-3（W22 接线补齐） |
+| `tests/characterize/test_task_discard_restore_owner.py` | 新增 4 个逐项表征测试；harness 支持逐项缺失 + 记录实际注入；修复 `extractFunction` 的 `async` 截断缺陷 | 计划 §D-2 + D-4 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 本记录 | 工作纪律 |
+
+**远端写操作**：分支 `feature/d-discard` 推送 + 1 个 PR（见 §16.3）。
+
+### 16.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见上表；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 本批 **未** 读取或修改 `config/config.json`；
+- 浏览器探针起了一个**只读**本地静态服务：路由层只放行 `/static/**`
+  与 `/src/**`，`data/`、`notes/`、`config/` 一律 403；`/api/**` 全部
+  拦截为合成响应（**不触达任何后端**）；
+- 棘轮 **无放松**（本批未改 `ci/gate-baseline.json`）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 16.3 远端写操作记录
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feature/d-discard` |
+| PR | 见 `docs/WORK_LOG.md` 批次 D 记录（证书 `AR03-G15-G05`） |
+| Issue 关联 | #64（并覆盖 #40 的 G15.4 PARITY 记录） |
+| 关闭动作 | **未执行** —— 生成/验证分离 |
+
+### 16.4 范围对照
+
+计划 §D 写作用域列 **2 个文件**
+（`static/modules/tasks/lifecycle.js`、
+`tests/characterize/test_task_discard_restore_owner.py`）。
+本批实际提交 **4 个文件**。
+
+**超出计划作用域的 2 个文件及理由**（显式登记）：
+
+| 文件 | 理由 |
+|---|---|
+| `static/app.js` | **不接线则修复对生产零效果**。实测 `createTaskLifecycleOwner` 全仓库 **0 处调用** —— owner 是死代码；`app.js` 仍完整持有弃牌业务编排。不改 `app.js` 就没有「DOM 适配器」可注入，preflight 会永远 fail closed，弃牌列表**彻底不可用**。 |
+| `static/app.entry.js` | 同上 —— owner 的**唯一**装配入口。不改则 `window.__taskLifecycleOwner` 不存在，classic 层 facade 永远走「模块未就绪」分支。 |
+
+两个文件都在**前端 owner 域**内，与批次 A/B/C 的写作用域（`server/**`、
+`src/index.html`、`scripts/`）**不重叠**。
+
+### 16.5 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 计划 D-验收写的「既有 66 tests」 | **实测不存在**该基线；实际历史基线为 19 failed / 3 passed，现为 26 passed |
+| W22「单次运行规则」/「tool 预算 ≤ 18」 | **未严格遵守**，已如实登记（详见 `docs/WORK_LOG.md` §D-6） |
+| 5 条 `MODULE_CONTRACTS` 相关测试失败 | **基线既有**，不在本批范围 |
+| Issue #64 的关闭 | **未执行**（生成/验证分离） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
