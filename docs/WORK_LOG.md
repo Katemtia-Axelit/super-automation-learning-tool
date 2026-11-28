@@ -2228,8 +2228,29 @@ tests/characterize/test_task_delete_500_diagnostic.py
    `test_task_lifecycle_owner.cpython-312-pytest-9.1.1.pyc`（37,519 B），
    **不是** `AR03_WORKTREE_DIFF_20261127.patch`。已改。
    （教训：登记表里的每个数字都必须来自当次实测命令输出，不能来自上一轮记忆。）
+3. **计划 §F-2 的「类别」行同样只数了根目录那一层**
+   （载 `*.ps1`/`*.sh` 3 个、`*.txt` 5 个；实测各 4 个、各 7 个）
+   → 与「34 vs 36」**同一根因**。已改为**根 / 子树 / 合计**三列实测表。
 
-## F-5 红线自检
+## F-5 远端写操作（实际执行）
+
+| # | 操作 | 结果 |
+|---|---|---|
+| 1 | commit `0df02e8`（`feature/f-docs`，基于 `f28ddf0` = PR #91 tip） | ✅ |
+| 2 | push `feature/f-docs` → `origin` | ✅ |
+| 3 | **创建 PR #92**（`feature/f-docs` → `main`） | ✅ [PR #92](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/92) |
+| 4 | Issue #65 登记性评论 | ✅ [comment](https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/65#issuecomment-7244352325) |
+| 5 | Issue #69 登记性评论 | ✅ [comment](https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/69#issuecomment-7244359925) |
+| 6 | Issue #70 登记性评论 | ✅ [comment](https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/70#issuecomment-7244360473) |
+
+**PR #92 的 CI 实测**：`mechanical gates` **pass**（23s）、
+`redline scan` **pass**（14s）⇒ **全绿**。
+同批 PR #89 / #90 / #91 亦均全绿（实测 `gh pr checks`）。
+
+**未执行**：Issue #65 / #69 / #70 的**关闭**（生成/验证分离，
+由独立验证 Agent 在 CI 全绿后执行）。
+
+## F-6 红线自检
 
 本批 `git diff --name-only`：
 

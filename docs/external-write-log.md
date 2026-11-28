@@ -892,8 +892,23 @@ CASCADE，两者的数据保全含义不同）⇒ **如实登记为新缺陷，�
 | `docs/external-write-log.md` | 本节 —— #69 / #70 登记 | 计划 §F-2 / §F-4 |
 | `docs/CURRENT_PROJECT_STATE.md` | #65 / #70 结案登记 | 计划 §F-3 |
 
-**远端写操作**：分支 `feature/f-docs` 推送 + 1 个 PR；
-另在 Issue #65 留一条**登记性评论**（评论 = 外部写操作 → 记入 §18.1 表）。
+**远端写操作（实际执行记录）**：
+
+| # | 操作 | 结果 |
+|---|---|---|
+| 1 | commit `0df02e8`（分支 `feature/f-docs`，基于 `f28ddf0` = PR #91 的 tip） | ✅ |
+| 2 | push `feature/f-docs` → `origin` | ✅ |
+| 3 | **创建 PR #92**（`feature/f-docs` → `main`） | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/92 |
+| 4 | **Issue #65 登记性评论** | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/65#issuecomment-7244352325 |
+| 5 | **Issue #69 登记性评论** | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/69#issuecomment-7244359925 |
+| 6 | **Issue #70 登记性评论** | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/70#issuecomment-7244360473 |
+
+> **PR #92 的 CI 实测**：`mechanical gates` **pass**（23s）、
+> `redline scan` **pass**（14s）⇒ **全绿**。
+> 同批 PR #89 / #90 / #91 亦均全绿（实测 `gh pr checks`）。
+>
+> **未执行的远端写操作**：Issue #65 / #69 / #70 的**关闭**——
+> 依生成/验证分离，由独立验证 Agent 在 CI 全绿后执行。
 
 ### 18.2 #69 —— 证书模板（**补模板方案**）
 
@@ -1003,6 +1018,7 @@ CASCADE，两者的数据保全含义不同）⇒ **如实登记为新缺陷，�
 
 **登记位置**：`docs/CURRENT_PROJECT_STATE.md` 新条目 +
 Issue #65 的一条**登记性评论**（评论本身是外部写操作 → 已记入 §18.1）。
+评论 URL：https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/65#issuecomment-7244352325
 
 ### 18.5 本轮红线自检
 
