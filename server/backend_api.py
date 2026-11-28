@@ -2363,6 +2363,49 @@ def serve_index():
     response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return response
 
+@app.route('/api/agent-policy/status', methods=['GET'])
+def api_agent_policy_status():
+    """薄转发壳 —— Agent 策略状态端点的唯一实现是 ``agent_policy_bp``。
+
+    AR03-ROUTE-G02 / Issue #59-a：legacy 模块入口与 Factory 的路由集必须
+    **完全一致**（``tests/characterize/test_legacy_route_full_parity.py``）。
+
+    业务实现位于 ``server.services.agent_policy``（只读，fail closed）。
+    """
+    from server.services.agent_policy import (
+        default_policy_dir,
+        read_policy_status,
+    )
+
+    project_root = os.path.dirname(os.path.dirname(__file__))
+    try:
+        status = read_policy_status(default_policy_dir(project_root))
+    except Exception:  # pragma: no cover - fail closed on any surprise
+        status = {
+            "initialized": False,
+            "version": None,
+            "status": "unreadable",
+            "reason": "unexpected_error",
+        }
+    return jsonify(status)
+
+@app.route('/api/gacha/free-card/suggestion', methods=['GET'])
+def api_gacha_free_card_suggestion():
+    """薄转发壳 —— 自由卡「帮我选」端点的唯一实现是 ``gacha_bp``。
+
+    AR03-ROUTE-G02 / Issue #59-a：legacy 模块入口与 Factory 的路由集必须
+    **完全一致**。
+
+    **只读**端点：不写库、不碰 vault、不调用模型。
+    """
+    from server.services import free_card_suggest
+
+    project_root = os.path.dirname(os.path.dirname(__file__))
+    payload, status = free_card_suggest.suggest_activity(
+        free_card_suggest.resolve_policy_dir(project_root=project_root)
+    )
+    return jsonify(payload), status
+
 # ========== AI Agent 系统 ==========
 
 PROMPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'src', 'notes', 'prompts')

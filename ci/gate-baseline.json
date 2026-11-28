@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-28T13:49:31.866Z",
+  "generatedAt": "2026-11-28T14:14:35.936Z",
   "gates": {
     "module-imports": {
       "exitCode": 1,
@@ -60,11 +60,8 @@
       "exitCode": 1,
       "failures": [
         "bp 'agent': expected 9 routes, got 0",
-        "bp 'agent_policy': expected 1 routes, got 0",
         "bp 'config': expected 3 routes, got 0",
         "bp 'discard': expected 3 routes, got 0",
-        "bp 'gacha': expected 8 routes, got 6",
-        "bp 'index': expected 1 routes, got 0",
         "bp 'prompts': expected 5 routes, got 0",
         "bp 'tasks': expected 10 routes, got 9"
       ]
