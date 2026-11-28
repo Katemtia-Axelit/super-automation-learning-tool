@@ -337,4 +337,28 @@ def gacha_replace():
         conn.close()
 
 
+@gacha_bp.route("/gacha/free-card/suggestion", methods=["GET"])
+def free_card_suggestion():
+    """自由卡「帮我选」——从 **已批准** 策略的候选池里取 **一条** 建议。
+
+    AR03-ROUTE-G02 / Issue #59-a。
+
+    **只读端点**：不写库、不碰 vault、不调用模型。
+
+    成功 → ``200`` + ``{"suggestion": {"activity": "..."}, ...}``。
+    失败 → ``422`` + ``{"error": ..., "reason": "<稳定 reason code>"}``。
+
+    业务逻辑在 ``server.services.free_card_suggest``（服务层）；
+    本函数只做 **协议转换**。
+    """
+    from server.services import free_card_suggest
+
+    policy_dir = free_card_suggest.resolve_policy_dir(
+        project_root=current_app.config.get("_project_root"),
+        override=current_app.config.get("_agent_policy_dir"),
+    )
+    payload, status = free_card_suggest.suggest_activity(policy_dir)
+    return jsonify(payload), status
+
+
 __all__ = ["gacha_bp"]

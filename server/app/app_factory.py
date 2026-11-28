@@ -3,7 +3,9 @@
 设计原则（来自 docs/ARCHITECTURE_REDESIGN_2026-08-16.md §3 选定方案 C）：
 - 后端 = Blueprint + Application Factory + Service/Repository 分层
 - Phase 1 范围：注册 3 个 BP（tasks_bp / gacha_bp / tags_bp）+ 7 个 ensure_* schema
-- 其余 9 个 BP（state/schedule/feedback/timer/knowledge/config/prompts/agent/discard）保留在 backend_api.py
+- Phase 2 已注册：state/schedule/feedback/timer/knowledge（5 个）
+- AR03-ROUTE-G02（Issue #59-a）已注册：index_bp / agent_policy_bp
+- 仍未接线的 stub BP（config/prompts/agent/discard）保留在 backend_api.py
 - 入口仍可用 `python server/backend_api.py`（legacy 兼容，36/36 E2E 不受影响）
 - 本工厂是**可选**入口；测试/Phase 2 可用 `create_app()` 装配新实例
 """
@@ -22,6 +24,30 @@ from server.blueprints.timer_bp import timer_bp  # Phase 2 / Todo 4
 from server.blueprints.schedule_bp import schedule_bp  # Phase 2 / Todo 2
 from server.blueprints.knowledge_bp import knowledge_bp  # Phase 2 / Todo 5
 from server.blueprints.feedback_bp import feedback_bp  # Phase 2 / Todo 3
+# AR03-ROUTE-G02 / Issue #59-a：注册此前未接线的真 Blueprint。
+# * index_bp —— 首页 `/` 的唯一提供者（接管 legacy 的 api_index）。
+# * agent_policy_bp —— 只读的 Agent 策略状态端点。
+# 自由卡的「帮我选」端点挂在 gacha_bp 上（`/api/gacha/free-card/suggestion`）。
+from server.blueprints.index_bp import index_bp
+from server.blueprints.agent_policy_bp import agent_policy_bp
+
+
+#: 本工厂注册的 **全部** Blueprint（顺序即注册顺序）。
+#:
+#: 契约测试 ``test_factory_bootstrap.py`` 要求 ``server.blueprints.__all__``
+#: 与本清单一致 —— 「注册了什么」必须是 **显式** 的事实，不能靠读代码猜。
+REGISTERED_BLUEPRINTS = (
+    tasks_bp,
+    gacha_bp,
+    tags_bp,
+    state_bp,
+    timer_bp,
+    schedule_bp,
+    knowledge_bp,
+    feedback_bp,
+    index_bp,
+    agent_policy_bp,
+)
 
 
 def create_app(config=None):
@@ -46,6 +72,10 @@ def create_app(config=None):
     app.config["_db_path"] = cfg["_db_path"]
     app.config["_notes_dir"] = cfg["_notes_dir"]
     app.config["_project_root"] = cfg["_project_root"]
+    # AR03-ROUTE-G02：Agent 策略目录可被 cfg 覆盖（测试注入合成目录）。
+    # 缺省时各 Blueprint 自行回退到 ``<project_root>/data/agent-policy``。
+    if cfg.get("_agent_policy_dir"):
+        app.config["_agent_policy_dir"] = cfg["_agent_policy_dir"]
 
     conn = get_db_connection(cfg)
     try:
@@ -67,6 +97,9 @@ def create_app(config=None):
     app.register_blueprint(schedule_bp)  # Phase 2 / Todo 2 (8 endpoints)
     app.register_blueprint(knowledge_bp)  # Phase 2 / Todo 5 (9 endpoints)
     app.register_blueprint(feedback_bp)  # Phase 2 / Todo 3 (3 endpoints)
+    # AR03-ROUTE-G02 / Issue #59-a：此前未接线的真 Blueprint。
+    app.register_blueprint(index_bp)               # GET /
+    app.register_blueprint(agent_policy_bp)        # GET /api/agent-policy/status
 
     # M4: preserve remaining legacy-only HTTP routes during Factory cutover.
     # These adapters can be removed one module at a time after independent migration.

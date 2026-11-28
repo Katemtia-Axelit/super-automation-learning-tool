@@ -40,7 +40,10 @@ import sqlite3
 # 断言强度只增不减（原先只查 3 个 BP，现在查 14 个）。
 EXPECTED_ROUTE_COUNTS = {
     "tasks": 10,       # + GET /api/dependencies（Stage 2 归入 tasks 域）
-    "gacha": 8,        # + pools-detail / statistics / replace（Stage 3）
+    # AR03-ROUTE-G02（Issue #59-a）：抽卡域补齐 ``free-card/suggestion``
+    # （只读的「帮我选」端点）。``multi-draw`` **不实现**（产品语义未定，
+    # 见 PLAN_AR03_GAP_ISSUES.md §3 B-b-4 / 开放问题 Q2）⇒ 7 而非 8。
+    "gacha": 7,
     "tags": 4,         # GET / POST / DELETE-id / batch
     "discard": 3,      # GET pile / POST restore / POST move-to-discard
     "config": 3,       # GET config / POST config-save / GET export（Stage 5）

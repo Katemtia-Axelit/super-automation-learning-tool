@@ -781,3 +781,161 @@ docs/WORK_LOG.md
 **无** 重建表 —— 符合计划 A-7 的硬停止条件。
 
 ---
+
+---
+
+## 2026-11-28 · 批次 B-a（AR03-ROUTE-G02 / Issue #59-a）
+
+分支：`feature/b-a-register-blueprints`（基线 `main` @ `e38e20d`）
+
+### B-a-0 先修正基线认知：HEAD 的真实状态
+
+进入 B-a 前先在 **干净的 HEAD**（`e38e20d`）上跑了一遍全量门禁与
+characterize 套件，得到 **真实** 基线（此前计划 §3.1 记录的 47 条门禁
+失败仍然成立，但 characterize 套件的失败数此前 **没有** 被记录）：
+
+| 口径 | HEAD 实测 |
+|---|---|
+| `node scripts/ci/gate_ratchet.js --check` | exit 0，47 条已记录失败 |
+| `p0-cleanup` 门禁 | 8 条失败 |
+| `pytest tests/characterize`（排除既有 collection error） | **514 failed / 1241 passed / 72 errors** |
+| `tests/characterize/test_legacy_route_full_parity.py` | **1 failed**（`/api/agent-policy/status` 在 Factory 中缺失） |
+
+⇒ 「B-a 之前 `legacy_route_full_parity` 已经是红的」这一事实，
+本身就是 Issue #59-a 的 **可机械验证证据**：`agent_policy_bp` 与
+`index_bp` 是真 Blueprint，但 **从未被 `create_app()` 注册**。
+
+### B-a-1 注册 `index_bp` + `agent_policy_bp`
+
+`server/app/app_factory.py`：
+
+* 新增 `from server.blueprints.index_bp import index_bp` 与
+  `from server.blueprints.agent_policy_bp import agent_policy_bp`；
+* 新增 **显式** 的 `REGISTERED_BLUEPRINTS` 元组（注册顺序即事实），
+  契约测试 `test_factory_bootstrap.py::test_blueprints_all_matches_registered_blueprints`
+  依赖它 —— 该测试在 HEAD 上因为 `REGISTERED_BLUEPRINTS` **不存在**而红，
+  现在这一条转绿；
+* `create_app()` 内新增两行 `app.register_blueprint(...)`；
+* 新增 `app.config["_agent_policy_dir"]` 的 **可选** 注入
+  （cfg 缺省时不写这个键 ⇒ 各 Blueprint 自行回退到
+  `<project_root>/data/agent-policy`）。
+
+### B-a-2 补 `GET /api/gacha/free-card/suggestion`
+
+* 新增 `server/services/free_card_suggest.py`（**服务层**）：
+  复用既有的 `server/services/free_card_policy.py`
+  （`read_free_card_policy` / `suggest_free_card_activity`），
+  **不重新实现**策略解析；
+* `server/blueprints/gacha_bp.py` 新增
+  `@gacha_bp.route("/gacha/free-card/suggestion", methods=["GET"])`，
+  只做协议转换（`resolve_policy_dir` → `suggest_activity` → `jsonify`）；
+* `server/backend_api.py` 新增两个 **薄转发壳**
+  （`/api/agent-policy/status` 与 `/api/gacha/free-card/suggestion`）——
+  legacy 模块入口与 Factory 的路由集必须 **完全一致**
+  （`tests/characterize/test_legacy_route_full_parity.py`）。
+
+**契约来源**（不是猜的）：`static/app.js` L1430–1464 与
+`static/modules/free-card/index.js` L209–243 的消费逻辑 **逐字一致** ——
+读 `data.suggestion.activity`（必须是字符串）→ trim → 空则提示 →
+长度 > 200 拒绝 → 含控制字符拒绝 → **只** 写入活动输入框。
+
+**失败语义**：策略缺失 / 未批准 / 候选为空 → `422` +
+稳定的 `reason` code（`free_card_policy.py` 的 4 个常量）。
+**绝不** 编造活动、**绝不** 回落内置想象的活动列表。
+
+**只读**：不写库、不写知识库目录、不调用模型（测试里有快照断言）。
+
+### B-a-3 `verify_p0_cleanup.py` 期望值同步
+
+| BP | HEAD 期望 / 实测 | B-a 后期望 / 实测 |
+|---|---|---|
+| `index` | 1 / **0** | 1 / **1** ✅ |
+| `agent_policy` | 1 / **0** | 1 / **1** ✅ |
+| `gacha` | 8 / **6** | **7** / **7** ✅ |
+| `tasks` | 10 / 9 | 10 / 9（不变，B-b 作用域） |
+| `config`/`prompts`/`agent`/`discard` | 3~9 / **0** | 不变（B-b 作用域） |
+
+`gacha` 从 8 改成 **7**：本批只补 `free-card/suggestion`；
+`multi-draw` **不实现**（产品语义未定 ⇒ 计划 §3 B-b-4 / 开放问题 Q2），
+故期望值按「已实现的事实」下调，**不是** 弱化断言。
+
+### B-a-4 新增行为特征测试
+
+新增 `tests/characterize/test_free_card_suggestion_endpoint.py`（**12 条**）：
+
+* 路由被 Factory 注册；
+* 策略缺失 → 422 + `policy_not_initialized`；
+* 未批准策略 → 422（`approved_by_user=False` 即不可用）；
+* 已批准策略 → 200 + `suggestion.activity` 是非空字符串 + `candidate_count`；
+* 候选为空 → 422 + `..._candidates_missing`；
+* **端点不写库**（调用前后合成库的表与行数快照完全一致）；
+* **不打开受保护路径**（DB 路径不含 `task_publisher.db`；
+  知识库目录不在项目根；策略目录在合成根内）；
+* `free_task_bp` **不得**被注册（工厂型 + fail-closed 契约仍成立：
+  缺 `authorizer` → `TypeError`）。
+
+> ⚠️ 踩坑记录：初版测试把策略目录指向
+> `_PROJECT_ROOT / "data" / "agent-policy"`，导致 `create_app()` 在
+> **受保护的 `data/` 树**下创建了 `data/data/` 与 `data/vault/`。
+> 已 **立即** 修正为「策略目录一律在 `TemporaryDirectory` 内」，
+> 并把误建的目录 **带外移出** `data/`（移至
+> `D:\tmp\ar03-gap-issues\cleanup\`）。`data/` 树已恢复到本批开始前
+> 的状态（`git status data/` 为空）。**教训**：任何指向
+> `data/` 的路径都必须先确认是 **只读** 的。
+
+### B-a-5 棘轮变化（逐门禁）
+
+| 门禁 | HEAD | B-a 后 | 方向 |
+|---|---|---|---|
+| `module-imports` | 33 | 33 | 不变 |
+| `css-architecture` | 3 | 3 | 不变（#60 范围，本轮不做） |
+| `layout-utility-conflicts` | 0 | 0 | 不变 |
+| `schema-consistency` | 0 | 0 | 不变 |
+| **`p0-cleanup`** | **8** | **5** | **↓ 3** |
+| `gacha-golden` | 0 | 0 | 不变 |
+| `pytest-collection` | 1 | 1 | 不变 |
+
+`p0-cleanup` 消失的 3 条：
+
+```
+- bp 'agent_policy': expected 1 routes, got 0
+- bp 'gacha': expected 8 routes, got 6
+- bp 'index': expected 1 routes, got 0
+```
+
+收紧命令：`node scripts/ci/gate_ratchet.js --update --only p0-cleanup`
+（`ci/gate-baseline.json` 的变化在 PR 中显式可见）。
+
+### B-a-6 characterize 套件对比（同一命令，同一解释器）
+
+| 口径 | HEAD | B-a 后 | 差 |
+|---|---|---|---|
+| failed | 514 | **502** | **−12** |
+| passed | 1241 | **1265** | **+24** |
+| errors | 72 | 72 | 0 |
+| skipped | 12 | 12 | 0 |
+
+⇒ **零回归**（failed 减少、errors 不变）。新增的 pass 来自
+`test_legacy_route_full_parity.py`（5 条，HEAD 上 1 红）与
+`test_free_card_suggestion_endpoint.py`（12 条新增）。
+
+### B-a-7 红线自检
+
+本批 `git diff --name-only`：
+
+```
+ci/gate-baseline.json
+scripts/verify_p0_cleanup.py
+server/app/app_factory.py
+server/backend_api.py
+server/blueprints/gacha_bp.py
+server/services/free_card_suggest.py   (新增)
+tests/characterize/test_free_card_suggestion_endpoint.py   (新增)
+docs/WORK_LOG.md
+docs/external-write-log.md
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+
+---

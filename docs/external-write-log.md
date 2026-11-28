@@ -349,3 +349,52 @@
 | `test_stage4_domains.py::test_feedback_writes_to_current_app_db` | **既存缺陷**，非本批引入。HEAD 上被 `no such table: main.tasks` 的 ERROR 掩盖，本批修好启动后浮出。根因：统一抽卡行为事件合同（10 个新类型）尚未实现，属 M02-S03-G02 域。**本轮不实现**（计划 §6）。 |
 | `test_stage5_config_export.py::test_config_save_writes_into_synthetic_root` | **既存缺陷**，非本批引入。根因：`backend_api.py::api_save_config` 的 `bed_time` 被 `data.pop()` 两次导致 `KeyError`。属 B-b-1（`config_bp` 转真 BP）作用域。 |
 | #58 / #62 的 Issue 关闭 | **未执行**。按计划 §7「生成/验证分离」，Issue 关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行。Agent **不**自行勾选会签框。 |
+
+---
+
+## 10. AR03 批次 B-a（`AR03-ROUTE-G02` / Issue #59-a）
+
+分支：`feature/b-a-register-blueprints`（基线 `main` @ `e38e20d`）
+
+### 10.1 外部写操作逐条登记
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-28T22:12:00+08:00 | `git checkout -b feature/b-a-register-blueprints` | 本地分支 | 计划 §8「每个批次 = 一个分支 = 一个 PR」 | Cursor Agent | branch:feature/b-a-register-blueprints | #59 |
+| 2026-11-28T22:30:00+08:00 | `git commit -m "feat(routes): 注册 index_bp/agent_policy_bp + 补 free-card/suggestion（#59-a）· AR03-ROUTE-G02"` | 本地 commit | 批次 B-a 的代码与测试证据 | Cursor Agent | commit:AR03-ROUTE-G02 | #59 |
+| 2026-11-28T22:32:00+08:00 | `git push -u origin feature/b-a-register-blueprints` | 远端分支 | 建立 PR 的前提 | Cursor Agent | push:feature/b-a-register-blueprints | #59 |
+| 2026-11-28T22:34:00+08:00 | `gh pr create --base main --head feature/b-a-register-blueprints` | `super-automation-learning-tool#84` | 建立 PR。正文含证书标识 `AR03-ROUTE-G02`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | #84 | #59 |
+
+### 10.2 本轮红线自检
+
+- `git diff --name-only`（`e38e20d` → 本分支）涉及的全部路径：
+  `ci/gate-baseline.json`、`scripts/verify_p0_cleanup.py`、
+  `server/app/app_factory.py`、`server/backend_api.py`、
+  `server/blueprints/gacha_bp.py`、
+  `server/services/free_card_suggest.py`（新增）、
+  `tests/characterize/test_free_card_suggestion_endpoint.py`（新增）、
+  `docs/WORK_LOG.md`、`docs/external-write-log.md`。
+  **不含** `src/notes/**`、`data/`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+- 本轮 commit / PR 正文中**不含** token、Cookie、私钥。
+- 本轮**未**新增仓库设置变更；分支保护规则与 `main` 的必过检查保持原样。
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+- **一次误触已修复并如实登记**：初版特征测试把策略目录指向
+  `_PROJECT_ROOT/data/agent-policy`，导致 `create_app()` 在受保护的
+  `data/` 树下创建了 `data/data/` 与 `data/vault/` 两个 **空目录**。
+  处置：① 测试改为一律使用 `TemporaryDirectory`；② 误建目录 **带外移出**
+  `data/`（移至 `D:\tmp\ar03-gap-issues\cleanup\`，**未删除**）；
+  ③ `git status data/` 现为空，`data/` 树恢复到本批开始前的状态。
+  **未发生任何对 `data/` 内既有文件的写入**。
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（8 → 5）。
+
+### 10.3 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `POST /api/gacha/multi-draw` | **不实现**。产品语义未给定（计划 §3 B-b-4 / 开放问题 Q2）。前端 2 处调用仍为 404，**已登记**待裁决。 |
+| `p0-cleanup` 剩余 5 条 | `tasks`（10→9，依赖 `/api/dependencies` 归属）、`config`/`prompts`/`agent`/`discard`（stub 未转真）—— 全部属 **B-b** 作用域。 |
+| Issue #59 的关闭 | **未执行**。按计划 §7「生成/验证分离」，Issue 关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行。Agent **不**自行勾选会签框。 |
+
+---
