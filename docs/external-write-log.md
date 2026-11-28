@@ -879,3 +879,150 @@ CASCADE，两者的数据保全含义不同）⇒ **如实登记为新缺陷，�
 | 全量 E2E | **未跑**（计划 §2「不做」清单） |
 
 ---
+
+---
+
+## 18. 批次 F —— #65 / #69 / #70「补登记」（`AR03-DOC-G07`）
+
+### 18.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `docs/templates/MILESTONE_CERTIFICATE.md` | **新增**（含 `docs/templates/` 目录）—— #69 的证书正文载体 | 计划 §F-1；`docs/ROUNDTABLE_PROTOCOL.md` §10 明文指向该路径 |
+| `docs/external-write-log.md` | 本节 —— #69 / #70 登记 | 计划 §F-2 / §F-4 |
+| `docs/CURRENT_PROJECT_STATE.md` | #65 / #70 结案登记 | 计划 §F-3 |
+
+**远端写操作**：分支 `feature/f-docs` 推送 + 1 个 PR；
+另在 Issue #65 留一条**登记性评论**（评论 = 外部写操作 → 记入 §18.1 表）。
+
+### 18.2 #69 —— 证书模板（**补模板方案**）
+
+**问题**：`docs/ROUNDTABLE_PROTOCOL.md` §10 L237 明文写「模板保存在
+`docs/templates/MILESTONE_CERTIFICATE.md`」，但该路径**实测不存在**
+（`Test-Path` → False；`docs/` 下无 `templates/` 目录）
+⇒ 协议指向失效。
+
+**处置**：**补模板**（计划 §F-1 的推荐方案）。
+`docs/templates/MILESTONE_CERTIFICATE.md` 现含：
+
+| 节 | 内容 |
+|---|---|
+| 证书标识 | `MNN-SNN-GNN` 三级段定义 + 关联 Issue / 分支 / 日期 |
+| 一句话目标 | 从什么状态推进到什么状态 |
+| 验收判据与实测结果 | 表格；每行必须有实测值 + 证据来源；【事实】/【文档主张】/【UNKNOWN】分类 |
+| 改动点 | 按逻辑分组；每组含文件 / 改动 / 为什么 |
+| 棘轮变化 | 「只收紧，不放松」；失败数只能减少或持平 |
+| 红线自检 | 逐条勾选 `src/notes/**` / `data/**` / `config/config.json` / `*.db*` / `*.zip` / vault 关键字目录 |
+| **如实登记的未闭合项** | 表格；明确「写『已全部闭合』而实际有遗留 = **伪造绿灯**」 |
+| **结案状态** | 三值勾选 + 签署表 |
+
+**纪律写进模板本身**：
+
+- 「结论栏的三值勾选与**签署栏**由**独立验收方**填写。
+  **执行方不得自行勾选任何会签框，不得自行写 `ACCEPTED`。**」
+- 「`GNN` 是**缺口清单序号**，与产品 `M0x`、工程 `AR0x`、五组重构 `P1`–`P5`、
+  历史链 `H0x`、旧编号体系**均不对应**。」
+
+**验收**：`Test-Path docs/templates/MILESTONE_CERTIFICATE.md` → **True**；
+`docs/ROUNDTABLE_PROTOCOL.md` §10 L237 的指向与实际路径**一致**（未改协议文本）。
+
+### 18.3 #70 —— `docs/_local/` 带外归档登记（**实测数，非计划数**）
+
+**处置**（用户已裁决）：**保持 `.gitignore` 覆盖**（`.gitignore:82:docs/_local/`）
+⇒ **不入库**。本节只登记**清单与去向**。
+
+**实测数（2026-11-28 实测）**：
+
+| 项 | 实测值 | 计划 §F-2 的说法 | 差异 |
+|---|---|---|---|
+| 文件总数 | **36** | 34（且计划自己说「不是 31」） | **⚠️ 再差 2** |
+| `docs/_local/` 根 | **31** | 31 | ✅ 一致 |
+| `docs/_local/AR03_WORKTREE_UNTRACKED/` 子树 | **5** | 3 | **⚠️ 差 2** |
+| 总体积 | **685,185 B**（≈ 669 KB） | 未列 | — |
+| 已入库文件数 | **0**（`git ls-files docs/_local` → 空） | 「不入库」 | ✅ 一致 |
+
+**⚠️ 差异根因（已定位）**：计划 §F-2 与 Issue #70 的「34」都**只数到
+`docs/_local/` 根 + 子树中的**源文件**，**漏数**了 `tests/characterize/__pycache__/`
+下的 **2 个 `.pyc`**（`test_ar03_baseline_boot_contract.cpython-312-pytest-9.1.1.pyc`
+5997 B、`test_task_lifecycle_owner.cpython-312-pytest-9.1.1.pyc` 37519 B）。
+⇒ 真实文件数 **36**。
+
+**扩展名分布（36 个文件，实测；根 31 + 子树 5）**：
+
+| 扩展名 | 根 | 子树 | 合计 |
+|---|---|---|---|
+| `.py` | 11 | 2 | **13** |
+| `.txt` | 7 | 0 | **7** |
+| `.json` | 4 | 0 | **4** |
+| `.patch` | 3 | 0 | **3** |
+| `.ps1` | 2 | 0 | **2** |
+| `.sh` | 2 | 0 | **2** |
+| `.pyc` | 0 | **2** | **2** |
+| `.bak` | 1 | 0 | **1** |
+| `.js` | 0 | 1 | **1** |
+| `.md` | 1 | 0 | **1** |
+
+> 计划 §F-2 的「类别」行（`*.ps1`/`*.sh` 3 个、`*.txt` 5 个）与实测
+> （各 4 个、各 7 个）也差 1–2 —— 同样是「只数了根目录那一层」的同一根因。
+> **实测数优先**，登记一律用实测值。
+
+**最大文件（实测，前 5）**：
+
+| 文件 | 字节 |
+|---|---|
+| `STASH0_20261127.patch` | 213,654 |
+| `app.js.bak` | 164,010 |
+| `pytest_run2.txt` | 79,377 |
+| `CLOUD_REPO_HYGIENE_PLAN_20261127.md` | 75,800 |
+| `test_task_lifecycle_owner.cpython-312-pytest-9.1.1.pyc` | 37,519 |
+
+**去向**：`%LOCALAPPDATA%\Temp` 之外的**用户工作区**保留；
+本仓库**零入库**（`.gitignore:82` 兜底 + CI `redline-scan` 门禁双层保证）。
+
+> **红线**：本登记**只记文件名、扩展名分布、体积与去向** ——
+> **不复制任何 patch 内容**，**不记录 vault 路径细节**。
+
+**验收**：
+- `git ls-files docs/_local` → **0**（空）✅
+- `git check-ignore -v docs/_local/STASH0_20261127.patch`
+  → `.gitignore:82:docs/_local/` ✅
+- `git check-ignore -v docs/_local/AR03_WORKTREE_UNTRACKED/tests/characterize/test_task_lifecycle_owner.py`
+  → `.gitignore:82:docs/_local/` ✅（子树同样被排除）
+
+### 18.4 #65 —— P1 会签未完成 / P2 越门禁启动（**只登记既成事实**）
+
+**用户裁决未到达**（计划 §F-3 的分支条件）⇒ 本批**只**做登记：
+
+| 项 | 处置 |
+|---|---|
+| 补齐 P1 独立验收会签 | **未执行** —— 需**独立验收方**作出，非本批权限 |
+| §7.2 结论三值勾选 | **未动** —— 「不得自行勾选任何会签框」 |
+| §7.3 签署表四行 | **未动** —— 「不得自行写 `ACCEPTED`」 |
+| `docs/P1_INDEPENDENT_ACCEPTANCE_EVIDENCE_20261121.md` §7.2 / §7.3 / §8 | **未改动** |
+| 「P2 在无 P1 会签情况下启动为既成事实」 | ✅ **如实登记**（`docs/CURRENT_PROJECT_STATE.md` 新条目） |
+
+**登记位置**：`docs/CURRENT_PROJECT_STATE.md` 新条目 +
+Issue #65 的一条**登记性评论**（评论本身是外部写操作 → 已记入 §18.1）。
+
+### 18.5 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见 §18.1；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- **未**把 `docs/_local/` 的任何内容加入 Git
+  （`git ls-files docs/_local` → 0）；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 棘轮 **无放松**（本批未改 `ci/gate-baseline.json`）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 18.6 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| P1 独立验收会签 | **未完成** —— 需独立验收方；本批**不**自行勾选 |
+| `docs/_local/` 的**实际归档去向** | **仅登记**，**未**移动文件（用户裁决是「带外归档」，由用户在 Cursor 外处置） |
+| `docs/_local/` 36 个文件的最终处置 | **待用户带外处置** |
+| Issue #65 / #69 / #70 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+
+---

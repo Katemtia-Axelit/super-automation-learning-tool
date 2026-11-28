@@ -2157,3 +2157,92 @@ tests/characterize/test_task_delete_500_diagnostic.py
 合成根只含 `server/**` 的 `.py` + 合成 `config/config.json` + 合成 DB。
 
 ---
+
+---
+
+# 批次 F —— #65 / #69 / #70 补登记（`AR03-DOC-G07`，2026-11-28）
+
+## F-0 分支与边界
+
+- 分支：`feature/f-docs`
+- 依据：`PLAN_AR03_GAP_ISSUES.md` §F（3 文件）
+- 写入边界：`docs/templates/MILESTONE_CERTIFICATE.md`（新增）、
+  `docs/CURRENT_PROJECT_STATE.md`、`docs/external-write-log.md`、`docs/WORK_LOG.md`
+- **未**执行：P1 会签勾选（§7.2/§7.3）、`docs/_local/` 文件移动、
+  Issue #65/#69/#70 的关闭动作
+
+## F-1 #69 —— 补里程碑证书模板
+
+**发现**：`docs/ROUNDTABLE_PROTOCOL.md` §10 L237 指向
+`docs/templates/MILESTONE_CERTIFICATE.md`，但该路径**实测不存在**
+（`docs/` 下无 `templates/` 目录）⇒ 协议指向失效。
+
+**处置**：新增 `docs/templates/MILESTONE_CERTIFICATE.md`，按
+`ROUNDTABLE_PROTOCOL.md` §10 与 `AGENTS.md` 的要求编制，含
+`MNN-SNN-GNN` 标识、验收判据与实测结果表（含
+【事实】/【文档主张】/【UNKNOWN】三分类）、改动点、棘轮变化、
+红线自检、**如实登记的未闭合项**、结案状态与签署表。
+
+模板内写明的纪律：**执行方不得自行勾选任何会签框、不得自行写 `ACCEPTED`**；
+`GNN` 为缺口清单序号，不与 `M0x`/`AR0x`/`P1`–`P5`/`H0x` 对应。
+
+**验收**：`Test-Path docs/templates/MILESTONE_CERTIFICATE.md` → **True**。
+
+## F-2 #70 —— `docs/_local/` 带外归档登记（**实测数**）
+
+用户裁决：保持 `.gitignore` 覆盖 ⇒ 不入库，只登记清单与去向。
+
+**实测（2026-11-28）**：**36** 个文件 = 根 **31** + `AR03_WORKTREE_UNTRACKED/`
+子树 **5**；总体积 **685,185 B**；`git ls-files docs/_local` → **0**（空）。
+
+**⚠️ 差异定位**：计划 §F-2 与 Issue #70 的「34」只数了源文件，
+**漏数** `tests/characterize/__pycache__/` 下的 **2 个 `.pyc`**
+（5,997 B + 37,519 B）。⇒ 真实数 **36**。这是本批唯一的计划数字修正。
+
+**扩展名分布（实测）**：`.py` 13（根 11 + 子树 2）、`.txt` 7、`.json` 4、
+`.patch` 3、`.ps1` 2、`.sh` 2、`.pyc` 2、`.bak` 1、`.js` 1、`.md` 1。
+
+> 计划 §F-2 的类别行（`*.ps1`/`*.sh` 3 个、`*.txt` 5 个）与实测也差 1–2 ——
+> **同一根因**（只数了根目录那一层）。实测数优先。
+
+**红线**：只登记文件名 / 扩展名 / 体积 / 去向；**不复制任何 patch 内容**，
+**不记录 vault 路径细节**。
+
+**验收**：`git check-ignore -v` 对根文件与子树文件均命中
+`.gitignore:82:docs/_local/`；`git ls-files docs/_local` → 0。
+
+## F-3 #65 —— P2 无 P1 会签启动（**只登记既成事实**）
+
+在 `docs/CURRENT_PROJECT_STATE.md` 登记「P2 在 P1 独立验收会签未完成的情况下启动」
+这一**历史事实**。
+
+**未**改动 `docs/P1_INDEPENDENT_ACCEPTANCE_EVIDENCE_20261121.md` 的
+§7.2 / §7.3 / §8；**未**自行勾选会签框；**未**自行写 `ACCEPTED`。
+
+## F-4 遇到的坑
+
+1. **`Out-File -Append -Encoding UTF8` 在 PS 5.1 下写中文会带 BOM**
+   → 已用 `-Encoding UTF8` 追加；后续 `Read` 校验无乱码。
+2. **凭记忆写「最大文件 top5」会写错**
+   → 实测后修正：第 5 名是
+   `test_task_lifecycle_owner.cpython-312-pytest-9.1.1.pyc`（37,519 B），
+   **不是** `AR03_WORKTREE_DIFF_20261127.patch`。已改。
+   （教训：登记表里的每个数字都必须来自当次实测命令输出，不能来自上一轮记忆。）
+
+## F-5 红线自检
+
+本批 `git diff --name-only`：
+
+```
+docs/CURRENT_PROJECT_STATE.md
+docs/WORK_LOG.md
+docs/external-write-log.md
+docs/templates/MILESTONE_CERTIFICATE.md
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+`docs/_local/` **零入库**。棘轮 **未放松**（本批未改 `ci/gate-baseline.json`）。
+
+---
