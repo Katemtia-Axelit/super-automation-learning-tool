@@ -713,10 +713,16 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 
 ### 15.3 远端写操作记录
 
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T02:24:33+08:00 | `git commit`（`d8e7e6c`） | `refs/heads/feature/c-frontend` | 批次 C 交付：恢复 core/* 加载链 + 5 个 helper 委托 + 17 条白名单清理 + 门禁口径修正 | Cursor Agent | `commit:d8e7e6c` | #61 |
+| 2026-11-29T02:25:03+08:00 | `git push -u origin feature/c-frontend` | `refs/heads/feature/c-frontend` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/c-frontend` | #61 |
+| 2026-11-29T02:25:03+08:00 | `gh pr create --base main --head feature/c-frontend` | `super-automation-learning-tool#89` | 建立 PR。正文含证书标识 `AR03-FE-G04`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | `pr:#89` | #61 |
+
 | 项 | 值 |
 |---|---|
 | 分支 | `feature/c-frontend` |
-| PR | 见 `docs/WORK_LOG.md` 批次 C 记录（证书 `AR03-FE-G04`） |
+| PR | [#89](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/89)（CI 两 job 全 pass，实测 `gh pr checks 89`） |
 | Issue 关联 | #61 |
 | 关闭动作 | **未执行** —— 生成/验证分离 |
 
@@ -772,10 +778,16 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 
 ### 16.3 远端写操作记录
 
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T02:53:59+08:00 | `git commit`（`4a9036b`） | `refs/heads/feature/d-discard` | 批次 D 交付：四适配器 preflight + 4 个逐项缺失表征测试 + W22 接线补齐 | Cursor Agent | `commit:4a9036b` | #64 |
+| 2026-11-29T02:54:33+08:00 | `git push -u origin feature/d-discard` | `refs/heads/feature/d-discard` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/d-discard` | #64 |
+| 2026-11-29T02:54:33+08:00 | `gh pr create --base main --head feature/d-discard` | `super-automation-learning-tool#90` | 建立 PR。正文含证书标识 `AR03-G15-G05`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | `pr:#90` | #64 |
+
 | 项 | 值 |
 |---|---|
 | 分支 | `feature/d-discard` |
-| PR | 见 `docs/WORK_LOG.md` 批次 D 记录（证书 `AR03-G15-G05`） |
+| PR | [#90](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/90)（CI 两 job 全 pass，实测 `gh pr checks 90`） |
 | Issue 关联 | #64（并覆盖 #40 的 G15.4 PARITY 记录） |
 | 关闭动作 | **未执行** —— 生成/验证分离 |
 
@@ -839,10 +851,16 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 
 ### 17.3 远端写操作记录
 
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T03:04:34+08:00 | `git commit`（`f28ddf0`） | `refs/heads/feature/e-diag` | 批次 E 交付（**诊断，不修复**）：候选集收窄 + FK 机制定位 + 11 个表征测试 | Cursor Agent | `commit:f28ddf0` | #63 |
+| 2026-11-29T03:05:07+08:00 | `git push -u origin feature/e-diag` | `refs/heads/feature/e-diag` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/e-diag` | #63 |
+| 2026-11-29T03:05:07+08:00 | `gh pr create --base main --head feature/e-diag` | `super-automation-learning-tool#91` | 建立 PR。正文含证书标识 `AR03-DIAG-G06`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | `pr:#91` | #63 |
+
 | 项 | 值 |
 |---|---|
 | 分支 | `feature/e-diag` |
-| PR | 见 `docs/WORK_LOG.md` 批次 E 记录（证书 `AR03-DIAG-G06`） |
+| PR | [#91](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/91)（CI 两 job 全 pass，实测 `gh pr checks 91`） |
 | Issue 关联 | #63 |
 | 关闭动作 | **未执行** —— 生成/验证分离 |
 
@@ -892,19 +910,24 @@ CASCADE，两者的数据保全含义不同）⇒ **如实登记为新缺陷，�
 | `docs/external-write-log.md` | 本节 —— #69 / #70 登记 | 计划 §F-2 / §F-4 |
 | `docs/CURRENT_PROJECT_STATE.md` | #65 / #70 结案登记 | 计划 §F-3 |
 
-**远端写操作（实际执行记录）**：
+**远端写操作（实际执行记录，逐条）**：
 
-| # | 操作 | 结果 |
-|---|---|---|
-| 1 | commit `0df02e8`（分支 `feature/f-docs`，基于 `f28ddf0` = PR #91 的 tip） | ✅ |
-| 2 | push `feature/f-docs` → `origin` | ✅ |
-| 3 | **创建 PR #92**（`feature/f-docs` → `main`） | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/92 |
-| 4 | **Issue #65 登记性评论** | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/65#issuecomment-7244352325 |
-| 5 | **Issue #69 登记性评论** | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/69#issuecomment-7244359925 |
-| 6 | **Issue #70 登记性评论** | ✅ https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/70#issuecomment-7244360473 |
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T03:10:09+08:00 | `git commit`（`0df02e8`） | `refs/heads/feature/f-docs` | 批次 F 交付：证书模板 + `docs/_local` 归档清单登记 + P2 越门禁事实登记 | Cursor Agent | `commit:0df02e8` | #65 #69 #70 |
+| 2026-11-29T03:10:30+08:00 | `git push -u origin feature/f-docs` | `refs/heads/feature/f-docs` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/f-docs` | #65 #69 #70 |
+| 2026-11-29T03:10:42+08:00 | `gh pr create --base main --head feature/f-docs` | `super-automation-learning-tool#92` | 建立 PR。正文含证书标识 `AR03-DOC-G07`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检、如实登记的未闭合项 | Cursor Agent | `pr:#92` | #65 #69 #70 |
+| 2026-11-29T03:11:01+08:00 | `gh issue comment 65` | `super-automation-learning-tool#65` | **登记性评论**：如实登记「P2 在无 P1 会签情况下启动」。**未**勾选会签框、**未**写 `ACCEPTED` | Cursor Agent | `comment:7244352325` | #65 |
+| 2026-11-29T03:11:36+08:00 | `gh issue comment 69` | `super-automation-learning-tool#69` | **登记性评论**：#69 模板补齐的实测证据与方案说明 | Cursor Agent | `comment:7244359925` | #69 |
+| 2026-11-29T03:11:39+08:00 | `gh issue comment 70` | `super-automation-learning-tool#70` | **登记性评论**：#70 归档清单实测证据（含 34 → 36 的差异根因） | Cursor Agent | `comment:7244360473` | #70 |
+| 2026-11-29T03:12:11+08:00 | `git commit`（`b681dad`）+ `git push` | `refs/heads/feature/f-docs` | 补记上表的**实际执行结果**（把「计划」改为「已执行」），使台账与远端状态一致 | Cursor Agent | `commit:b681dad` | #65 #69 #70 |
+| 2026-11-29T03:14:23+08:00 | `git commit` + `git push`（批次 F 收尾） | `refs/heads/feature/f-docs` | 补记批次 C/D/E 此前缺失的 Issue 登记性评论 + 写入**最终交付汇总**（计划 §8「最终交付」要求的 Issue 判定汇总 + 棘轮总账） | Cursor Agent | `commit:<批次F收尾>` | #61 #63 #64 #65 #69 #70 |
+| 2026-11-29T03:20:11+08:00 | `gh issue comment 61` | `super-automation-learning-tool#61` | **交付登记**：批次 C 的加载链恢复 + helper 委托 + 白名单清理证据（PR #89）。标注「非验收结论」 | Cursor Agent | `comment:7244440899` | #61 |
+| 2026-11-29T03:20:30+08:00 | `gh issue comment 64` | `super-automation-learning-tool#64` | **交付登记**：批次 D 的四适配器 preflight + 逐项表征 + 接线补齐证据（PR #90），含 W22 纪律的如实登记 | Cursor Agent | `comment:7244445242` | #64 |
+| 2026-11-29T03:20:45+08:00 | `gh issue comment 63` | `super-automation-learning-tool#63` | **诊断交付登记（不结案）**：批次 E 的候选集修正 + FK 机制定位 + 合成环境复现证据（PR #91） | Cursor Agent | `comment:7244450500` | #63 |
 
-> **PR #92 的 CI 实测**：`mechanical gates` **pass**（23s）、
-> `redline scan` **pass**（14s）⇒ **全绿**。
+> **PR #92 的 CI 实测**：`mechanical gates` **pass**（31s）、
+> `redline scan` **pass**（11s）⇒ **全绿**。
 > 同批 PR #89 / #90 / #91 亦均全绿（实测 `gh pr checks`）。
 >
 > **未执行的远端写操作**：Issue #65 / #69 / #70 的**关闭**——

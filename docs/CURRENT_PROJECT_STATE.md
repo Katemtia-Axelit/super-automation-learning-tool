@@ -1,5 +1,92 @@
 # Current Project State
 
+## 2026-11-28 — AR03 缺口闭合：**批次结论汇总**（A → B-a → B-b-1..4 → C / D / E / F）
+
+> 本节是本轮 13 条 `[缺口]` Issue 的**最终交付汇总**（计划 §8「最终交付」）。
+> 每条 Issue 的判定只有三值：**修好了** / **未修（明确延期）** / **如实登记**。
+> **关闭动作一律未执行** —— 生成/验证分离，由独立验证 Agent 在 CI 全绿后执行。
+
+### 汇总表
+
+| Issue | 主题 | 判定 | 证据（PR / 证书） |
+|---|---|---|---|
+| **#58** | `server/schema` 未导出 `REQUIRED_TABLES` | ✅ **修好了** | PR #83（已合并 `e38e20d`）· `AR03-SCHEMA-G01` |
+| **#62** | `backend_api.py` 仍持 DDL/DML/路由注册 | ✅ **修好了** | PR #83（已合并 `e38e20d`）· `AR03-SCHEMA-G01` |
+| **#59-a** | `app_factory` 只注册 8/15 个 BP | ✅ **修好了** | PR #84（已合并 `77b7fb4`）· `AR03-ROUTE-G02` |
+| **#59-b-1** | `config` / `prompts` stub → 真 BP | ✅ **修好了** | PR #85 · `AR03-ROUTE-G03-1` |
+| **#59-b-2** | `discard` stub → 真 BP | ✅ **修好了** | PR #86 · `AR03-ROUTE-G03-2` |
+| **#59-b-3** | `agent` stub → 真 BP（**含 save-note 403 禁令**） | ✅ **修好了** | PR #87 · `AR03-ROUTE-G03-3` |
+| **#59-b-4** | 摘 `legacy_compat`（22 method+path） | ✅ **修好了** | PR #88 · `AR03-ROUTE-G03-4` |
+| **#61** | `static/app.js` 全局白名单过期 | ✅ **修好了**（部分遗留见下） | PR #89（`d8e7e6c`）· `AR03-FE-G04` |
+| **#64** | G15.4 discard-restore 缺陷未修 | ✅ **修好了** | PR #90（`4a9036b`）· `AR03-G15-G05` |
+| **#63** | `/api/tasks/21` 一次 HTTP 500 | ⚠️ **如实登记**（**未修**） | PR #91（`f28ddf0`）· `AR03-DIAG-G06` |
+| **#65** | P1 会签未完成 / P2 越门禁启动 | 📋 **如实登记**（会签裁决**未闭合**） | PR #92 · `AR03-DOC-G07` |
+| **#69** | §10 指向不存在的证书模板 | ✅ **修好了**（补模板） | PR #92 · `AR03-DOC-G07` |
+| **#70** | `docs/_local/` 归档去向未定 | 📋 **如实登记**（清单已登记，**实际处置待带外**） | PR #92 · `AR03-DOC-G07` |
+| **#67** | M02-S03-G02 的 G02 W04 DEFERRED | ⏸️ **明确延期**（本轮未派发批次） | 计划 §6 未列入本轮范围 |
+| **#68** | M05 / MS-AGENT 冻结后未恢复授权 | ⏸️ **明确延期**（用户裁决「本轮不启动」） | 计划 §6「M05 产品开发 —— 本轮不启动」 |
+
+### 本轮明确**不做**的（用户已裁决）
+
+| 项 | 状态 |
+|---|---|
+| **#60**（`src/index.html` 接入 CSS 六层） | **不做** —— 标为「已知欠债 · 下一批次」。批次 C 只**加载** `core/theme-init.js`，**不改** CSS 门禁，`css-architecture` **3 条基线失败保持不变** |
+| **#66**（AR04/AR05 未以 AR 名义验收） | **不做** —— 属「AR04/AR05 裁决」域 |
+| **#71 / #72**（LICENSE / 公开 fork） | **不做** |
+| **AR05 验收**（Issue #17） | **不授权** |
+| **`POST /api/gacha/multi-draw`** | **不实现** —— 产品语义未给定（Q2 建议 (b) 前端降级提示） |
+| **`time_currency` 表** | **不迁移** —— 已废弃（实库无此表 + `server/` 内 0 引用） |
+| **`free_task_bp` 注册** | **不注册** —— 工厂型 + fail-closed 安全契约 |
+| **`docs/_local/` 入库** | **不入库** —— 只登记清单与去向 |
+| **全量 E2E 自跑** | **不做** —— 生成/验证分离，CI 绿灯由 GitHub Actions 独立执行 |
+
+### 棘轮总账（只收紧，不放松）
+
+| 门禁 | 计划基线（47 条合计） | 本轮结束 | 方向 |
+|---|---|---|---|
+| `module-imports` | 33 | **0** | 收紧 −33 |
+| `css-architecture` | 3 | **3** | 不变（#60 本轮不做） |
+| `schema-consistency` | 1 | **0** | 收紧 −1 |
+| `p0-cleanup` | 8 | **0** | 收紧 −8 |
+| `pytest-collection` | 2 | **1** | 收紧 −1 |
+| `layout-utility-conflicts` | 0 | **0** | 不变 |
+| `gacha-golden` | 0 | **0** | 不变 |
+| **合计** | **47** | **4** | **收紧 −43** |
+
+> `node scripts/ci/gate_ratchet.js --check` → **exit 0，无回归**。
+> **未**用 `--update` 重写基线来「消掉」欠债 —— 只有真实修复才收紧。
+
+### 全部 8 个 PR 的 CI 实测
+
+| PR | 证书 | 分支 | `mechanical gates` | `redline scan` | 状态 |
+|---|---|---|---|---|---|
+| #83 | `AR03-SCHEMA-G01` | `feature/a-schema-single-writer` | pass | pass | **MERGED** |
+| #84 | `AR03-ROUTE-G02` | `feature/b-a-register-blueprints` | pass | pass | **MERGED** |
+| #85 | `AR03-ROUTE-G03-1` | `feature/b-b-1-config-prompts` | pass | pass | OPEN |
+| #86 | `AR03-ROUTE-G03-2` | `feature/b-b-2-discard` | pass | pass | OPEN |
+| #87 | `AR03-ROUTE-G03-3` | `feature/b-b-3-agent` | pass | pass | OPEN |
+| #88 | `AR03-ROUTE-G03-4` | `feature/b-b-4-retire-bridge` | pass | pass | OPEN |
+| #89 | `AR03-FE-G04` | `feature/c-frontend` | pass | pass | OPEN |
+| #90 | `AR03-G15-G05` | `feature/d-discard` | pass | pass | OPEN |
+| #91 | `AR03-DIAG-G06` | `feature/e-diag` | pass | pass | OPEN |
+| #92 | `AR03-DOC-G07` | `feature/f-docs` | pass | pass | OPEN |
+
+### 本轮如实登记的未闭合项（总账）
+
+| 项 | 状态 |
+|---|---|
+| **Issue #63** 的历史 500 **请求方法** | **仍未确定**（Playwright 监听器不记录 method） |
+| **Issue #63** 的历史 500 **根因** | **仍未证明**（FK 是成立的候选成因，但无当时快照） |
+| **新缺陷**：`DELETE /api/tasks/<id>` 在 task 被 `timer_sessions` / `task_feedback_events` 引用时**必然 500** | **未修** —— 超出诊断批次写作用域，**归后续批次** |
+| **P1 独立验收会签** | **未完成** —— 需独立验收方作出；执行方**未**自行勾选任何会签框、**未**写 `ACCEPTED` |
+| 5 条 `MODULE_CONTRACTS` 相关失败 | **基线既有** —— `MODULE_CONTRACTS` 常量实测不存在，`static/` 下 0 处调用 `SAL.core.registry.register(...)` |
+| `test_free_task_factory_optin.py` 收集错误 | **基线既有** |
+| `docs/_local/` **36 个文件**的实际归档处置 | **仅登记**，**未移动** —— 由用户带外处置 |
+| **Issue #65 / #69 / #70 的关闭动作** | **未执行** —— 生成/验证分离 |
+| 全量 E2E | **未跑** —— 计划 §2「不做」清单 |
+
+---
+
 ## 2026-11-28 — AR03 缺口闭合批次 F（`AR03-DOC-G07`）：#65 / #69 / #70 补登记
 
 > 本节**只登记既成事实**，不替任何验收方做会签判定。

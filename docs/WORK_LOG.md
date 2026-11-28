@@ -2267,3 +2267,87 @@ docs/templates/MILESTONE_CERTIFICATE.md
 `docs/_local/` **零入库**。棘轮 **未放松**（本批未改 `ci/gate-baseline.json`）。
 
 ---
+
+---
+
+# 批次总结 —— AR03 缺口闭合 13 条 `[缺口]` Issue（2026-11-28 收尾）
+
+## S-0 全部 10 个 PR 的 CI 实测（逐个 `gh pr checks`）
+
+| PR | 证书 | 分支 | mechanical gates | redline scan | 状态 |
+|---|---|---|---|---|---|
+| #83 | `AR03-SCHEMA-G01` | `feature/a-schema-single-writer` | pass | pass | MERGED (`e38e20d`) |
+| #84 | `AR03-ROUTE-G02` | `feature/b-a-register-blueprints` | pass | pass | MERGED (`77b7fb4`) |
+| #85 | `AR03-ROUTE-G03-1` | `feature/b-b-1-config-prompts` | pass | pass | OPEN |
+| #86 | `AR03-ROUTE-G03-2` | `feature/b-b-2-discard` | pass | pass | OPEN |
+| #87 | `AR03-ROUTE-G03-3` | `feature/b-b-3-agent` | pass | pass | OPEN |
+| #88 | `AR03-ROUTE-G03-4` | `feature/b-b-4-retire-bridge` | pass | pass | OPEN |
+| #89 | `AR03-FE-G04` | `feature/c-frontend` | pass | pass | OPEN |
+| #90 | `AR03-G15-G05` | `feature/d-discard` | pass | pass | OPEN |
+| #91 | `AR03-DIAG-G06` | `feature/e-diag` | pass | pass | OPEN |
+| #92 | `AR03-DOC-G07` | `feature/f-docs` | pass | pass | OPEN |
+
+**⇒ 10/10 全绿。**
+
+## S-1 棘轮总账（47 → 4）
+
+| 门禁 | 计划基线 | 本轮结束 | 方向 |
+|---|---|---|---|
+| `module-imports` | 33 | **0** | −33 |
+| `css-architecture` | 3 | **3** | 不变（#60 本轮不做） |
+| `schema-consistency` | 1 | **0** | −1 |
+| `p0-cleanup` | 8 | **0** | −8 |
+| `pytest-collection` | 2 | **1** | −1 |
+| `layout-utility-conflicts` | 0 | **0** | 不变 |
+| `gacha-golden` | 0 | **0** | 不变 |
+| **合计** | **47** | **4** | **−43** |
+
+`node scripts/ci/gate_ratchet.js --check` → **exit 0，无回归**。
+**未**用 `--update` 重写基线来「消掉」欠债。
+
+## S-2 Issue 判定汇总（写入 `docs/CURRENT_PROJECT_STATE.md` 顶部）
+
+| Issue | 判定 |
+|---|---|
+| #58 #62 | ✅ 修好了（PR #83） |
+| #59-a | ✅ 修好了（PR #84） |
+| #59-b-1..4 | ✅ 修好了（PR #85–#88） |
+| #61 | ✅ 修好了（PR #89） |
+| #64 | ✅ 修好了（PR #90） |
+| #63 | ⚠️ **如实登记（未修）**（PR #91） |
+| #65 | 📋 **如实登记**（会签裁决未闭合）（PR #92） |
+| #69 | ✅ 修好了（PR #92） |
+| #70 | 📋 **如实登记**（清单已登记，实际处置待带外）（PR #92） |
+| #67 #68 | ⏸️ **明确延期**（本轮未派发批次 / 用户裁决不启动） |
+
+## S-3 本轮补发的 Issue 登记性评论（批次 C/D/E）
+
+批次 C / D / E 此前**只**在仓库内登记（`docs/WORK_LOG.md` + `docs/external-write-log.md`），
+**未**在对应 Issue 上留证据。本轮按计划 §8「每个 Issue 在对应 PR 合并后如实更新」补齐：
+
+| Issue | 评论 URL |
+|---|---|
+| #61 | https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/61#issuecomment-7244440899 |
+| #63 | https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/63#issuecomment-7244450500 |
+| #64 | https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/64#issuecomment-7244445242 |
+
+连同批次 F 的 #65 / #69 / #70 三条，本轮共发 **6 条** Issue 登记性评论。
+
+**全部 6 条评论的共同纪律**：
+- 标注「**交付登记 / 非验收结论**」；
+- 不声称「已修复」而实际未修（#63 明确写「未修」）；
+- 附「如实登记的未闭合项」表；
+- 附红线自检；
+- **不含** token / Cookie / `.env` 内容 / 私钥。
+
+## S-4 仍未闭合项（总账，已写入 `CURRENT_PROJECT_STATE.md`）
+
+1. #63 历史 500 的**方法**未确定、**根因**未证明；
+2. 新缺陷 `DELETE /api/tasks/<id>` 被引用时**必然 500** —— **未修**，归后续批次；
+3. **P1 独立验收会签**未完成；
+4. 5 条 `MODULE_CONTRACTS` 相关失败 —— 基线既有；
+5. `test_free_task_factory_optin.py` 收集错误 —— 基线既有；
+6. `docs/_local/` 36 个文件的实际归档处置 —— 待用户带外；
+7. **所有 13 条 Issue 的关闭动作** —— 未执行（生成/验证分离）。
+
+---
