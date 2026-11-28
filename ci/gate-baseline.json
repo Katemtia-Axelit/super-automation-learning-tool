@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-27T16:48:12.663Z",
+  "generatedAt": "2026-11-28T13:49:31.866Z",
   "gates": {
     "module-imports": {
       "exitCode": 1,
@@ -53,10 +53,8 @@
       "failures": []
     },
     "schema-consistency": {
-      "exitCode": 1,
-      "failures": [
-        "ImportError: cannot import name 'REQUIRED_TABLES' from 'server.schema' (<path>)"
-      ]
+      "exitCode": 0,
+      "failures": []
     },
     "p0-cleanup": {
       "exitCode": 1,
@@ -78,8 +76,7 @@
     "pytest-collection": {
       "exitCode": 2,
       "failures": [
-        "collection-error tests/characterize/test_free_task_factory_optin.py",
-        "collection-error tests/characterize/test_schema_authority.py"
+        "collection-error tests/characterize/test_free_task_factory_optin.py"
       ]
     }
   }

@@ -284,3 +284,68 @@
 | 本地 `refs/stash` 的 7 个敏感路径可达引用 | **待带外清理**（destructive-guard 拦截）。**不影响 CI** —— CI 是全新 clone，无本地 stash；本地实测 `--not refs/stash` 后命中为 **0** |
 | 一致性探针的覆盖面 | 31 条固定语料 + 从政策推导的期望值。**不等于形式化证明**；新增规则时必须同步更新语料与 `PROTECTED_RE`，探针会立刻报分歧 |
 | hook 的管辖范围 | 仅**项目根之内**。用户主动写 `~/Downloads/x.zip` 不属本仓库红线，不拦截 |
+
+---
+
+## 9. 已记录的写操作（续四）
+
+### 2026-11-28 — AR03 缺口闭合 · 批次 A（Issue #58 / #62）
+
+> **本节的范围**：落实 AR03 缺口闭合计划（`D:\tmp\ar03-gap-issues\PLAN_AR03_GAP_ISSUES.md`）
+> §3「批次 A —— #58 + #62『Schema 唯一写者』」。
+> **本轮不改仓库设置**（分支保护、标签、Milestone 容器均未动）。
+> 计划 §8 规定「每个批次 = 一个分支 = 一个 PR」⇒ 本批次独占
+> `feature/a-schema-single-writer` 与 PR #83。
+
+#### 9.1 本轮写操作
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 关联 PR |
+|---|---|---|---|---|---|
+| 2026-11-28T21:35:00+08:00 | `git checkout -b feature/a-schema-single-writer` | 本地分支 | 计划 §8「每个批次 = 一个分支 = 一个 PR」 | Cursor Agent | #83 |
+| 2026-11-28T21:52:00+08:00 | `git commit`（`507db48`） | `refs/heads/feature/a-schema-single-writer` | 批次 A 交付：DDL 唯一写者 + `REQUIRED_TABLES` 导出 + 业务 DML 下沉 | Cursor Agent | #83 |
+| 2026-11-28T21:53:00+08:00 | `git push -u origin feature/a-schema-single-writer` | `refs/heads/feature/a-schema-single-writer` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | #83 |
+| 2026-11-28T21:54:00+08:00 | `gh pr create --base main --head feature/a-schema-single-writer` | `super-automation-learning-tool#83` | 建立 PR。正文含证书标识 `AR03-SCHEMA-G01`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | #83 |
+
+#### 9.2 本轮红线自检
+
+- `git diff --name-only`（`6c764b3` → `507db48`）涉及的全部路径：
+  `ci/gate-baseline.json`、`server/backend_api.py`、
+  `server/repositories/{gacha_repo,task_repo}.py`、
+  `server/schema/{__init__,feedback,gacha,state,tasks}.py`、
+  `server/services/feedback.py`、`docs/WORK_LOG.md`。
+  **不含** `src/notes/**`、`data/`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+- 本轮 commit / PR 正文中**不含** token、Cookie、私钥。
+- 本轮**未**创建、修改或引用任何指向旧历史 fork 对象的路径或链接。
+- 本轮**未**新增仓库设置变更；分支保护规则与 `main` 的必过检查保持原样。
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+  `tasks` 的列集合口径来自**只读**文档
+  `docs/STRUCTURE_MAP_2026-08-04_auto.md`。
+- 门禁脚本 `scripts/check_schema_consistency.py` 自身的红线 fail-closed
+  （只允许临时目录 / `:memory:`）**未改动**，本批实测 exit 0。
+
+#### 9.3 范围扩展的显式登记
+
+计划 §5 A-9 的写作用域列 **7 个文件**，本批实际提交 **11 个文件**。
+多出的 4 个是 **范围扩展**，理由（已在 PR 正文与 `docs/WORK_LOG.md` 登记）：
+
+| 多出的文件 | 理由 |
+|---|---|
+| `server/repositories/task_repo.py` | 转发壳 → 真 SQL 层（承载 DML 下沉） |
+| `server/repositories/gacha_repo.py` | 同上 |
+| `server/services/feedback.py` | 同步改用新的 `task_repo.get_task(conn, task_id)` |
+| `ci/gate-baseline.json` | 计划 §5 明确要求的棘轮收紧，必须在 PR 中显式可见 |
+
+**扩展原因**：计划 §5 A-8 的验收命令要求
+`pytest tests/characterize/test_schema_authority.py ...` **全绿**，而该文件的
+`test_backend_api_module_holds_no_ddl_at_all` 断言 `backend_api.py` 内
+**不得**出现 `INSERT INTO`（DDL/DML 同一条断言）⇒ DML 下沉是批次 A 的
+**硬前置**，不能推到 B-b。
+
+#### 9.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `test_stage4_domains.py::test_feedback_writes_to_current_app_db` | **既存缺陷**，非本批引入。HEAD 上被 `no such table: main.tasks` 的 ERROR 掩盖，本批修好启动后浮出。根因：统一抽卡行为事件合同（10 个新类型）尚未实现，属 M02-S03-G02 域。**本轮不实现**（计划 §6）。 |
+| `test_stage5_config_export.py::test_config_save_writes_into_synthetic_root` | **既存缺陷**，非本批引入。根因：`backend_api.py::api_save_config` 的 `bed_time` 被 `data.pop()` 两次导致 `KeyError`。属 B-b-1（`config_bp` 转真 BP）作用域。 |
+| #58 / #62 的 Issue 关闭 | **未执行**。按计划 §7「生成/验证分离」，Issue 关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行。Agent **不**自行勾选会签框。 |

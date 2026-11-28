@@ -5,7 +5,7 @@ Owns:
 - TASK_FEEDBACK_REASON_CATEGORIES (7 reason categories)
 - infer_period() — datetime.now().hour → 'morning' / 'afternoon' / 'evening'
 - record_task_completion(conn, task_id, payload) — orchestrator:
-  1. Validates task exists (delegates to task_repo.get_task_by_id).
+  1. Validates task exists (delegates to task_repo.get_task).
   2. Inserts task_completion_feedback row.
   3. Cross-domain write to daily_user_state via state_repo.upsert_energy
      (avoids BP→BP cycle; see survey 11.3).
@@ -108,7 +108,7 @@ def record_task_completion(conn, task_id: int, payload: Dict[str, Any]) -> Dict[
     """Record task completion feedback + cross-domain energy update.
 
     Steps (mirrors backend_api.py api_task_feedback L2338-2401):
-    1. Validate task exists (task_repo.get_task_by_id).
+    1. Validate task exists (task_repo.get_task).
     2. Insert feedback row into task_completion_feedback.
     3. If energy_after is provided, upsert daily_user_state.energy_{period}
        via state_repo.upsert_energy (cross-domain write — NO state_bp/service).
@@ -120,7 +120,7 @@ def record_task_completion(conn, task_id: int, payload: Dict[str, Any]) -> Dict[
     from server.repositories import feedback_repo
     from server.repositories import state_repo
 
-    task = task_repo.get_task_by_id(task_id)
+    task = task_repo.get_task(conn, task_id)
     if not task:
         return {'ok': False, 'error': 'Task not found'}
 

@@ -591,3 +591,193 @@ worktrees                                仅主工作区
 - **红线零触碰**：全程未打开生产数据库、Obsidian vault 与运行配置；
   门禁与 E2E 均改为合成环境。
 - **过程记录**：本节即为本轮过程记录。
+
+---
+
+## 2026-11-28 — AR03 缺口闭合：批次 A（Issue #58 / #62 · AR03-SCHEMA-G01）
+
+**分支**：`feature/a-schema-single-writer`
+**证书标识**：`AR03-SCHEMA-G01`
+**关联 Issue**：#58、#62
+
+**写作用域**（9 个文件）：
+
+```
+server/schema/__init__.py
+server/schema/tasks.py
+server/schema/gacha.py
+server/schema/feedback.py
+server/schema/state.py
+server/repositories/task_repo.py
+server/repositories/gacha_repo.py
+server/services/feedback.py
+server/backend_api.py
+ci/gate-baseline.json
+```
+
+### A-1 DDL 唯一写者
+
+6 张表的 DDL 从 `server/backend_api.py` 迁入 `server/schema/` 下的分域模块：
+`tasks` / `tags` / `task_tags`（`schema/tasks.py`）、
+`gacha_records` / `task_rejection_log`（`schema/gacha.py`）、
+`task_completion_feedback`（`schema/feedback.py`）、
+状态域 5 张（`schema/state.py`）。
+
+`server/schema/__init__.py` 改为 **纯编排** —— 不含任何 DDL，
+只导出清单 + 委托 `ensure_schema()`。
+
+**P1 合同落地**：DDL 只允许出现在 `server/schema/**`。
+
+### A-2 `REQUIRED_TABLES` 导出（解除单一根因）
+
+| 符号 | 含义 |
+|---|---|
+| `REQUIRED_TABLES` | 14 张集中业务表的权威清单（`frozenset`） |
+| `REQUIRED_TABLES_ORDERED` | **有序**清单（与门禁 `CENTRAL_TABLES` 顺序一致） |
+
+**实测**：
+
+```
+python -c "from server.schema import REQUIRED_TABLES; print(len(REQUIRED_TABLES))"
+→ 14
+```
+
+### A-3 Q1 裁决落地（以生产实库为准取并集）
+
+- `tasks`：以生产实库 **34 列** 为准取并集（`_archive` 的 20 列版本已弃）。
+- `gacha_records`：**不建** `rarity` 列（实库无此列）。
+- `time_currency`：**已废弃**（实库无此表 + `server/` 内 0 引用）
+  ⇒ **不迁移、不登记**为第 15 张表。
+
+### A-4 范围扩展（**显式登记**）：DML 下沉也属批次 A
+
+计划 §5 A-8 的验收命令要求
+`python -m pytest tests/characterize/test_schema_authority.py ...` **全绿**。
+该文件的 `test_backend_api_module_holds_no_ddl_at_all` 断言
+`server/backend_api.py` 内 **不得** 出现 `INSERT INTO`
+（DDL/DML 同一条断言）。
+
+⇒ 只做 DDL 委托时该测试 **必红**，DML 下沉是 A 的 **硬前置**，
+不能推到 B-b。本批因此把 `backend_api.py` 的业务 DML 一并下沉到
+`server/repositories/`：
+
+| legacy 位置 | 下沉到 |
+|---|---|
+| `add_task` 的 INSERT | `task_repo.insert_task_row` |
+| `insert_task_feedback_event` | `feedback_repo.insert_event` |
+| `api_create_tag` | `tags_repo.create_tag` |
+| `api_save_weekly_schedule` | `schedule_repo.save_weekly_entry` |
+| `api_save_daily_schedule` | `schedule_repo.save_daily_schedule` |
+| `api_add_activity` | `schedule_repo.insert_activity` |
+| `api_set_daily_tone` | `state_repo.upsert_daily_tone` |
+| `api_record_energy` | `state_repo.upsert_energy` |
+| `api_record_sleep` | `state_repo.upsert_sleep` |
+| `api_task_feedback` | `feedback_repo.insert_completion_feedback` + `state_repo.upsert_energy` |
+| `api_refuse_task` | `gacha_repo.insert_rejection_log` / `increment_refusal_count` / `insert_gacha_record` |
+| `api_timer_start` | `timer_repo.create_session` |
+
+`server/repositories/task_repo.py` 与 `gacha_repo.py` 从 **转发壳**
+（`from server.backend_api import ...`）改为 **真 SQL 层**
+（接收显式 `conn`，不 import Flask / 不开连接 / 不 import legacy 单体）。
+`server/services/feedback.py` 同步改用 `task_repo.get_task(conn, task_id)`
+（旧的 `get_task_by_id` 转发壳已不存在）。
+
+### A-5 验收实测
+
+```
+python scripts/check_schema_consistency.py
+→ exit 0，10 项检查全 PASS（C1/C2a/C2b/C2c/C3/C4/C5/C6/C7/C8）
+
+python -m pytest tests/characterize/test_schema_authority.py \
+                 tests/characterize/test_schema_consistency_gate.py -q
+→ 33 passed
+
+Select-String 'CREATE TABLE|ALTER TABLE|DROP TABLE|INSERT INTO' server/backend_api.py
+→ 0 命中
+
+python -c "from server.schema import REQUIRED_TABLES; print(len(REQUIRED_TABLES))"
+→ 14
+
+node scripts/ci/gate_ratchet.js --check
+→ exit 0「结论：无回归。」
+  schema-consistency: 与基线一致（0 条已记录失败，exit=0）
+  pytest-collection:  与基线一致（1 条已记录失败，exit=2）
+```
+
+**棘轮收紧**（`ci/gate-baseline.json` 显式可见）：
+
+| 门禁 | 收紧前 | 收紧后 |
+|---|---|---|
+| `schema-consistency` | exit 1，1 条失败 | **exit 0，0 条失败** |
+| `pytest-collection` | exit 2，2 条失败 | exit 2，**1 条失败** |
+
+其余 5 个门禁基线 **未改写**（`module-imports` 33 / `css-architecture` 3 /
+`p0-cleanup` 8 / `layout-utility-conflicts` 0 / `gacha-golden` 0）。
+
+### A-6 全量回归比对（HEAD vs 本批）
+
+`tests/characterize/` 全量（排除 2 个 collection error 模块）：
+
+| 指标 | HEAD | 批次 A |
+|---|---|---|
+| failed | 522 | **513** |
+| passed | 1195 | **1242** |
+| errors | 94 | **77** |
+
+**状态无关的失败集比对**（failed ∪ errors）：
+
+- HEAD 非通过 **474** 条 → 本批 **448** 条；
+- **转绿 31 条**（含 `test_schema_consistency_gate.py` 全 7 条、
+  `test_legacy_surface_inventory.py::test_backend_api_has_no_ddl`、
+  `test_feedback_schema_migration.py` 3 条、
+  `test_blueprint_transaction_boundary.py` 10 条、
+  `test_stage4_domains.py` 6 条、`test_stage5_config_export.py` 4 条）；
+- **新增 0 条**（`test_task_delete_fk_500.py` 的 5 条 ERROR 属
+  **批次 E** 的未跟踪新文件，不在批次 A 写作用域内）。
+
+**修好了「应用起不来」**：HEAD 上 `create_app()` 在空库上抛
+`sqlite3.OperationalError: no such table: main.tasks`（计划 §1 X5 实测），
+本批后 **不再抛** —— `test_stage4_domains.py` / `test_stage5_config_export.py`
+的 10 个用例从 **ERROR** 变成 **PASS**。
+
+### A-7 暴露出的既存缺陷（如实登记，**不在批次 A 修复范围**）
+
+启动修好后，两个原本被 ERROR 掩盖的 **既存断言失败** 浮出水面：
+
+| 用例 | 现象 | 归属 |
+|---|---|---|
+| `test_stage4_domains.py::test_feedback_writes_to_current_app_db` | `POST /api/task-feedback` 传 `event_type="timer_ended"` → 400「非法 event_type」 | 统一抽卡行为事件合同（10 个新类型 + `UNIFIED_GACHA_BEHAVIOR_EVENT_TYPES`）**尚未实现** —— `server/services/feedback.py` 的 `TASK_FEEDBACK_EVENT_TYPES` 仍只有 5 个 legacy 类型。属 **M02-S03-G02** 域 |
+| `test_stage5_config_export.py::test_config_save_writes_into_synthetic_root` | `POST /api/config/save` → `{"error": "'bed_time'"}` | `server/backend_api.py::api_save_config` 的 `bed_time` 处理有 bug：`bed_time` 被 `data.pop()` 两次（先被 `api_fields` 弹出写进 `api` 子对象，再因 `data.pop` 已删而 `KeyError`）⇒ 落到 `except` 分支返回 `success: False`。legacy 单体的既有 bug，属 **B-b-1**（`config_bp` 转真 BP）作用域 |
+
+两条都 **不是** 批次 A 引入的回归（HEAD 上它们被 ERROR 掩盖，
+运行期根本到不了断言行），但批次 A 让它们 **可见**。
+按计划 §2「B-b-1 = `config`/`prompts` 转真 BP」的分工，
+`bed_time` bug 在 **B-b-1** 修；`event_type` 合同在 **M02-S03-G02** 域，
+本轮 **不实现**（计划 §6 明确不做）。
+
+### A-8 红线自检
+
+本批 `git diff --name-only` 涉及：
+
+```
+ci/gate-baseline.json
+server/backend_api.py
+server/repositories/gacha_repo.py
+server/repositories/task_repo.py
+server/schema/__init__.py
+server/schema/feedback.py
+server/schema/gacha.py
+server/schema/state.py
+server/schema/tasks.py
+server/services/feedback.py
+docs/WORK_LOG.md
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+
+`server/schema/tasks.py` 的 DDL 全部是 `CREATE TABLE IF NOT EXISTS` +
+`ALTER TABLE ADD COLUMN`（幂等增量），**无** `DROP` / **无** 改列类型 /
+**无** 重建表 —— 符合计划 A-7 的硬停止条件。
+
+---
