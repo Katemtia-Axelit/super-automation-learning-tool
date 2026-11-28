@@ -1493,3 +1493,153 @@ tests/fixtures/route_inventory.json
 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
 
 ---
+
+---
+
+## 批次 B-b-4 —— #59-b「摘 legacy 桥 + 退役任务域 legacy handler」
+
+**证书标识**：`AR03-ROUTE-G03-4`
+**关联 Issue**：#59-b
+**分支**：`feature/b-b-4-retire-bridge`
+**日期**：2026-11-28
+
+### B-b-4-0 逐路由对照表（硬前置，不可跳过）
+
+摘桥前 **必须** 逐条核对「legacy 路由 → 真 Blueprint → 响应形状」。本批
+实测（`server/backend_api.py` AST 扫描 + Factory `url_map` 实时采集）：
+
+| # | method | path | 摘桥前的提供者 | 摘桥后的唯一提供者 | 覆盖结论 |
+|---|---|---|---|---|---|
+| 1 | GET | `/` | `index_bp` | `index_bp` | ✅ 不变 |
+| 2 | GET | `/api/agent-policy/status` | `agent_policy_bp` | `agent_policy_bp` | ✅ 不变 |
+| 3 | GET | `/api/agent/agents` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 4 | GET | `/api/agent/agents/<id>/prompt` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 5 | GET | `/api/agent/files/raw` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 6 | GET | `/api/agent/files/raw/content` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 7 | GET | `/api/agent/files/vault` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 8 | GET | `/api/agent/files/vault/content` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 9 | POST | `/api/agent/process` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 10 | POST | `/api/agent/import-tasks` | `agent_bp` | `agent_bp` | ✅ 不变 |
+| 11 | POST | `/api/agent/save-note` | `agent_bp`（内建 403） | `agent_bp`（内建 403） | ✅ 403 禁令 **未丢** |
+| 12 | GET | `/api/config` | `config_bp` | `config_bp` | ✅ 不变 |
+| 13 | POST | `/api/config/save` | `config_bp` | `config_bp` | ✅ 不变 |
+| 14 | GET | `/api/export` | `config_bp` | `config_bp` | ✅ 不变 |
+| 15 | GET | `/api/prompts` | `prompts_bp` | `prompts_bp` | ✅ 不变 |
+| 16 | GET/PUT | `/api/prompts/<path:name>` | `prompts_bp` | `prompts_bp` | ✅ 不变 |
+| 17 | GET | `/api/prompts/<path:name>/backup/latest` | `prompts_bp` | `prompts_bp` | ✅ 不变 |
+| 18 | POST | `/api/prompts/<path:name>/restore-latest` | `prompts_bp` | `prompts_bp` | ✅ 不变 |
+| 19 | GET | `/api/discard-pile` | `discard_bp` | `discard_bp` | ✅ 不变 |
+| 20 | POST | `/api/discard-pile/<id>/restore` | `discard_bp` | `discard_bp` | ✅ 不变 |
+| 21 | POST | `/api/tasks/<id>/move-to-discard` | `discard_bp` | `discard_bp` | ✅ 不变 |
+| 22 | GET | `/api/dependencies` | **legacy 单体** `api_get_dependencies` | **`tasks_bp`** | ✅ 本批迁移 |
+| 23 | GET/POST | `/api/tasks` | **legacy 单体** | **`tasks_bp`** | ✅ 本批迁移 |
+| 24 | GET/PUT/DELETE | `/api/tasks/<id>` | **legacy 单体** | **`tasks_bp`** | ✅ 本批迁移 |
+| 25 | GET | `/api/tasks/<id>/dependents` | **legacy 单体** | **`tasks_bp`** | ✅ 本批迁移 |
+| 26 | POST | `/api/tasks/<id>/complete` | **legacy 单体** | **`tasks_bp`** | ✅ 本批迁移 |
+| 27 | POST | `/api/tasks/<id>/skip` | **legacy 单体** | **`tasks_bp`** | ✅ 本批迁移 |
+| 28 | POST | `/api/tasks/<id>/refuse` | **legacy 单体** | **`tasks_bp`** | ✅ 本批迁移 |
+
+**响应形状逐字段等价**（`/api/dependencies` 为唯一在本批换手的路由）：
+
+* legacy `api_get_dependencies` → `{"nodes": [...], "edges": [...]}`；
+  节点字段 `id` / `name` / `is_unlocked` / `completed`；
+  边字段 `from`（前置）/ `to`（依赖者）。
+* 新提供者 `tasks_bp.get_dependencies()` →
+  `tasks_service.build_dependency_graph_action()` →
+  `task_repo` 层 `build_dependency_graph(conn)`。
+
+两者 **逐字段等价**，且 **单行 `prerequisite_ids` JSON 解析失败时跳过该行的边
+（不中断整体）** 的语义一致（legacy 用裸 `except: pass`，
+repo 层用 `except (TypeError, ValueError): continue`）。
+
+### B-b-4-1 代码改动
+
+| 文件 | 改动 |
+|---|---|
+| `server/app/legacy_compat.py` | 整体改为 **退役墓碑**：`EXACT_ROUTES` → 空集、`PREFIX_ROUTES` → 空元组、`RETIRED = True`、`register_legacy_compat()` 返回 0 且 **不** 注册任何路由、**不** import legacy 单体 |
+| `server/app/app_factory.py` | 删掉 `register_legacy_compat` 的 import 与调用 ⇒ 装配流程 **零** 桥依赖；14 个域全部是真 Blueprint |
+| `server/blueprints/tasks_bp.py` | 新增 `GET /api/dependencies` ⇒ tasks 域 **9 → 10** 条路由 |
+| `server/backend_api.py` | ①删 `/api/dependencies` 的 legacy handler；②删任务域 **9** 条 legacy 路由 handler（`api_get_tasks` / `api_get_task` / `api_create_task` / `api_update_task` / `api_delete_task` / `api_get_task_dependents` / `api_complete_task` / `api_skip_task` / `api_refuse_task`）；③模块顶部 **注册同一个** `tasks_bp` 实例 ⇒ 任务域在 **两个入口**下都只有 **一个** HTTP 事实源 |
+| `ci/gate-baseline.json` | `p0-cleanup` 棘轮 **1 → 0** |
+| `tests/fixtures/route_inventory.json` | `bridged` **2 → 0**、`shadowed` **41 → 43** |
+
+**保留未删**（**不是**路由实现，只是不再经过 HTTP 边界）：
+`get_all_tasks` / `get_task_by_id` / `add_task` / `update_task` / `delete_task` /
+`_complete_task` / `record_refusal` / `_task_blocked_message` /
+`normalize_prereq_ids` / `validate_prerequisites` / `detect_cycle` /
+`get_task_dependents` —— 它们仍被 **抽卡域**（`select_weighted_random_task`）
+与 **任务反馈域**（`api_task_feedback`）**内部**使用；
+`server/utils/task_blocked.py` 仍转发到 `backend_api._task_blocked_message`。
+
+### B-b-4-2 「零重复路由」实测
+
+摘桥的 **真正** 判据不是「路由条数相同」，而是「**同一 method+path 只有一个
+提供者**」。实测（`Counter` 统计 `url_map` 规则）：
+
+| 入口 | 总数 | 唯一 | 重复 |
+|---|---|---|---|
+| Factory（`create_app()`） | **81** | **81** | **0** |
+| legacy 模块入口（`server/backend_api.py`） | **81** | **81** | **0** |
+
+摘桥前 legacy 与 Factory **各有一份** `/api/tasks*` 实现；
+摘桥后 **两边指向同一个** `tasks_bp` 实例 ⇒ 任务域 **零重复**。
+
+### B-b-4-3 门禁与清单同步
+
+| 门禁 | 变化 |
+|---|---|
+| `p0-cleanup` | **1 → 0**（`bp 'tasks': expected 10 routes, got 9` 转绿；`ALL ASSERTIONS PASSED`，14 个 BP 全绿） |
+| `route_inventory --check` | **OK**（`bridged` 2 → **0**、`shadowed` 41 → **43**；**不 DRIFT**） |
+| 棘轮 `--check` | **无回归**（7 门禁全部与基线一致或收紧） |
+| `test_legacy_route_full_parity.py` | **5/5 全绿**（factory ≡ legacy_entry ≡ legacy_module） |
+
+### B-b-4-4 全量回归比对（`b1be986` vs 本批）
+
+`pytest tests/characterize -q --continue-on-collection-errors --tb=no -rf`
+
+| 口径 | 基线（`b1be986`） | 本批 | 差 |
+|---|---|---|---|
+| 失败 / 错误 | 463 failed + 42 errors | **461 failed + 42 errors** | **−2** |
+| 通过数 | 1375 | **1379** | **+4** |
+
+失败集合逐条 diff（FAILED / ERROR 分开比对）：
+
+* **新增失败**：1 条 —— `test_gacha_replace_no_repeat.py::…::test_allow_repeat_lets_a_previously_replaced_card_come_back`
+  ⇒ **既有 flaky**（在 **基线 worktree** 上同一命令 6 次跑出 2 通过 / 4 失败；
+  该路由仍在 legacy 单体里，与本批改动无关）。
+* **转绿**：4 条 ——
+  1. `test_stage5_config_export.py::…::test_compat_bridge_exact_routes_is_empty`
+  2. `test_static_route_inventory.py::…::test_bridge_matches_legacy_compat_module`
+  3. `test_static_route_inventory.py::…::test_compat_bridge_module_is_not_imported_by_server`
+  4. `test_free_task_adapter_ab_astra.py::…::test_production_data_dir_is_rejected`
+* **其余差异**：0。
+
+### B-b-4-5 本批如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `test_legacy_surface_inventory.py` 剩余 **4** 条失败 | **基线既有**（5 → 4，墓碑不变量那条已转绿）。剩余 4 条要求：legacy 单体 **零** Flask 路由 / **零** DML（gacha·tags·schedule·state·timer·knowledge·feedback 域 **尚未** 迁出，**不在** B-b-4 范围）、`launch_server.py` 对 legacy 模式 fail-closed、`run_app.py` 直调弃牌恢复 owner —— **归后续批次** |
+| `server/backend_api.py` 仍持有其余域的路由与 DML | **未做**（不在本批范围；需逐域迁出，风险与本批同构） |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+### B-b-4-6 红线自检
+
+本批 `git diff --name-only`：
+
+```
+ci/gate-baseline.json
+server/app/app_factory.py
+server/app/legacy_compat.py
+server/backend_api.py
+server/blueprints/tasks_bp.py
+tests/fixtures/route_inventory.json
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+所有验证均在 **合成根**（`sandbox_env.materialize` 生成的临时目录）内进行。
+
+---

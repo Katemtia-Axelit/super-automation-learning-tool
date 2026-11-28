@@ -439,4 +439,24 @@ def refuse_task(task_id):
         conn.close()
 
 
+# =============================================================================
+# GET /api/dependencies
+# =============================================================================
+# AR03-ROUTE-G03（#59-b）B-b-4：依赖图 **归入 tasks 域**。
+#
+# 此前它由 legacy 单体的 ``api_get_dependencies`` 提供，兼容桥转发
+# ⇒ 存在第二个挂载点（单一路由提供者被破坏），且 bridge 的存在让
+# tasks 域的路由数停在 9（``verify_p0_cleanup`` 期望 10）。
+#
+# 业务实现已在 :func:`server.services.tasks.build_dependency_graph`
+# （与 legacy 逐条等价：单行 ``prerequisite_ids`` 解析失败时 **跳过** 该行的边），
+# 本路由只做协议转换。
+
+
+@tasks_bp.route("/dependencies", methods=["GET"])
+def get_dependencies():
+    """返回依赖图 ``{"nodes": [...], "edges": [...]}``。"""
+    return jsonify(tasks_service.build_dependency_graph_action())
+
+
 __all__ = ["tasks_bp"]

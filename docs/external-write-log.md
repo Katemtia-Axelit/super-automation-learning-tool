@@ -616,3 +616,65 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 | 全量 E2E | **未跑**（计划 §2「不做」清单） |
 
 ---
+
+---
+
+## 14. 批次 B-b-4 —— 摘 legacy 桥 + 退役任务域 legacy handler
+
+**证书标识**：`AR03-ROUTE-G03-4`
+**关联 Issue**：#59-b
+**分支**：`feature/b-b-4-retire-bridge`
+**日期**：2026-11-28
+
+### 14.1 外部写操作登记
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | PR |
+|---|---|---|---|---|---|
+| 2026-11-28T19:05:00+08:00 | 编辑 `server/app/legacy_compat.py` | 退役墓碑 | 桥的全部白名单条目已迁出（14 域全部真 BP）⇒ 桥不再挂载任何路由 | Cursor Agent | 待开 |
+| 2026-11-28T19:07:00+08:00 | 编辑 `server/app/app_factory.py` | 删 `register_legacy_compat` import + 调用 | 装配流程零桥依赖 ⇒ 单一路由提供者成立 | Cursor Agent | 待开 |
+| 2026-11-28T19:12:00+08:00 | 编辑 `server/blueprints/tasks_bp.py` | 新增 `GET /api/dependencies` | `/api/dependencies` 归入 tasks 域 ⇒ tasks 9 → 10 | Cursor Agent | 待开 |
+| 2026-11-28T19:20:00+08:00 | 编辑 `server/backend_api.py` | 删 `/api/dependencies` legacy handler + 删任务域 9 条 legacy 路由 handler + 注册同一 `tasks_bp` | 任务域在两个入口下都只有一个 HTTP 事实源 | Cursor Agent | 待开 |
+| 2026-11-28T19:40:00+08:00 | `node scripts/ci/gate_ratchet.js --update --only p0-cleanup` | `ci/gate-baseline.json` | 棘轮 **收紧** 1 → 0（`bp 'tasks'` 转绿）。**只收紧，不放松** | Cursor Agent | 待开 |
+| 2026-11-28T19:42:00+08:00 | `python scripts/route_inventory.py --write` | `tests/fixtures/route_inventory.json` | 计划 §3 B-b-5（X3 同步）：`bridged` 2 → 0，`shadowed` 41 → 43 | Cursor Agent | 待开 |
+| 2026-11-28T19:50:00+08:00 | `git worktree add .wt-baseline b1be986` → `git worktree remove .wt-baseline --force` | 临时基线工作树 | 全量回归逐条 diff（**仅** 仓库内临时工作树，源码副本，**零生产触碰**） | Cursor Agent | — |
+
+### 14.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见 `docs/WORK_LOG.md` §B-b-4-6；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 所有运行时验证均在 **合成根**（`sandbox_env.materialize` 生成的 `%TEMP%` 临时目录）内进行，
+  **零生产触碰**；
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（1 → 0）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 14.3 范围扩展的显式登记
+
+计划 §3 B-b-7 的 B-b-4 写作用域列 **4–6 个文件**，本批实际提交
+**6 个文件**（未超）。逐条对照：
+
+| 文件 | 在计划作用域内 | 说明 |
+|---|---|---|
+| `server/app/legacy_compat.py` | ✅ | 计划 §B-b-3 明确允许「整体退役（改为墓碑文件）」 |
+| `server/app/app_factory.py` | ✅ | 计划 §B-b-3 明确要求删 L72–73 的 import + 调用 |
+| `server/backend_api.py` | ✅ | 计划 §B-b-7 明确列「删被迁移的 handler」 |
+| `server/blueprints/tasks_bp.py` | ✅ | `/api/dependencies` 归入 tasks 域 |
+| `ci/gate-baseline.json` | ✅ | 棘轮收紧 |
+| `tests/fixtures/route_inventory.json` | ✅ | 计划 §B-b-5（X3 同步） |
+
+**未超范围**。
+
+### 14.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `test_legacy_surface_inventory.py` 剩余 **4** 条失败 | **基线既有**（5 → 4）。剩余 4 条要求 legacy 单体零 Flask 路由 / 零 DML（其余 7 个域尚未迁出）+ `launch_server.py` fail-closed + `run_app.py` 直调弃牌恢复 owner —— **不在** B-b-4 范围 |
+| `server/backend_api.py` 仍持有其余域的路由与 DML | **未做**（需逐域迁出，归后续批次） |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---

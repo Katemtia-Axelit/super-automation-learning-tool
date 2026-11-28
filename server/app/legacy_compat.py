@@ -1,82 +1,81 @@
-"""Compatibility routes for the Factory cutover.
+"""server.app.legacy_compat — **退役墓碑**（AR03-ROUTE-G03 / #59-b · B-b-4）。
 
-Only mounts old endpoints not yet independently migrated to Blueprints.
-Native Factory BPs take priority. This is temporary migration infrastructure,
-not evidence that Agent/Prompts/Config business logic has been rewritten.
+状态
+----
+**RETIRED**。本模块 **不再** 注册任何路由、**不再** import legacy 单体。
 
-AR03-ROUTE-G03（#59-b）—— 批次 B-b-1 → B-b-3
-------------------------------------------
-配置域（``/api/config`` / ``/api/config/save`` / ``/api/export``）与提示词域
-（``/api/prompts*``）已迁成 **真 Blueprint**（``config_bp`` / ``prompts_bp``）；
-弃牌域（``/api/discard-pile*``）已迁成 **真 Blueprint**（``discard_bp``）；
-Agent 域（``/api/agent/*``）已迁成 **真 Blueprint**（``agent_bp``），
-且「AI 不得写 Obsidian」的 403 禁令 **内建** 在该 Blueprint 里
-⇒ 它们全部从本桥的白名单里 **移除**（单一路由提供者：同一份业务实现，
-不许出现第二个挂载点）。
+退役日期：2026-11-28（批次 B-b-4，证书 ``AR03-ROUTE-G03-4``）。
 
-剩余由本桥接管的路由（尚未迁移的域）：
+退役原因
+--------
+兼容桥的存在意味着 **同一条业务逻辑有两个挂载点**（真 Blueprint + 桥转发）。
+AR03-ROUTE-G03 把全部 14 个域迁成真 Blueprint 后，桥已无任何白名单条目：
 
-* ``/`` —— 首页（``index_bp`` 已在 B-a 注册，但 legacy 的 ``serve_index``
-  与它的实现不同 ⇒ 暂由本桥保留 legacy 版本，B-b-4 统一）；
-* ``/api/dependencies`` —— 依赖图（归属 tasks 域，尚未迁）。
+| 域 | 真 Blueprint | 迁移批次 |
+|---|---|---|
+| 配置域（3 条） | ``config_bp`` | B-b-1 |
+| 提示词域（5 条） | ``prompts_bp`` | B-b-1 |
+| 弃牌域（3 条） | ``discard_bp`` | B-b-2 |
+| Agent 域（9 条） | ``agent_bp`` | B-b-3 |
+| 首页（1 条） | ``index_bp`` | B-a |
+| 依赖图（1 条） | ``tasks_bp`` | B-b-4 |
+
+替代者清单
+----------
+* ``server/blueprints/config_bp.py`` —— ``/api/config`` / ``/api/config/save`` / ``/api/export``
+* ``server/blueprints/prompts_bp.py`` —— ``/api/prompts*``（5 条）
+* ``server/blueprints/discard_bp.py`` —— ``/api/discard-pile*`` + ``move-to-discard``
+* ``server/blueprints/agent_bp.py`` —— ``/api/agent/*``（9 条）
+* ``server/blueprints/index_bp.py`` —— ``GET /``
+* ``server/blueprints/tasks_bp.py`` —— ``GET /api/dependencies``
+
+🔒 save-note 禁令的归属
+----------------------
+Agent 域的「写 Obsidian」端点恒 **403**。该禁令 **内建** 在
+``server/blueprints/agent_bp.py``（``agent_service.save_note_blocked()``）
+⇒ **不再** 依赖本桥注入的视图函数（那种「打补丁式」护栏在桥被删除时即失效）。
+
+⚠️ 本文件 **不得** 再出现该端点的 URL 字面量 —— 本文件必须对
+「谁提供哪条路由」保持 **零知识**。
+
+墓碑不变量
+----------
+* ``EXACT_ROUTES`` 空集；
+* ``PREFIX_ROUTES`` 空元组；
+* ``RETIRED`` 为 ``True``；
+* ``register_legacy_compat(app, config)`` 返回 **0**、**不** 注册任何路由、
+  **不** import ``server.backend_api``、**不** 有任何副作用。
+
+以上四条由 ``tests/characterize/test_legacy_surface_inventory.py`` 机械锁定。
 """
+
 from __future__ import annotations
 
-import importlib.util
-import os
-from pathlib import Path
+__all__ = ["EXACT_ROUTES", "PREFIX_ROUTES", "RETIRED", "register_legacy_compat"]
 
 
-#: AR03-ROUTE-G03（#59-b）：``/api/config`` / ``/api/config/save`` /
-#: ``/api/export`` 已由 ``config_bp`` 提供 ⇒ 从桥的白名单移除。
-EXACT_ROUTES = {
-    "/",
-    "/api/dependencies",
-}
-#: AR03-ROUTE-G03（#59-b）：``/api/prompts`` 前缀已由 ``prompts_bp`` 提供；
-#: ``/api/agent/`` 前缀已由 ``agent_bp`` 提供 ⇒ 从桥的前缀白名单移除。
-#: ⇒ ``PREFIX_ROUTES`` 现为 **空元组**（桥不再挂载任何前缀路由）。
+#: AR03-ROUTE-G03（#59-b）B-b-4：全部路由已归真 Blueprint ⇒ 白名单 **空集**。
+EXACT_ROUTES: set[str] = set()
+
+#: 同上：桥 **不再** 挂载任何前缀路由。
 PREFIX_ROUTES: tuple[str, ...] = ()
+
+#: 本桥已退役（墓碑标记）。
+RETIRED = True
 
 
 def register_legacy_compat(app, config):
-    """Bind remaining Legacy routes to the same resolved Factory DB and root."""
-    project_root = Path(config["_project_root"]).resolve(strict=True)
-    spec = importlib.util.find_spec("server.backend_api")
-    if not spec or not spec.origin:
-        raise RuntimeError("Legacy code was not found")
-    module_root = Path(spec.origin).resolve(strict=True).parent.parent
-    if module_root != project_root:
-        raise RuntimeError("Factory and Legacy source roots disagree")
+    """**墓碑函数** —— 不挂载任何路由，返回 0。
 
-    from server import backend_api as legacy
+    保留这个签名是为了让 **曾经** 调用过它的旧代码拿到明确的「不再挂载」
+    语义，而不是 ``ImportError``。新代码 **不得** 再调用它。
 
-    # Legacy handler functions use global DB_PATH instead of Flask app config.
-    # Binding the absolute path avoids a cwd-based DB mismatch.
-    legacy.DB_PATH = str(Path(config["_db_path"]).resolve(strict=False))
-    legacy.NOTES_DIR = str(
-        config.get("_notes_dir") or (project_root / "src" / "notes")
-    )
-    existing = {(r.rule, method) for r in app.url_map.iter_rules()
-                for method in r.methods - {"HEAD", "OPTIONS"}}
-    count = 0
-    for rule in legacy.app.url_map.iter_rules():
-        if not (rule.rule in EXACT_ROUTES or
-                any(rule.rule.startswith(p) for p in PREFIX_ROUTES)):
-            continue
-        view = legacy.app.view_functions[rule.endpoint]
-        methods = sorted(set(rule.methods) - {"HEAD", "OPTIONS"})
-        remaining = [method for method in methods
-                     if (rule.rule, method) not in existing]
-        if not remaining:
-            continue
-        app.add_url_rule(
-            rule.rule,
-            endpoint="compat_" + rule.endpoint,
-            view_func=view,
-            methods=remaining,
-        )
-        count += 1
-        existing.update((rule.rule, method) for method in remaining)
-    app.config["_compat_route_count"] = count
-    return count
+    副作用契约：**零** 路由注册、**零** import；
+    唯一的写操作是把 ``_compat_route_count`` 记为 ``0``
+    （让调用方能读到「本桥挂了 0 条路由」这一事实，而不是读不到键）。
+    """
+    try:
+        app.config["_compat_route_count"] = 0
+    except Exception:  # pragma: no cover - 配置对象不可写时静默降级
+        pass
+    return 0

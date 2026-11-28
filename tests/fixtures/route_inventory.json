@@ -410,25 +410,17 @@
     ]
   ],
   "compat_bridge": {
-    "exact_routes": [
-      "/",
-      "/api/dependencies"
-    ],
+    "exact_routes": [],
     "prefix_routes": [],
     "module_present": true,
-    "bridged_route_count": 2,
-    "bridged_routes": [
+    "bridged_route_count": 0,
+    "bridged_routes": [],
+    "shadowed_route_count": 43,
+    "shadowed_routes": [
       [
         "/",
         "GET"
       ],
-      [
-        "/api/dependencies",
-        "GET"
-      ]
-    ],
-    "shadowed_route_count": 41,
-    "shadowed_routes": [
       [
         "/api/agent-policy/status",
         "GET"
@@ -476,6 +468,10 @@
       [
         "/api/config/save",
         "POST"
+      ],
+      [
+        "/api/dependencies",
+        "GET"
       ],
       [
         "/api/discard-pile",
@@ -598,7 +594,7 @@
   "counts": {
     "legacy_active": 43,
     "legacy_commented": 0,
-    "bridged": 2,
-    "shadowed": 41
+    "bridged": 0,
+    "shadowed": 43
   }
 }

@@ -152,10 +152,9 @@ def create_app(config=None):
     # ⚠️ ``/api/agent/save-note`` 的 403 禁令 **内建** 在 agent_bp 里。
     app.register_blueprint(agent_bp)              # agents / prompt / raw / vault / process / save-note / import-tasks
 
-    # M4: preserve remaining legacy-only HTTP routes during Factory cutover.
-    # These adapters can be removed one module at a time after independent migration.
-    from server.app.legacy_compat import register_legacy_compat
-    register_legacy_compat(app, cfg)
+    # AR03-ROUTE-G03（#59-b）B-b-4：兼容桥 **已退役**（墓碑文件，
+    # ``server/app/legacy_compat.py``）。装配流程 **不再** import 它。
+    # 全部 14 个域都已迁成真 Blueprint ⇒ 单一路由提供者成立。
 
     @app.route("/api/health")
     def _health():

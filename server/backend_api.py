@@ -57,6 +57,11 @@ from server.blueprints.config_bp import config_bp as _config_bp
 from server.blueprints.prompts_bp import prompts_bp as _prompts_bp
 from server.blueprints.discard_bp import discard_bp as _discard_bp
 from server.blueprints.agent_bp import agent_bp as _agent_bp
+# AR03-ROUTE-G03（#59-b）B-b-4：任务域（``/api/tasks*`` + ``/api/dependencies``）
+# 也归 **真 Blueprint** 所有 —— ``tasks_bp`` 自 Phase 1 起就是独立实现
+# （不依赖 legacy 的 ``Task`` 类 / 全局函数），故 legacy 入口 **不再**
+# 持有任务域的任何视图函数。
+from server.blueprints.tasks_bp import tasks_bp as _tasks_bp
 
 # 让 Blueprint 读到与 legacy 相同的配置子对象（否则 ``GET /api/config``
 # 会自己再去读 ``config/config.json``）。
@@ -69,7 +74,8 @@ app.register_blueprint(_config_bp)
 app.register_blueprint(_prompts_bp)
 app.register_blueprint(_discard_bp)
 app.register_blueprint(_agent_bp)
-del _config_bp, _prompts_bp, _discard_bp, _agent_bp, _section, _value
+app.register_blueprint(_tasks_bp)
+del _config_bp, _prompts_bp, _discard_bp, _agent_bp, _tasks_bp, _section, _value
 
 # Service 层（``server/repositories/db.py``）按 **app 作用域** 解析 DB 路径
 # ⇒ legacy 入口也必须把 DB 路径登记到 **自己的** app 对象上，否则走
@@ -1177,19 +1183,22 @@ def move_task_to_gacha_pile(task_id):
     finally:
         conn.close()
 
-@app.route('/api/tasks', methods=['GET'])
-def api_get_tasks():
-    include_completed = request.args.get('include_completed', 'false').lower() == 'true'
-    unlocked_only = request.args.get('unlocked_only', 'true').lower() == 'true'
-    tasks = get_all_tasks(include_completed, unlocked_only)
-    return jsonify([task.to_dict() for task in tasks])
-
-@app.route('/api/tasks/<int:task_id>', methods=['GET'])
-def api_get_task(task_id):
-    task = get_task_by_id(task_id)
-    if task:
-        return jsonify(task.to_dict())
-    return jsonify({'error': 'Task not found'}), 404
+# ============================================================================
+# AR03-ROUTE-G03（#59-b）B-b-4：任务域路由已退役。
+#
+# ``GET/POST /api/tasks``、``GET/PUT/DELETE /api/tasks/<id>``、
+# ``GET /api/tasks/<id>/dependents``、``POST /api/tasks/<id>/{complete,skip,refuse}``、
+# ``GET /api/dependencies`` —— 共 **10** 条路由，全部由
+# ``server/blueprints/tasks_bp.py`` 提供（legacy 入口在模块顶部
+# ``app.register_blueprint(_tasks_bp)`` 注册 **同一个** Blueprint 实例）。
+#
+# ⇒ 任务域在 **两个入口**下都只有 **一个** HTTP 事实源
+# （``tests/characterize/test_legacy_route_full_parity.py`` 锁定）。
+#
+# ⚠️ 下面这些 **数据层辅助函数** 仍被抽卡域 / 任务反馈域 **内部**使用
+# （``select_weighted_random_task`` / ``api_task_feedback``），
+# 因此 **保留** —— 它们不再是路由的实现，只是不再经过 HTTP 边界。
+# ============================================================================
 
 def _task_blocked_message(task):
     """返回任务被阻塞时的说明"""
@@ -1203,156 +1212,6 @@ def _task_blocked_message(task):
         t = get_task_by_id(pid)
         names.append(t.name if t else f'ID={pid}')
     return '前置任务未完成：' + '、'.join(names)
-
-@app.route('/api/tasks', methods=['POST'])
-def api_create_task():
-    data = request.json
-    prereq_ids = normalize_prereq_ids(data.get('prerequisite_ids', []))
-
-    # 验证 + 环检测
-    conn = get_db_connection()
-    try:
-        err = validate_prerequisites(conn, prereq_ids)
-        if err:
-            return jsonify({'error': err}), 400
-    finally:
-        conn.close()
-
-    task = Task(
-        name=data.get('name', ''),
-        category=data.get('category', 'daily'),
-        description=data.get('description'),
-        estimated_time=data.get('estimated_time', 30),
-        preferred_time=data.get('preferred_time'),
-        deadline=data.get('deadline'),
-        resistance=data.get('resistance', 'medium'),
-        energy_required=data.get('energy_required', 'medium'),
-        rarity=data.get('rarity', 'common'),
-        priority=data.get('priority', 5),
-        is_daily=data.get('is_daily', False),
-        repeat_type=data.get('repeat_type', 'none'),
-        tags=data.get('tags', []),
-        prerequisite_ids=prereq_ids,
-        linked_note_path=data.get('linked_note_path')
-    )
-    task_id = add_task(task)
-    return jsonify({'id': task_id, 'message': 'Task created successfully'}), 201
-
-@app.route('/api/tasks/<int:task_id>', methods=['PUT'])
-def api_update_task(task_id):
-    data = request.json
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-
-    new_prereqs = normalize_prereq_ids(data.get('prerequisite_ids', task.prerequisite_ids))
-
-    # 验证 + 环检测
-    conn = get_db_connection()
-    try:
-        err = validate_prerequisites(conn, new_prereqs, task_id=task_id)
-        if err:
-            return jsonify({'error': err}), 400
-        cycle = detect_cycle(conn, task_id, new_prereqs)
-        if cycle:
-            return jsonify({'error': f'检测到循环依赖: {" -> ".join(map(str, cycle))}'}), 400
-    finally:
-        conn.close()
-
-    if 'name' in data:
-        task.name = data['name']
-    if 'category' in data:
-        task.category = data['category']
-    if 'description' in data:
-        task.description = data['description']
-    if 'estimated_time' in data:
-        task.estimated_time = data['estimated_time']
-    if 'preferred_time' in data:
-        task.preferred_time = data['preferred_time']
-    if 'deadline' in data:
-        task.deadline = data['deadline']
-    if 'resistance' in data:
-        task.resistance = data['resistance']
-    if 'energy_required' in data:
-        task.energy_required = data['energy_required']
-    if 'rarity' in data:
-        task.rarity = data['rarity']
-    if 'priority' in data:
-        task.priority = data['priority']
-    if 'is_daily' in data:
-        task.is_daily = data['is_daily']
-    if 'repeat_type' in data:
-        task.repeat_type = data['repeat_type']
-    if 'tags' in data:
-        task.tags = data['tags']
-    if 'prerequisite_ids' in data:
-        task.prerequisite_ids = new_prereqs
-    if 'linked_note_path' in data:
-        task.linked_note_path = data['linked_note_path']
-
-    update_task(task)
-    return jsonify({'message': 'Task updated successfully'})
-
-@app.route('/api/tasks/<int:task_id>', methods=['DELETE'])
-def api_delete_task(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    conn = get_db_connection()
-    try:
-        dependents = get_task_dependents(conn, task_id)
-    finally:
-        conn.close()
-    delete_task(task_id)
-    return jsonify({
-        'message': 'Task deleted successfully',
-        'dependents_cleaned': [{'id': d['id'], 'name': d['name']} for d in dependents]
-    })
-
-@app.route('/api/tasks/<int:task_id>/dependents', methods=['GET'])
-def api_get_task_dependents(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    conn = get_db_connection()
-    try:
-        dependents = get_task_dependents(conn, task_id)
-        return jsonify({'task_id': task_id, 'dependents': dependents, 'count': len(dependents)})
-    finally:
-        conn.close()
-
-@app.route('/api/tasks/<int:task_id>/complete', methods=['POST'])
-def api_complete_task(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    blocked = _task_blocked_message(task)
-    if blocked:
-        return jsonify({'error': blocked}), 400
-    unlocked = _complete_task(task_id, update_rate=True)
-    return jsonify({
-        'message': 'Task completed successfully',
-        'unlocked_tasks': unlocked
-    })
-
-@app.route('/api/tasks/<int:task_id>/skip', methods=['POST'])
-def api_skip_task(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    blocked = _task_blocked_message(task)
-    if blocked:
-        return jsonify({'error': blocked}), 400
-    unlocked = _complete_task(task_id, update_rate=False)
-    return jsonify({
-        'message': 'Task skipped',
-        'unlocked_tasks': unlocked
-    })
-
-@app.route('/api/tasks/<int:task_id>/refuse', methods=['POST'])
-def api_refuse_task(task_id):
-    record_refusal(task_id)
-    return jsonify({'message': 'Refusal recorded'})
 
 @app.route('/api/gacha/pools', methods=['GET'])
 def api_get_gacha_pools():
@@ -2290,26 +2149,16 @@ def api_gacha_replace():
     return jsonify({'error': 'No replacement available'}), 404
 
 # ========== API: 依赖图数据 ==========
-@app.route('/api/dependencies', methods=['GET'])
-def api_get_dependencies():
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        # 从 prerequisite_ids JSON列读取节点和边
-        cur.execute("SELECT id, name, prerequisite_ids, is_unlocked, completed FROM tasks")
-        nodes, edges = [], []
-        for r in cur.fetchall():
-            task = dict(r)
-            nodes.append({'id': task['id'], 'name': task['name'], 'is_unlocked': task['is_unlocked'], 'completed': task['completed']})
-            try:
-                prereqs = json.loads(task['prerequisite_ids'] or '[]')
-                for pid in prereqs:
-                    edges.append({'from': pid, 'to': task['id']})
-            except:
-                pass
-        return jsonify({'nodes': nodes, 'edges': edges})
-    finally:
-        conn.close()
+# AR03-ROUTE-G03（#59-b）B-b-4：``GET /api/dependencies`` 已迁到
+# ``server/blueprints/tasks_bp.py``（业务实现位于
+# ``server/services/tasks.py::build_dependency_graph_action``，SQL 在
+# ``server/repositories/task_repo.py::build_dependency_graph``）
+# ⇒ legacy 单体 **不再** 持有这条路由（单一路由提供者）。
+#
+# 响应形状保持逐字段等价：``{"nodes": [...], "edges": [...]}``；
+# 节点字段 ``id`` / ``name`` / ``is_unlocked`` / ``completed``，
+# 边字段 ``from``（前置） / ``to``（依赖者）；单行 ``prerequisite_ids``
+# 解析失败时 **跳过** 该行的边（不中断整体）。
 
 # ========== API: 系统导出 ==========
 # AR03-ROUTE-G03（#59-b）：``GET /api/export`` 已迁到
