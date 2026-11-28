@@ -917,7 +917,54 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
 <!-- Flying card animation layer (for flight animation) -->
 <div class="card-fly-layer" id="cardFlyLayer"></div>
 
+<!-- ==========================================================================
+     AR03-FE-G04（批次 C-1）—— 前端 **加载链** 恢复
+     ==========================================================================
+     背景：`src/index.html` 此前 **只** 加载了 `vendor/marked.min.js` 与
+     `static/app.js`，core / shared 层 **一个都没加载** ⇒
+     `SAL.core.*` 全部为 undefined，`app.entry.js` 的启动报告必然
+     「MISSING」，ESM owner 拿不到 classic helper。
+
+     加载顺序 = **依赖拓扑**（不是注释顺序）：
+       ① core 叶子层（无 core 内部依赖）
+       ② core 聚合层（依赖 ①）
+       ③ shared 兼容别名（依赖 ①）
+       ④ classic 主逻辑（app.js）
+       ⑤ ESM 入口（静态 import 必须最后）
+
+     ⚠️ `core/ui.js` 的 IIFE 在 **加载期** 就调用 `requireSub('toast.show')`
+     ⇒ `core/ui/{xss,modal,toast}.js` 必须 **先于** `core/ui.js`。
+     若顺序错了 → `core/ui.js` 抛错 → **白屏**。
+     ========================================================================== -->
+
+<!-- ① core 叶子层（无 core 内部依赖） -->
+<script src="/static/core/event-bus.js"></script>
+<script src="/static/core/api.js"></script>
+<script src="/static/core/ui/xss.js"></script>
+<script src="/static/core/ui/modal.js"></script>
+<script src="/static/core/ui/toast.js"></script>
+
+<!-- ② core 聚合层（依赖上面的叶子） -->
+<script src="/static/core/theme.js"></script>
+<script src="/static/core/ui/theme.js"></script>
+<script src="/static/core/ui/sandbox.js"></script>
+<script src="/static/core/ui.js"></script>
+<script src="/static/core/router.js"></script>
+<script src="/static/core/state.js"></script>
+<script src="/static/core/constants.js"></script>
+<script src="/static/core/registry.js"></script>
+<script src="/static/core/theme-init.js"></script>
+
+<!-- ③ shared 兼容别名（依赖 core/ui/xss.js） -->
+<script src="/static/shared/xss.js"></script>
+<script src="/static/shared/timer.js"></script>
+<script src="/static/shared/formatters.js"></script>
+
+<!-- ④ classic 主逻辑 -->
 <script src="/static/vendor/marked.min.js"></script>
-<script src="/static/app.js?v=23"></script>
+<script src="/static/app.js?v=25"></script>
+
+<!-- ⑤ ESM 入口（静态 import 必须最后） -->
+<script type="module" src="/static/app.entry.js"></script>
 </body>
 </html>

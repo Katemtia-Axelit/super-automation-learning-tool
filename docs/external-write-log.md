@@ -678,3 +678,64 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 | 全量 E2E | **未跑**（计划 §2「不做」清单） |
 
 ---
+
+---
+
+## 15. 批次 C —— #61「前端装配链」（`AR03-FE-G04`）
+
+### 15.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `src/index.html` | 新增 core/shared 加载链 + ESM 入口；`app.js?v=24` → `?v=25` | 计划 §C-1 |
+| `static/app.js` | 5 个 helper 改为委托 `SAL.core.*` | 计划 §C-2 |
+| `scripts/check_module_imports.js` | 存在性判定纳入顶层 `function` 声明；清理 17 条白名单；登记 3 条全局 | 计划 §C-关键 / C-3 / C-4 |
+| `static/modules/tasks/index.js` | `meta/mount/unmount` → `pageMeta/onPageMount/onPageUnmount` | 计划 §C-5（方案 α） |
+| `ci/gate-baseline.json` | `module-imports` 基线 37 → 0 | 棘轮收紧 |
+| `tests/characterize/test_core_loading_characterization.py` | **新增**（C-0 硬前置） | 计划 §C-0 |
+| `tests/characterize/test_module_boundary_contract.py` | 白名单存在性测试口径与门禁对齐 | 计划 §C-关键 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 本记录 | 工作纪律 |
+
+**远端写操作**：分支 `feature/c-frontend` 推送 + 1 个 PR（见 §15.3）。
+
+### 15.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见上表；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 本批 **未** 读取或修改 `config/config.json`（规则明示不得为复述不变量而查阅）；
+- 门禁脚本 `scripts/check_module_imports.js` 本身被修改，但 **只** 收紧了判定口径
+  （新增顶层函数声明识别 + 清理失效白名单），**未** 放宽任何一条检查；
+- 棘轮 **只收紧不放松**：`module-imports` 37 → 0；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 15.3 远端写操作记录
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feature/c-frontend` |
+| PR | 见 `docs/WORK_LOG.md` 批次 C 记录（证书 `AR03-FE-G04`） |
+| Issue 关联 | #61 |
+| 关闭动作 | **未执行** —— 生成/验证分离 |
+
+### 15.4 范围对照
+
+计划 §C 写作用域列 **7 个文件**（`src/index.html`、`static/app.js`、
+`static/app.entry.js`、`static/modules/tasks/index.js`、`scripts/check_module_imports.js`、
+`src/index.html` 的 `?v=` bump、`tests/characterize/` 1 个新测试）。
+本批实际提交 **7 个文件**，**未超范围**
+（`static/app.entry.js` **无需**修改 —— C-5 采用方案 α，
+不建立 `MODULE_CONTRACTS`）。
+
+### 15.5 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 5 条 `MODULE_CONTRACTS` 相关测试失败 | **基线既有**，不在本批范围，已登记 |
+| `test_free_task_factory_optin.py` 收集错误 | **基线既有** |
+| Issue #61 的关闭 | **未执行**（生成/验证分离） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---

@@ -8,38 +8,39 @@ window.onerror = function (m, s, l) {
 };
 
 // ============ API CLIENT ============
+// AR03-FE-G04（批次 C-2）：``api`` 的 **唯一权威** 是
+// ``static/core/api.js``（``SAL.core.api``）。本文件只保留 **纯委托** 的
+// 全局名 —— classic 层、``src/index.html`` 的 inline handler 与
+// ``static/modules/*`` 都依赖这个全局名。
+//
+// 委托 **不得** 改变可观察行为：``core/api.js`` 的实现与迁移前逐字等价
+// （同样的 headers、同样的 JSON 解析容错、同样的错误消息优先级）。
 const API = '';
 async function api(url, opts) {
-  opts = opts || {};
-  var r = await fetch(API + url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts
-  });
-  var data = {};
-  try {
-    data = await r.json();
-  } catch (e) {
-    data = {};
-  }
-  if (!r.ok) {
-    var msg = data.error || data.message || ('请求失败 (' + r.status + ')');
-    throw new Error(msg);
-  }
-  return data;
+  return SAL.core.api(API + url, opts);
 }
 
 // ============ UI HELPERS ============
+// AR03-FE-G04（批次 C-2）：4 个 UI helper 的 **唯一权威** 在 ``static/core/ui/*``：
+//   * ``toast``      → ``SAL.core.ui.toast``（``core/ui/toast.js``）
+//   * ``showModal``  → ``SAL.core.ui.modal.show``（``core/ui/modal.js``）
+//   * ``closeModal`` → ``SAL.core.ui.modal.close``（``core/ui/modal.js``）
+//
+// 本文件只保留 **纯委托** 的全局名（**不** 再持有第二份实现）——
+// 双份实现 = 双源漂移的温床（转义与 DOM 细节都必须只有一个事实源）。
+//
+// ⚠️ 语义差异（**更安全**，不是回归）：权威实现在容器 / 元素缺失时
+// **静默返回**（``if (!c) return;`` / ``if (el)``），而迁移前的 classic
+// 实现在缺失时会 **抛 TypeError**。委托后异常 ⇒ 静默，属 **容错增强**。
 function toast(msg, type) {
-  type = type || 'inf';
-  var c = document.getElementById('toastContainer');
-  var d = document.createElement('div');
-  d.className = 'toast ' + type;
-  d.textContent = msg;
-  c.appendChild(d);
-  setTimeout(function () { d.remove(); }, 3500);
+  return SAL.core.ui.toast.show(msg, type);
 }
-function showModal(id) { document.getElementById(id).classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+function showModal(id) {
+  return SAL.core.ui.modal.show(id);
+}
+function closeModal(id) {
+  return SAL.core.ui.modal.close(id);
+}
 
 // ============ 温情文案库 ============
 var WARM_MESSAGES = {
@@ -3506,13 +3507,12 @@ async function refreshPromptBackupStatus() { await _promptsCall('refreshPromptBa
 function copyPromptContent() { _promptsCall('copyPromptContent'); }
 
 // 共享的严格 HTML 转义（app.js 其它模块与 ESM owner 共用同一实现）。
+// AR03-FE-G04（批次 C-2）：**唯一权威** 是
+// ``static/core/ui/xss.js``（``SAL.core.ui.escapeHtml``）——
+// 转义属于 **安全边界**，必须有且只有一个实现点。
+// 本文件只保留 **纯委托** 的全局名。
 function escapeHtml(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return SAL.core.ui.escapeHtml(s);
 }
 // ============ SLEEP TRACKING ============
 function todayDateStr() {

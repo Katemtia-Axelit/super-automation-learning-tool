@@ -329,7 +329,17 @@ class AppJsGlobalWhitelistTests(unittest.TestCase):
         )
 
     def test_whitelist_entries_all_still_exist(self):
-        """白名单条目不得全部消失（否则 whitelist 已腐化）。"""
+        """白名单条目不得全部消失（否则 whitelist 已腐化）。
+
+        AR03-FE-G04（批次 C · C-关键）：**顶层函数声明** 也是全局
+        （classic script 语义）—— ``src/index.html`` 的 inline
+        ``onclick="X()"`` 依赖的正是这种形态。
+
+        ⇒ 「条目是否还存在」的判定必须同时接受两种形态：
+        ``window.X =`` 与顶层 ``function X() {}``。
+
+        （未登记全局的检测口径 **不变** —— 仍只看 ``window.X =``。）
+        """
         whitelist = self._whitelist_names()
         seen: set[str] = set()
         for match in re.finditer(
@@ -337,7 +347,13 @@ class AppJsGlobalWhitelistTests(unittest.TestCase):
             self.source,
         ):
             seen.add(match.group(1))
-        stale = sorted(whitelist - seen)
+        declared: set[str] = set()
+        for match in re.finditer(
+            r"(?:^|\n)[ \t]*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(",
+            self.source,
+        ):
+            declared.add(match.group(1))
+        stale = sorted(whitelist - seen - declared)
         self.assertEqual(
             stale,
             [],

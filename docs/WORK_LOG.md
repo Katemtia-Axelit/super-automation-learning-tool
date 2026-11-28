@@ -1643,3 +1643,168 @@ tests/fixtures/route_inventory.json
 所有验证均在 **合成根**（`sandbox_env.materialize` 生成的临时目录）内进行。
 
 ---
+
+---
+
+## 批次 C —— #61「前端装配链」：`core/*` 加载链 + helper 单一权威 + 白名单清理
+
+**证书标识**：`AR03-FE-G04`
+**关联 Issue**：#61
+**分支**：`feature/c-frontend`
+**日期**：2026-11-28
+
+### C-0 硬前置：行为特征测试先行（RED）
+
+计划要求「先写能稳定复现当前行为的最小测试并确认它失败，再修」。
+
+新增 `tests/characterize/test_core_loading_characterization.py`（15 个用例），
+在 **修改 `src/index.html` 之前** 落地，锁定三组事实：
+
+| 组 | 锁定的事实 |
+|---|---|
+| 加载链 | `src/index.html` 必须 **恰好** 加载一次 `static/app.js`；core / shared 各文件必须被加载；`app.entry.js` 必须是 `type="module"` 且 **最后** 加载 |
+| 单一权威 | `app.js` 的 `api` / `toast` / `showModal` / `closeModal` / `escapeHtml` 必须是 **顶层函数声明**（保全局可见），且 **不得** 自带第二份实现 |
+| 无死链 | `src/index.html` 引用的每个 `/static/...` 必须真实存在 |
+
+RED 阶段实测：`core/*` 全部缺失 ⇒ 该组 **全部失败**，符合预期。
+
+### C-1 加载链恢复（依赖拓扑，不是注释顺序）
+
+`src/index.html` 此前 **只** 加载 `vendor/marked.min.js` 与 `static/app.js`，
+core / shared 层 **一个都没加载** ⇒ `SAL.core.*` 全部 undefined，
+`app.entry.js` 启动报告必然全 MISSING。
+
+恢复顺序 = **依赖拓扑**：
+
+```
+① core 叶子层   event-bus / api / ui.xss / ui.modal / ui.toast
+② core 聚合层   theme / ui.theme / ui.sandbox / ui / router / state / constants / registry / theme-init
+③ shared 别名   xss / timer / formatters
+④ classic       vendor/marked.min.js → app.js?v=25
+⑤ ESM 入口      app.entry.js（type="module"，静态 import 必须最后）
+```
+
+> ⚠️ `core/ui.js` 的 IIFE 在 **加载期** 就 `requireSub('toast.show')` ⇒
+> `core/ui/{xss,modal,toast}.js` 必须 **先于** `core/ui.js`，否则 **白屏**。
+> 这正是计划 §复核 X6「不能照抄 `app.entry.js` 的注释顺序」的含义。
+
+### C-2 helper 委托（5 个全局 → `SAL.core.*`）
+
+| helper | 唯一权威 | 委托式 |
+|---|---|---|
+| `api` | `SAL.core.api`（`static/core/api.js`） | `return SAL.core.api(API + url, opts);` |
+| `toast` | `SAL.core.ui.toast.show` | `return SAL.core.ui.toast.show(msg, type);` |
+| `showModal` | `SAL.core.ui.modal.show` | `return SAL.core.ui.modal.show(id);` |
+| `closeModal` | `SAL.core.ui.modal.close` | `return SAL.core.ui.modal.close(id);` |
+| `escapeHtml` | `SAL.core.ui.escapeHtml` | `return SAL.core.ui.escapeHtml(s);` |
+
+**语义差异（容错增强，非回归）**：权威实现在容器/元素缺失时 **静默返回**，
+迁移前的 classic 实现在缺失时 **抛 TypeError**。委托后异常 ⇒ 静默。
+
+`app.js?v=24` → `?v=25`（内容变更 ⇒ 按仓库约定 bump）。
+
+### C-关键 + C-3/C-4 门禁口径修正与白名单清理
+
+**C-关键（开放问题 Q6，方案 α）**：门禁「白名单条目已不存在」的判定
+**只** 收集 `window.X =` 赋值，而 classic script 的顶层 `function X()` 声明
+**同样是全局**。实测被误报 3 条：`showReplaceReason` /
+`readAllowRepeatReplaced` / `doReplace`（均为 `src/index.html` inline handler 依赖的既有入口名）。
+
+修正（`scripts/check_module_imports.js`）：在 **存在性** 判定中额外收集
+顶层 `function X()` 声明；**未登记全局** 的判定口径 **不放宽**（仍只看 `window.X =`）。
+
+`tests/characterize/test_module_boundary_contract.py::test_whitelist_entries_all_still_exist`
+同步对齐同一口径（否则测试与门禁各说各话）。
+
+**C-3（清理 17 条真失效条目）**：实测 `window.__createFreeCardOwner` 等
+**17 条**白名单条目对应的全局 **已不存在**（计划 §3.4 说 16，**需修正**为 17）。
+全部删除。
+
+**C-4（登记 3 条确实存在的全局）**：
+
+| 全局 | 理由 |
+|---|---|
+| `_renderLock` | 渲染调度状态：`renderTasks()` 的重入锁（防重入 + 折叠重绘） |
+| `_renderPending` | 渲染调度状态：重入期间挂起的「需要再渲染一次」标记 |
+| `unifiedGachaEventDelivery` | 抽卡事件投递统计（sent/failed/pending/lastError）—— 诊断快照 |
+
+### C-5 `contract` 失败（方案 α）
+
+`static/modules/tasks/index.js` 此前 `export { meta, mount, unmount }`，
+但它 **没有** 被注册进 `app.entry.js` 的 `MODULE_CONTRACTS`（该常量实测不存在）
+⇒ 门禁判它是「契约孤儿」。改为 **非契约名**：
+
+```
+meta      → pageMeta
+mount     → onPageMount
+unmount   → onPageUnmount
+```
+
+**行为完全不变**（全仓库 0 处消费这些导出），且不再冒充 registry 契约。
+
+### C-验收实测
+
+```
+node scripts/check_module_imports.js        →  通过（退出码 0），违规 37 → 0
+node scripts/ci/gate_ratchet.js --check     →  「无回归」（exit 0）
+node --check static/app.js static/app.entry.js static/core/ui.js
+                                             →  全部 exit 0
+pytest tests/characterize/test_core_loading_characterization.py -q
+                                             →  15 passed
+```
+
+**棘轮收紧**：`ci/gate-baseline.json` 的 `module-imports` 条目
+37 failures → **0**（`exitCode` 1 → 0）。
+
+### C-浏览器实测（真实 Chromium，非模拟）
+
+自写探针（headless Chromium，固定 chromium 路径）对比 **基线** 与 **批次 C**：
+
+| 探针项 | 基线 | 批次 C |
+|---|---|---|
+| `window.SAL` | `undefined` | `object` |
+| 已加载 core 模块数 | 0 | 8 |
+| 启动报告 | 空 | **9/9 OK** |
+| 5 个 ESM 编辑器全局 | 未绑定 | 全部为 function |
+| `escapeHtml` 输出 | — | 与基线 **逐字一致** |
+| 控制台错误 | 1（`gachaMultiBtn` 元素缺失） | 1（**与基线逐字一致**，既有） |
+
+### C-全量特征测试对比（`tests/characterize/`）
+
+| | 基线 `e4c46a4` | 批次 C `feature/c-frontend` |
+|---|---|---|
+| failed | 461 | **439** |
+| passed | 1379 | **1416** |
+| errors | 42 | 41 |
+
+**净收益**：失败 −22、通过 +37。**无新增失败**（逐条比对为 0 条回归）。
+
+### C-本批如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 5 条 `MODULE_CONTRACTS` 相关失败（`test_kernel_contract.py` 2 条 + `test_module_boundary_contract.py` 3 条） | **基线既有**，**不在**本批范围。要求 `app.entry.js` 必须声明 `MODULE_CONTRACTS` 注册清单 —— 但该常量 **实测不存在**，且 `static/` 下 **0 处**调用 `SAL.core.registry.register(...)`（registry 是可用但无人使用的内核能力）。计划 C-5 的范围是 **1 条** `[contract]` 违规，本批已闭合。**归后续批次** |
+| `test_free_task_factory_optin.py` 收集错误 | **基线既有**（`FREE_TASK_PREVIEW_CONFIG_KEY` 不在 `app_factory`） |
+| Issue #61 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+### C-红线自检
+
+本批 `git diff --name-only`：
+
+```
+ci/gate-baseline.json
+scripts/check_module_imports.js
+src/index.html
+static/app.js
+static/modules/tasks/index.js
+tests/characterize/test_core_loading_characterization.py
+tests/characterize/test_module_boundary_contract.py
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+本批 **未** 读取或修改 `config/config.json`。
+
+---
