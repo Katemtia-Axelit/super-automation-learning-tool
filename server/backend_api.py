@@ -42,9 +42,20 @@ NOTES_DIR = CONFIG['obsidian']['notes_directory']
 # 为什么要「注册」而不是「删掉就算」：``python server/backend_api.py`` 仍是
 # 受支持的入口，它的路由集必须与 ``create_app()`` **完全一致**
 # （``tests/characterize/test_legacy_route_full_parity.py``）。
-# ---------------------------------------------------------------------------
+#
+# ⚠️ ``server.blueprints.*`` 是 **包内绝对导入** ⇒ 以脚本方式运行
+# （``python server/backend_api.py``）时，Python 只把 ``server/`` 放进
+# ``sys.path``，**项目根不在** ⇒ ``import server.blueprints`` 会
+# ``ModuleNotFoundError``。必须先显式把项目根加进 ``sys.path``。
+import sys as _sys
+
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PROJECT_ROOT not in _sys.path:
+    _sys.path.insert(0, _PROJECT_ROOT)
+
 from server.blueprints.config_bp import config_bp as _config_bp
 from server.blueprints.prompts_bp import prompts_bp as _prompts_bp
+from server.blueprints.discard_bp import discard_bp as _discard_bp
 
 # 让 Blueprint 读到与 legacy 相同的配置子对象（否则 ``GET /api/config``
 # 会自己再去读 ``config/config.json``）。
@@ -55,7 +66,8 @@ for _section in ('server', 'obsidian', 'api', 'database'):
 
 app.register_blueprint(_config_bp)
 app.register_blueprint(_prompts_bp)
-del _config_bp, _prompts_bp, _section, _value
+app.register_blueprint(_discard_bp)
+del _config_bp, _prompts_bp, _discard_bp, _section, _value
 
 # Service 层（``server/repositories/db.py``）按 **app 作用域** 解析 DB 路径
 # ⇒ legacy 入口也必须把 DB 路径登记到 **自己的** app 对象上，否则走
@@ -1405,25 +1417,10 @@ def api_care_gacha_draw():
         })
     return jsonify({'error': 'No tasks available'}), 404
 
-@app.route('/api/discard-pile', methods=['GET'])
-def api_get_discard_pile():
-    tasks = get_discard_pile_tasks()
-    return jsonify(tasks)
-
-@app.route('/api/discard-pile/<int:task_id>/restore', methods=['POST'])
-def api_restore_from_discard(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    if not task.in_discard_pile:
-        return jsonify({'error': 'Task is not in discard pile'}), 400
-    move_task_to_gacha_pile(task_id)
-    return jsonify({'restored': True, 'task_id': task_id, 'message': 'Task restored from discard pile'})
-
-@app.route('/api/tasks/<int:task_id>/move-to-discard', methods=['POST'])
-def api_move_to_discard(task_id):
-    move_task_to_discard_pile(task_id)
-    return jsonify({'message': 'Task moved to discard pile'})
+# AR03-ROUTE-G03（#59-b，批次 B-b-2）：弃牌域的 3 条路由已迁到
+# ``server/blueprints/discard_bp.py``（业务逻辑在
+# ``server/services/discard.py``）⇒ legacy 单体 **不再** 持有这三条路由
+# （单一路由提供者）。
 
 @app.route('/api/health', methods=['GET'])
 def api_health_check():

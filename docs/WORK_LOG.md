@@ -1151,3 +1151,166 @@ tests/fixtures/route_inventory.json
 | 全量 E2E | **未跑**（计划 §2「不做」清单明列「自跑全量 E2E」） |
 
 ---
+
+## 2026-11-28 · 批次 B-b-2（AR03-ROUTE-G03-2 / Issue #59-b）
+
+分支：`feature/b-b-2-discard`（从 B-b-1 的 `e32bf93` 切出）
+证书标识：`AR03-ROUTE-G03-2`
+写作用域：`server/blueprints/discard_bp.py`、`server/blueprints/__init__.py`、
+`server/app/app_factory.py`、`server/app/legacy_compat.py`、
+`server/backend_api.py`、`scripts/verify_p0_cleanup.py`、
+`tests/fixtures/route_inventory.json`、`ci/gate-baseline.json`、
+`tests/characterize/test_discard_blueprint_routes.py`（新增）、`docs/WORK_LOG.md`、
+`docs/external-write-log.md`
+
+### B-b-2-0 起点复核（不假设 HEAD 状态）
+
+`git status` → 6 个文件已改（B-b-1 遗留的 `discard_bp.py` 转换 +
+`app_factory.py` 注册 + `backend_api.py` 摘 handler）。**先读代码再动手**：
+逐条核对 `server/services/discard.py`（已存在的 Service 层）与
+`server/repositories/discard_repo.py`（已存在的 Repository 层）。
+
+关键结论：**弃牌域的业务逻辑本来就已经下沉到 Service / Repository**
+（Stage 2 的成果），本批只需要把「HTTP 边界」从 legacy 单体搬进
+`discard_bp` —— 符合计划 §4「若某条 handler 的业务逻辑已经在
+service/repository 里，可直接复用」的例外条款。
+
+### B-b-2-1 `discard_bp` stub → 真 Blueprint
+
+`server/blueprints/discard_bp.py` 从 PEP 562 stub 改为真 Blueprint，
+导出 **3** 条路由：
+
+| Method | Rule | Service 入口 |
+|---|---|---|
+| GET | `/api/discard-pile` | `list_discard_pile_action()` |
+| POST | `/api/discard-pile/<int:task_id>/restore` | `restore_from_discard_action(task_id)` |
+| POST | `/api/tasks/<int:task_id>/move-to-discard` | `move_to_discard_action(task_id)` |
+
+状态码映射：`restored` → 200 / `not_found` → 404 / `not_in_pile` → 400 /
+其余（`not_due`）→ **409**。
+
+⚠️ 与 legacy 的语义差异是 **更严格**，不是更宽松：legacy 的
+`api_restore_from_discard` 无条件搬回卡池；Service 层实现了
+「未到期 → 409」「已完成的非周期任务 → 409」等保护。
+本批在 `discard_bp.py` 的模块 docstring 里 **显式登记** 了这个差异。
+
+### B-b-2-2 装配与「单一路由提供者」
+
+* `server/app/app_factory.py`：注册 `discard_bp`，并加入
+  `REGISTERED_BLUEPRINTS`（契约测试 `test_factory_bootstrap.py` 要求
+  与 `server.blueprints.__all__` 一致）。
+* `server/blueprints/__init__.py`：导出 `discard_bp`；
+  `_STUB_BP_MODULES` 缩减为 `{"agent_bp"}`（只剩 Agent 域是 stub）。
+* `server/backend_api.py`：删除 legacy 的 3 个 handler（`api_get_discard_pile` /
+  `api_restore_from_discard` / `api_move_to_discard`），改为 **注册** 同一个
+  `discard_bp` ⇒ 业务逻辑仍然只有一个事实源。
+* `server/app/legacy_compat.py`：从 `EXACT_ROUTES` 移除 3 条弃牌路由
+  （否则会双挂载）。
+
+### B-b-2-3 **顺带修掉的 P0 缺陷**（阻塞 legacy 入口，必须记）
+
+**症状**：`python server/backend_api.py` 启动即
+`ModuleNotFoundError: No module named 'server'`（L46
+`from server.blueprints.config_bp import ...`）。
+
+**根因**：以脚本方式运行时，Python 只把 `server/` 目录放进 `sys.path`，
+**项目根不在** ⇒ 包内绝对导入 `server.blueprints.*` 必然失败。
+
+> ⚠️ 这个缺陷是 **B-b-1 引入** 的（B-b-1 同样在 `backend_api.py` 里
+> `from server.blueprints.config_bp import ...`）。B-b-1 的验收没有覆盖
+> 「legacy 入口真的能起来」，因此漏掉了。B-b-2 的回归比对
+> （`test_discard_cycle_recovery.py` 的 `mode='legacy'` 子测试）把它
+> 暴露出来了。
+
+**修法**：在 `backend_api.py` 的 Blueprint 导入 **之前** 显式把项目根
+补进 `sys.path`（与文件末尾 `__main__` 块里已有的同款做法一致，且
+**不** 依赖当前工作目录）。
+
+**证据**（合成根，零生产触碰）：
+
+```
+python -I <sandbox>/server/backend_api.py
+→ WARNING: This is a development server...
+ * Running on http://127.0.0.1:49864
+```
+
+### B-b-2-4 门禁期望值同步
+
+`scripts/verify_p0_cleanup.py`：
+
+* `STUB_BP_MODULES`：`["agent_bp", "discard_bp"]` → `["agent_bp"]`；
+* T3 探针：`discard_bp`（已转真 Blueprint ⇒ 不再触发惰性导入）
+  → 改用唯一剩下的 stub `agent_bp`（探针仍能证明「属性访问触发
+  一次 `backend_api` 导入并缓存」）；
+* `EXPECTED_ROUTE_COUNTS`：`discard` 保持 **3**（本批转绿）。
+
+`node scripts/ci/gate_ratchet.js --check` → **p0-cleanup 3 → 2**
+（`discard` 转绿；剩 `agent` / `tasks`）。
+
+### B-b-2-5 路由清单同步（X3）
+
+`python scripts/route_inventory.py --write`：
+`bridged` 14 → **11**，`shadowed` 29 → **32**。`--check` 现为 **OK**。
+
+### B-b-2-6 新增行为特征测试
+
+`tests/characterize/test_discard_blueprint_routes.py` —— **16** 个用例：
+
+* 列表：空堆 → `[]`；只返回 `in_discard_pile=1` 的任务；
+* 移入：未完成任务 **不** 改 `completed_count`；已完成任务首次弃牌
+  `completed_count + 1`；**重复调用幂等**（不重复计数）；不存在 → 200 空操作；
+* 恢复：不存在 → 404；不在堆 → 400；未到期 → **409 且零副作用**；
+  已完成的非周期任务 → 409；已到期的周期任务 → 200 且
+  **不改写** `completed_count` / `last_completed_at`；
+* 单一路由提供者：3 条路由的 endpoint 必须以 `discard.` 开头；
+  legacy 单体 **不得** 再持有这 3 条 `@app.route`；
+  兼容桥白名单 **不得** 再含弃牌路由。
+
+### B-b-2-7 全量回归比对（HEAD vs 本批）
+
+同一命令、同一解释器：
+`pytest tests/characterize -q --tb=no -rf --ignore=…test_free_task_factory_optin.py`
+
+| 口径 | HEAD（`e32bf93`） | 本批 | 差 |
+|---|---|---|---|
+| 失败 / 错误条目 | 494 failed + 56 errors | **473 failed + 56 errors** | **−21** |
+| 通过数 | 1305 | **1323** | **+18** |
+
+**唯一"新增失败"条目**：`test_gacha_replace_no_repeat.py::…test_hide_today_false_leaves_the_card_drawable`
+—— **不是**回归：该文件单独跑在 HEAD 与本批上 **都是 30 failed / 1 passed**
+（共享合成沙箱状态导致的 flake），全量套件里两边的失败集合随运行顺序
+漂移。已如实登记，未做掩盖。
+
+### B-b-2-8 红线自检
+
+本批 `git diff --name-only`：
+
+```
+ci/gate-baseline.json
+docs/WORK_LOG.md
+docs/external-write-log.md
+scripts/verify_p0_cleanup.py
+server/app/app_factory.py
+server/app/legacy_compat.py
+server/backend_api.py
+server/blueprints/__init__.py
+server/blueprints/discard_bp.py
+tests/characterize/test_discard_blueprint_routes.py   (新增)
+tests/fixtures/route_inventory.json
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+
+### B-b-2-9 本批如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 2 条 | `agent`（B-b-3）/ `tasks` 依赖图归属（B-b-4） |
+| `legacy_compat` 退役 | **未做**。本批只把弃牌域从白名单移除；桥本身在 B-b-4 整体退役 |
+| `POST /api/gacha/multi-draw` | **不实现**（计划 §5 B-b-4 / 开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**。按计划 §7「生成/验证分离」，关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行 |
+| 全量 E2E | **未跑**（计划 §2「不做」清单明列「自跑全量 E2E」） |
+
+---

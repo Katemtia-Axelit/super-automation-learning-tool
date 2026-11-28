@@ -37,6 +37,8 @@ from server.blueprints.agent_policy_bp import agent_policy_bp
 # * prompts_bp —— 提示词编辑器（5 条路由）。
 from server.blueprints.config_bp import config_bp
 from server.blueprints.prompts_bp import prompts_bp
+# AR03-ROUTE-G03 / Issue #59-b（批次 B-b-2）：discard_bp —— 弃牌域（3 条路由）。
+from server.blueprints.discard_bp import discard_bp
 
 
 #: 本工厂注册的 **全部** Blueprint（顺序即注册顺序）。
@@ -56,6 +58,7 @@ REGISTERED_BLUEPRINTS = (
     agent_policy_bp,
     config_bp,
     prompts_bp,
+    discard_bp,
 )
 
 
@@ -132,6 +135,8 @@ def create_app(config=None):
     # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-1）：2 个 stub → 真 Blueprint。
     app.register_blueprint(config_bp)              # GET/POST config + GET export
     app.register_blueprint(prompts_bp)             # 5 条提示词编辑路由
+    # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-2）：弃牌域 3 条路由。
+    app.register_blueprint(discard_bp)             # GET pile / POST restore / POST move-to-discard
 
     # M4: preserve remaining legacy-only HTTP routes during Factory cutover.
     # These adapters can be removed one module at a time after independent migration.

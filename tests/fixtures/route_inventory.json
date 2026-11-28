@@ -412,16 +412,13 @@
   "compat_bridge": {
     "exact_routes": [
       "/",
-      "/api/dependencies",
-      "/api/discard-pile",
-      "/api/discard-pile/<int:task_id>/restore",
-      "/api/tasks/<int:task_id>/move-to-discard"
+      "/api/dependencies"
     ],
     "prefix_routes": [
       "/api/agent/"
     ],
     "module_present": true,
-    "bridged_route_count": 14,
+    "bridged_route_count": 11,
     "bridged_routes": [
       [
         "/",
@@ -466,21 +463,9 @@
       [
         "/api/dependencies",
         "GET"
-      ],
-      [
-        "/api/discard-pile",
-        "GET"
-      ],
-      [
-        "/api/discard-pile/<int:task_id>/restore",
-        "POST"
-      ],
-      [
-        "/api/tasks/<int:task_id>/move-to-discard",
-        "POST"
       ]
     ],
-    "shadowed_route_count": 29,
+    "shadowed_route_count": 32,
     "shadowed_routes": [
       [
         "/api/agent-policy/status",
@@ -492,6 +477,14 @@
       ],
       [
         "/api/config/save",
+        "POST"
+      ],
+      [
+        "/api/discard-pile",
+        "GET"
+      ],
+      [
+        "/api/discard-pile/<int:task_id>/restore",
         "POST"
       ],
       [
@@ -591,6 +584,10 @@
         "GET"
       ],
       [
+        "/api/tasks/<int:task_id>/move-to-discard",
+        "POST"
+      ],
+      [
         "/api/tasks/<int:task_id>/refuse",
         "POST"
       ],
@@ -603,7 +600,7 @@
   "counts": {
     "legacy_active": 43,
     "legacy_commented": 0,
-    "bridged": 14,
-    "shadowed": 29
+    "bridged": 11,
+    "shadowed": 32
   }
 }

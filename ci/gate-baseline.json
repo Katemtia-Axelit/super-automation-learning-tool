@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-28T15:02:53.927Z",
+  "generatedAt": "2026-11-28T15:54:39.413Z",
   "gates": {
     "module-imports": {
       "exitCode": 1,
@@ -60,7 +60,6 @@
       "exitCode": 1,
       "failures": [
         "bp 'agent': expected 9 routes, got 0",
-        "bp 'discard': expected 3 routes, got 0",
         "bp 'tasks': expected 10 routes, got 9"
       ]
     },

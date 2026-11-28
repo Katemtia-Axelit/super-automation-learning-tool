@@ -16,8 +16,6 @@ AR03-ROUTE-G03（#59-b）—— 批次 B-b-1
 * ``/`` —— 首页（``index_bp`` 已在 B-a 注册，但 legacy 的 ``serve_index``
   与它的实现不同 ⇒ 暂由本桥保留 legacy 版本，B-b-4 统一）；
 * ``/api/dependencies`` —— 依赖图（归属 tasks 域，尚未迁）；
-* ``/api/discard-pile*`` —— 弃牌域（B-b-2 迁）；
-* ``/api/tasks/<int:task_id>/move-to-discard`` —— 弃牌域（B-b-2 迁）；
 * ``/api/agent/*`` —— Agent 域（B-b-3 迁，含 403 禁令）。
 """
 from __future__ import annotations
@@ -34,9 +32,6 @@ from flask import jsonify
 EXACT_ROUTES = {
     "/",
     "/api/dependencies",
-    "/api/discard-pile",
-    "/api/discard-pile/<int:task_id>/restore",
-    "/api/tasks/<int:task_id>/move-to-discard",
 }
 #: AR03-ROUTE-G03（#59-b）：``/api/prompts`` 前缀已由 ``prompts_bp`` 提供
 #: ⇒ 从桥的前缀白名单移除。``/api/agent/`` 仍待 B-b-3 迁移。

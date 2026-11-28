@@ -19,9 +19,9 @@ Phase 1 把每个 handler 做成 ``backend_api.py`` 里同名函数的 re-export
 * Phase 2：``state_bp`` / ``schedule_bp`` / ``feedback_bp`` / ``timer_bp`` /
   ``knowledge_bp``
 * AR03-ROUTE-G02（#59-a）：``index_bp`` / ``agent_policy_bp``
-* AR03-ROUTE-G03（#59-b）：``config_bp`` / ``prompts_bp``
+* AR03-ROUTE-G03（#59-b）：``config_bp`` / ``prompts_bp`` / ``discard_bp``
 
-仍是 stub 的模块（**不得** 注册）：``agent_bp`` / ``discard_bp``
+仍是 stub 的模块（**不得** 注册）：``agent_bp``
 """
 
 from .tasks_bp import tasks_bp
@@ -36,6 +36,7 @@ from .index_bp import index_bp
 from .agent_policy_bp import agent_policy_bp
 from .config_bp import config_bp
 from .prompts_bp import prompts_bp
+from .discard_bp import discard_bp
 
 __all__ = [
     # 真 Blueprint（已注册，见 server/app/app_factory.py）
@@ -51,10 +52,10 @@ __all__ = [
     "agent_policy_bp",
     "config_bp",
     "prompts_bp",
+    "discard_bp",
     # 仍是 stub 的 BP 模块名 —— 通过 __getattr__ 惰性加载。
     # **不要**注册它们：它们没有 Blueprint 实例。
     "agent_bp",
-    "discard_bp",
 ]
 
 
@@ -63,7 +64,6 @@ __all__ = [
 # accessing e.g. `server.blueprints.discard_bp.api_get_discard_pile` will.
 _STUB_BP_MODULES = {
     "agent_bp",
-    "discard_bp",
 }
 
 
