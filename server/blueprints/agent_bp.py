@@ -1,43 +1,261 @@
-# ⚠️ Phase 2 STUB: 无 Blueprint 实例，勿注册 ⚠️
-#
-# This module is a Phase 1 re-export wrapper around `server.backend_api`.
-# It contains NO `Blueprint(...)` instance and NO route decorators.
-# Do NOT register it via `app.register_blueprint(...)` — there is nothing
-# to register. Phase 2 will replace this file with a real Blueprint.
-#
-# Note: this is the LLM agent that walks the vault and writes new notes.
-# Per the Plan, agent routes must be sandboxed (R5). Phase 4 will introduce
-# explicit sandbox; Phase 1 keeps the existing handler behaviour.
-#
-# Lazy loading (PEP 562): importing `server.blueprints.agent_bp` alone
-# does NOT force-import `server.backend_api`. The backend_api import only
-# fires the first time an attribute is read.
+"""server.blueprints.agent_bp — Agent 域的 HTTP 边界（**真 Blueprint**）。
+
+AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）。
+
+路由（9 条）：
+  GET  /api/agent/agents
+  GET  /api/agent/agents/<agent_id>/prompt
+  GET  /api/agent/files/raw
+  GET  /api/agent/files/raw/content
+  GET  /api/agent/files/vault
+  GET  /api/agent/files/vault/content
+  POST /api/agent/process
+  POST /api/agent/save-note
+  POST /api/agent/import-tasks
+
+设计
+----
+本文件只做 **协议转换**：解析请求 → 调 ``server.services.agent`` →
+组装响应。词表、路径安全判定、产出解析、任务导入全部在服务层，
+文件 IO 在 repository 层（``server/repositories/vault_repo`` /
+``server/repositories/prompt_repo``），LLM 调用在
+``server/ai/llm_client.py``。
+
+🔒 **save-note 禁令（内建）**
+--------------------------------
+``POST /api/agent/save-note`` **恒返回 403** 且 **零文件写入**。
+
+此前该禁令由兼容桥（``legacy_compat.py``）注入视图函数实现 ——
+那种「打补丁式」护栏在桥被删除时就会失效。本 Blueprint 把禁令
+**内建**在路由实现里（``agent_service.save_note_blocked()``），
+⇒ 桥退役后禁令依然成立。
+
+安全边界
+--------
+* 文件路径必须先过 :func:`server.services.agent.safe_raw_path` /
+  :func:`server.services.agent.safe_vault_path`（拒绝 ``..``、绝对路径、
+  越界路径、越界扩展名）；
+* raw 域只读 ``.txt``，vault 域只读 ``.md``；
+* 本 Blueprint **绝不** 写 vault —— ``save-note`` 是 403 空操作。
+
+产品边界
+--------
+按 ``NO_API_AGENT_INTERACTION_PRODUCT_DIRECTION_20261023``：
+Agent 交互的 **主路径** 是「复制提示词 → 外部聊天 → 手动粘贴产出回来」
+（``/api/agent/import-tasks``）。``/api/agent/process``（服务端直调 LLM）
+保留为 **可选** 能力，**不** 是默认路径。
+"""
 
 from __future__ import annotations
 
-_BACKEND_API_NAMES = {
-    "api_list_agents",
-    "api_list_raw_files",
-    "api_list_vault_files",
-    "api_get_agent_prompt",
-    "api_get_raw_file_content",
-    "api_get_vault_file_content",
-    "api_agent_process",
-    "api_agent_save_note",
-    "api_agent_import_tasks",
-}
+import os
 
-__all__ = sorted(_BACKEND_API_NAMES)
+from flask import Blueprint, current_app, jsonify, request
+
+from server.services import agent as agent_service
+
+agent_bp = Blueprint("agent", __name__, url_prefix="/api")
 
 
-def __getattr__(name):
-    if name in _BACKEND_API_NAMES:
-        from server import backend_api  # lazy, fires once per process
-        value = getattr(backend_api, name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def _notes_dir() -> str:
+    """解析 vault（笔记库）根目录。
+
+    优先 ``app.config["_notes_dir"]``（合成环境注入）；
+    否则回落到 ``<project_root>/src/notes/vault``（真实布局）。
+    """
+    override = current_app.config.get("_notes_dir")
+    if override:
+        return str(override)
+    project_root = (
+        current_app.config.get("_project_root")
+        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    )
+    return os.path.join(str(project_root), "src", "notes", "vault")
 
 
-def __dir__():
-    return sorted(list(_BACKEND_API_NAMES))
+def _prompts_dir() -> str:
+    """解析提示词根目录（与 ``prompts_bp`` 同款解析）。"""
+    override = current_app.config.get("_prompts_dir")
+    if override:
+        return str(override)
+    project_root = (
+        current_app.config.get("_project_root")
+        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    )
+    return os.path.join(str(project_root), "src", "notes", "prompts")
+
+
+def _raw_dir() -> str:
+    """解析 raw 域根目录（``未分类/``）。
+
+    legacy ``backend_api.py`` 的 ``RAW_DIR`` 是
+    ``<project_root>/src/notes/未分类`` —— **不**在 vault 目录之下。
+    """
+    override = current_app.config.get("_raw_dir")
+    if override:
+        return str(override)
+    project_root = (
+        current_app.config.get("_project_root")
+        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    )
+    return os.path.join(str(project_root), "src", "notes", "未分类")
+
+
+def _classified_dir() -> str:
+    """解析 raw 域的 ``已分类/`` 目录（与 :func:`_raw_dir` 平行）。"""
+    override = current_app.config.get("_classified_dir")
+    if override:
+        return str(override)
+    project_root = (
+        current_app.config.get("_project_root")
+        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    )
+    return os.path.join(str(project_root), "src", "notes", "已分类")
+
+
+def _api_config() -> dict:
+    """解析 LLM 凭据配置子对象（合成环境下为空 key ⇒ 调用时 fail-closed）。"""
+    section = current_app.config.get("api")
+    return dict(section) if isinstance(section, dict) else {}
+
+
+# =============================================================================
+# GET /api/agent/agents
+# =============================================================================
+
+@agent_bp.route("/agent/agents", methods=["GET"])
+def list_agents():
+    """列出可用 Agent（前端下拉框）。"""
+    return jsonify(agent_service.list_agents())
+
+
+# =============================================================================
+# GET /api/agent/agents/<agent_id>/prompt
+# =============================================================================
+
+@agent_bp.route("/agent/agents/<agent_id>/prompt", methods=["GET"])
+def get_agent_prompt(agent_id):
+    """读取某个 Agent 的提示词。
+
+    * 无效 Agent → 404；
+    * 提示词文件不存在 → 200 + ``{"exists": False}``（**不是** 错误）。
+    """
+    payload, error = agent_service.read_agent_prompt(agent_id, _prompts_dir())
+    if error:
+        return jsonify({"error": error}), 404
+    return jsonify(payload)
+
+
+# =============================================================================
+# GET /api/agent/files/raw
+# =============================================================================
+
+@agent_bp.route("/agent/files/raw", methods=["GET"])
+def list_raw_files():
+    """列出 ``未分类/`` 与 ``已分类/`` 下的 ``.txt`` 文件。"""
+    subdir = request.args.get("subdir", "")
+    return jsonify(
+        agent_service.list_raw_files(
+            _notes_dir(),
+            raw_dir=_raw_dir(),
+            classified_dir=_classified_dir(),
+            subdir=subdir,
+        )
+    )
+
+
+# =============================================================================
+# GET /api/agent/files/raw/content
+# =============================================================================
+
+@agent_bp.route("/agent/files/raw/content", methods=["GET"])
+def get_raw_file_content():
+    """读取 raw 域 ``.txt`` 内容；路径非法 → 400。"""
+    rel = request.args.get("path", "")
+    payload = agent_service.read_raw_file(
+        rel, _notes_dir(), raw_dir=_raw_dir(), classified_dir=_classified_dir()
+    )
+    if not payload:
+        return jsonify({"error": "非法路径或文件不存在"}), 400
+    return jsonify(payload)
+
+
+# =============================================================================
+# GET /api/agent/files/vault
+# =============================================================================
+
+@agent_bp.route("/agent/files/vault", methods=["GET"])
+def list_vault_files():
+    """列出 vault 中可供审查 / 处理的笔记文件。"""
+    subject = request.args.get("subject", "")
+    return jsonify(agent_service.list_vault_files(_notes_dir(), subject))
+
+
+# =============================================================================
+# GET /api/agent/files/vault/content
+# =============================================================================
+
+@agent_bp.route("/agent/files/vault/content", methods=["GET"])
+def get_vault_file_content():
+    """读取 vault 域 ``.md`` 内容；路径非法 → 400。"""
+    rel = request.args.get("path", "")
+    payload = agent_service.read_vault_file(rel, _notes_dir())
+    if not payload:
+        return jsonify({"error": "非法路径或文件不存在"}), 400
+    return jsonify(payload)
+
+
+# =============================================================================
+# POST /api/agent/process
+# =============================================================================
+
+@agent_bp.route("/agent/process", methods=["POST"])
+def agent_process():
+    """服务端直调 LLM 执行 Agent（**可选** 能力，非默认产品路径）。"""
+    data = request.json or {}
+    payload, error, status = agent_service.process_agent_action(
+        data.get("agent"),
+        data.get("file_paths"),
+        data.get("text", ""),
+        _notes_dir(),
+        _prompts_dir(),
+        _api_config(),
+        raw_dir=_raw_dir(),
+        classified_dir=_classified_dir(),
+    )
+    if error is not None:
+        return jsonify({"error": error}), (status or 500)
+    return jsonify(payload)
+
+
+# =============================================================================
+# POST /api/agent/save-note  —— 🔒 恒 403，零文件写入
+# =============================================================================
+
+@agent_bp.route("/agent/save-note", methods=["POST"])
+def agent_save_note():
+    """**禁止** AI 写入 Obsidian 笔记 ⇒ 恒 403。
+
+    用户策略：AI 可以改动普通任务，但 **不得** 写入 Obsidian 知识库。
+
+    禁令 **内建** 在本 Blueprint 里（不再依赖兼容桥注入的视图函数）
+    ⇒ 兼容桥退役后，本禁令依然成立。
+    """
+    return jsonify(agent_service.save_note_blocked()), 403
+
+
+# =============================================================================
+# POST /api/agent/import-tasks
+# =============================================================================
+
+@agent_bp.route("/agent/import-tasks", methods=["POST"])
+def agent_import_tasks():
+    """从 Agent 产出解析任务 JSON 并导入（主路径）。"""
+    data = request.json or {}
+    payload = agent_service.import_tasks_action(data.get("output", ""))
+    if "error" in payload:
+        return jsonify(payload), 400
+    return jsonify(payload)
+
+
+__all__ = ["agent_bp"]

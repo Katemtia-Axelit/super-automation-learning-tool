@@ -414,14 +414,23 @@
       "/",
       "/api/dependencies"
     ],
-    "prefix_routes": [
-      "/api/agent/"
-    ],
+    "prefix_routes": [],
     "module_present": true,
-    "bridged_route_count": 11,
+    "bridged_route_count": 2,
     "bridged_routes": [
       [
         "/",
+        "GET"
+      ],
+      [
+        "/api/dependencies",
+        "GET"
+      ]
+    ],
+    "shadowed_route_count": 41,
+    "shadowed_routes": [
+      [
+        "/api/agent-policy/status",
         "GET"
       ],
       [
@@ -459,17 +468,6 @@
       [
         "/api/agent/save-note",
         "POST"
-      ],
-      [
-        "/api/dependencies",
-        "GET"
-      ]
-    ],
-    "shadowed_route_count": 32,
-    "shadowed_routes": [
-      [
-        "/api/agent-policy/status",
-        "GET"
       ],
       [
         "/api/config",
@@ -600,7 +598,7 @@
   "counts": {
     "legacy_active": 43,
     "legacy_commented": 0,
-    "bridged": 11,
-    "shadowed": 32
+    "bridged": 2,
+    "shadowed": 41
   }
 }

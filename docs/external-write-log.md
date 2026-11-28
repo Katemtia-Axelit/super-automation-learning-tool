@@ -562,3 +562,57 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 | 全量 E2E | **未跑**（计划 §2「不做」清单） |
 
 ---
+
+## 13. 批次 B-b-3（AR03-ROUTE-G03-3 / Issue #59-b）
+
+### 13.1 本轮写操作
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 关联 PR |
+|---|---|---|---|---|---|
+| 2026-11-28T18:05:00+08:00 | `git checkout -b feature/b-b-3-agent` | 本地分支（基线 `10128a6` = B-b-2 的 commit） | 计划 §8「每个批次 = 一个分支 = 一个 PR」 | Cursor Agent | 待开 |
+| 2026-11-28T18:07:00+08:00 | `git worktree add ../lt-baseline-bb2 HEAD` | **仓库外** 的临时只读基线工作树 | 取 HEAD 的全量 characterize 基线，做失败集合逐条 diff（避免「自报全绿」）。**不**触碰生产数据 | Cursor Agent | — |
+| 2026-11-28T18:30:00+08:00 | `node scripts/ci/gate_ratchet.js --update --only p0-cleanup` | `ci/gate-baseline.json` | 棘轮 **收紧** 2 → 1（`bp 'agent'` 转绿）。**只收紧，不放松** | Cursor Agent | 待开 |
+| 2026-11-28T18:31:00+08:00 | `python scripts/route_inventory.py --write` | `tests/fixtures/route_inventory.json` | 计划 §5 B-b-5（X3 同步）：`bridged` 11 → 2，`shadowed` 32 → 41 | Cursor Agent | 待开 |
+| 2026-11-28T18:52:00+08:00 | `git worktree remove ../lt-baseline-bb2` | 临时基线工作树 | 比对完成后清理（**仅** 删除仓库外的临时工作树，未触碰任何生产路径） | Cursor Agent | — |
+
+### 13.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见 `docs/WORK_LOG.md` §B-b-3-10；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 新增测试全部在 `%TEMP%` 合成根内运行（`sandbox_env.materialize` + `seed`），
+  **零生产触碰**；
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（2 → 1）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 13.3 范围扩展的显式登记
+
+计划 §5 B-b-7 的 B-b-3 写作用域列 **5–7 个文件**，本批实际提交
+**15 个文件**。多出的是 **范围扩展**，逐条理由：
+
+| 多出的文件 | 理由 |
+|---|---|
+| `server/ai/llm_client.py`（新增） | LLM HTTP 调用必须 **不** import legacy `backend_api`（否则循环依赖）⇒ 隔离到独立模块 |
+| `server/services/agent.py` | `/api/agent/process` 的业务编排下沉（BP 只做协议转换） |
+| `server/app/config.py` | 派生 `_raw_dir` / `_classified_dir`（修 §B-b-3-3 的目录解析缺陷） |
+| `server/app/app_factory.py` | 注入 `_raw_dir` / `_classified_dir` + 注册 `agent_bp` |
+| `server/blueprints/__init__.py` | `_STUB_BP_MODULES` 清空 + 恢复 AR03-P2/Stage-7 锁定的「包属性 ⇒ 模块」契约 + 新增 `blueprint()` 助手 |
+| `server/blueprints/prompts_bp.py` | 仅改 service 别名名（`prompts_service` → `prompt_service`），对齐 Stage-6 锁定的分层契约断言 |
+| `server/app/legacy_compat.py` | 移除 agent 前缀白名单 + **移除** save-note 禁令注入分支（禁令已内建） |
+| `tests/characterize/test_agent_blueprint_routes.py`（新增） | 计划 §5 B-b-3 的「真 BP 行为特征」要求（9 条端点 + 403 禁令 + 路径穿越） |
+
+### 13.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 1 条 | `bp 'tasks': expected 10 routes, got 9`（`/api/dependencies` 归属 tasks 域）—— 归 B-b-4 |
+| `legacy_compat` 整体退役 | **未做**（B-b-4） |
+| `test_free_task_factory_optin.py` collection error | **基线既有**，与本批无关 |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---

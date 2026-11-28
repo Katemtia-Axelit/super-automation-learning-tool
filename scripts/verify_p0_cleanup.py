@@ -61,11 +61,9 @@ EXPECTED_ROUTE_COUNTS = {
 #: **仍是 stub** 的 BP 模块（没有 Blueprint 实例，属性访问会惰性触发
 #: ``backend_api`` 的导入）。
 #:
-#: AR03-ROUTE-G03（#59-b）起，`config_bp` / `prompts_bp` / `discard_bp` 已转真 BP，
-#: 从此列表移除。
-STUB_BP_MODULES = [
-    "agent_bp",
-]
+#: AR03-ROUTE-G03（#59-b）B-b-3 起，`config_bp` / `prompts_bp` /
+#: `discard_bp` / `agent_bp` 已全部转真 BP ⇒ 列表 **为空**。
+STUB_BP_MODULES: list[str] = []
 
 #: 全部 14 个 BP 模块 —— 导入 **任何一个** 都不应触发 legacy 单体的导入。
 ALL_BP_MODULES = [
@@ -123,21 +121,41 @@ for bp_name in ALL_BP_MODULES:
           f"import server.blueprints.{bp_name} did NOT load backend_api")
 
 # ---------------------------------------------------------------------------
-# Test 3: accessing an attribute on a stub BP forces AT MOST ONE backend_api
+# Test 3: **没有** stub BP 模块了（AR03-ROUTE-G03 / #59-b B-b-3 收口）
 # ---------------------------------------------------------------------------
-print("\n[T3] attribute access on stub BP loads backend_api once then caches")
+# 原 T3 探针是「访问 stub 属性 ⇒ 触发一次 backend_api 惰性导入」。
+# B-b-3 把最后一个 stub（``agent_bp``）也转成了真 Blueprint ⇒
+# **再没有** 可用的惰性探针。
+# ⇒ T3 改为断言 **反向的不变量**：
+#   1. ``STUB_BP_MODULES`` 为空；
+#   2. 包里 14 个导出项 **全部** 是真 ``Blueprint`` 实例；
+#   3. 访问任意一个导出项都 **不会** 触发 ``backend_api`` 的导入。
+# 这比原探针更强：它证明 **零** 惰性导入路径存在。
+print("\n[T3] no stub BP modules remain (all 14 are real Blueprints)")
 fresh_syspath()
-# 用 **仍然是 stub** 的模块做探针（AR03-ROUTE-G03 起 `state_bp` /
-# `config_bp` / `prompts_bp` / `discard_bp` 已转真 Blueprint，不再触发惰性导入）。
-import server.blueprints.agent_bp  # noqa: F401
+import server.blueprints as _bp_pkg  # noqa: E402
+
+check(not _bp_pkg._STUB_BP_MODULES,
+      "server.blueprints._STUB_BP_MODULES is empty")
+
+import flask  # noqa: E402
+
+_non_real = []
+for _name in _bp_pkg.__all__:
+    _value = getattr(_bp_pkg, _name)
+    # 包属性解析为 **Blueprint 实例**（``from .tasks_bp import tasks_bp``）
+    # 或 **模块**（保留模块级 legacy 别名钩子的域）。
+    _instance = _value if isinstance(_value, flask.Blueprint) else getattr(
+        _value, _name, None
+    )
+    if not isinstance(_instance, flask.Blueprint):
+        _non_real.append(_name)
+check(not _non_real,
+      f"all {len(_bp_pkg.__all__)} exported BPs are real Blueprint instances "
+      f"(non-real: {_non_real})")
+
 check("server.backend_api" not in sys.modules,
-      "before attribute access: backend_api still NOT loaded")
-_ = server.blueprints.agent_bp.api_list_agents
-check("server.backend_api" in sys.modules,
-      "after first attribute access: backend_api loaded")
-# Cache check: globals() should now have the name
-check("api_list_agents" in vars(server.blueprints.agent_bp),
-      "agent_bp module globals cached the import (PEP 562)")
+      "accessing every exported BP did NOT load backend_api")
 
 # ---------------------------------------------------------------------------
 # 合成库准备（必须在 T4 之前建立）

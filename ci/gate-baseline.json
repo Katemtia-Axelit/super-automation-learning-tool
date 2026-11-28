@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-28T15:54:39.413Z",
+  "generatedAt": "2026-11-28T16:25:43.676Z",
   "gates": {
     "module-imports": {
       "exitCode": 1,
@@ -59,7 +59,6 @@
     "p0-cleanup": {
       "exitCode": 1,
       "failures": [
-        "bp 'agent': expected 9 routes, got 0",
         "bp 'tasks': expected 10 routes, got 9"
       ]
     },

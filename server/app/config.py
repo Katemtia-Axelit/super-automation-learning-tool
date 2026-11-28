@@ -69,6 +69,13 @@ def load_config():
     )
     cfg["_config_path"] = config_path()
     cfg["_prompts_dir"] = os.path.join(PROJECT_ROOT, "src", "notes", "prompts")
+    # AR03-ROUTE-G03（#59-b）：raw / 已分类 目录 **独立于** vault 目录 ——
+    # legacy ``backend_api.py`` 的 ``RAW_DIR`` / ``CLASSIFIED_DIR`` 是
+    # ``<project_root>/src/notes/{未分类,已分类}``（**不**在 vault 之下）。
+    # 迁移到 ``agent_bp`` 时若把它们挂在 vault 之下，会读错目录 ⇒
+    # 显式派生并允许 cfg 覆盖（合成环境注入自己的路径）。
+    cfg["_raw_dir"] = os.path.join(PROJECT_ROOT, "src", "notes", "未分类")
+    cfg["_classified_dir"] = os.path.join(PROJECT_ROOT, "src", "notes", "已分类")
     return cfg
 
 

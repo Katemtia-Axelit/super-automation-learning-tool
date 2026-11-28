@@ -1314,3 +1314,182 @@ tests/fixtures/route_inventory.json
 | 全量 E2E | **未跑**（计划 §2「不做」清单明列「自跑全量 E2E」） |
 
 ---
+
+## 2026-11-28 · 批次 B-b-3（AR03-ROUTE-G03-3 / Issue #59-b）
+
+**分支**：`feature/b-b-3-agent`（基线 `10128a6` = B-b-2 的 commit）
+**证书标识**：`AR03-ROUTE-G03-3`
+**关联 Issue**：#59-b
+
+### B-b-3-0 起点复核（不假设 HEAD 状态）
+
+```
+git log --oneline -1        → 10128a6 feat(routes): discard_bp 转真 Blueprint …
+git branch --show-current   → feature/b-b-3-agent
+```
+
+计划 §5 B-b-3 的验收判据：`agent` 9 条转绿 + **403 禁令断言通过**。
+
+### B-b-3-1 `agent_bp` stub → 真 Blueprint（9 条路由）
+
+`server/blueprints/agent_bp.py` 由 PEP 562 stub（只做 legacy re-export）
+改为 **真 Blueprint**，导出 9 条路由：
+
+```
+GET  /api/agent/agents
+GET  /api/agent/agents/<agent_id>/prompt
+GET  /api/agent/files/raw
+GET  /api/agent/files/raw/content
+GET  /api/agent/files/vault
+GET  /api/agent/files/vault/content
+POST /api/agent/process
+POST /api/agent/save-note     ← 🔒 恒 403
+POST /api/agent/import-tasks
+```
+
+BP 只做协议转换（解析请求 → 调 service → 组装响应）；
+词表 / 路径安全 / 产出解析在 `server/services/agent.py`，
+文件 IO 在 `server/repositories/vault_repo.py`，
+LLM HTTP 调用在 **新增** 的 `server/ai/llm_client.py`。
+
+### B-b-3-2 🔒 save-note 403 禁令 **内建**（不再是桥注入的补丁）
+
+迁移前，禁令由兼容桥 `legacy_compat.py` **注入视图函数**实现 ——
+那种「打补丁式」护栏在桥被删除时就会失效。
+
+本批把禁令 **内建** 在 `agent_bp.agent_save_note` 里：
+
+```python
+@agent_bp.route("/agent/save-note", methods=["POST"])
+def agent_save_note():
+    return jsonify(agent_service.save_note_blocked()), 403
+```
+
+⇒ 桥退役后（本批已从 `legacy_compat.py` 移除该注入分支），
+禁令 **依然成立**。已由 `test_agent_blueprint_routes.py`
+与 `test_stage6_prompts_agent.py::test_save_note_is_forbidden` 双重锁定。
+
+### B-b-3-3 **顺带修掉的 P0 缺陷**：raw / 已分类 目录解析错误（必须记）
+
+**症状**：`GET /api/agent/files/raw` 返回空清单、`.../raw/content` 返回 400，
+即使 `未分类/a.txt` 确实存在。
+
+**根因**：legacy `backend_api.py` 的
+
+```python
+RAW_DIR        = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'src', 'notes', '未分类')
+CLASSIFIED_DIR = os.path.join(..., 'src', 'notes', '已分类')
+```
+
+是 **项目根** 相对路径，**不**在 vault（`src/notes/vault`）之下。
+而 `server/repositories/vault_repo.py` 的 `safe_raw_path` /
+`list_raw_txt_files` 默认把 raw 目录挂在 **notes_dir（vault）** 之下
+⇒ 迁移后读的是 `<vault>/未分类/`（不存在）⇒ 静默返回空清单。
+
+**修法**（**不是**改 vault_repo 的语义，而是把目录解析显式化）：
+
+1. `server/app/config.py`：`load_config()` 派生
+   `_raw_dir` / `_classified_dir`（默认 `<project_root>/src/notes/{未分类,已分类}`）；
+2. `server/app/app_factory.py`：把两者注入 `app.config`（可被 cfg 覆盖）；
+3. `server/blueprints/agent_bp.py`：新增 `_raw_dir()` / `_classified_dir()` 解析函数，
+   并在 4 处调用点（raw 清单 / raw 读取 / process 的 raw 分支）显式传入。
+
+⇒ **legacy 与迁移后行为逐条一致**（这是本批发现的唯一真实功能缺陷；
+若不修，`agent` 域的 9 条路由虽然「转绿」，raw 文件域却是坏的）。
+
+### B-b-3-4 LLM 调用从 legacy 单体隔离
+
+新增 `server/ai/llm_client.py`（**不** import `backend_api`）：
+
+* `resolve_api_credentials()` —— fail-closed，缺 key 抛 `LLMConfigurationError`；
+* `build_chat_payload()` —— 请求体形状与 legacy `call_llm` **逐条一致**；
+* `call_llm()` —— OpenAI 兼容 `chat/completions`。
+
+`server/services/agent.py` 新增 `build_process_user_message` /
+`build_process_prompt` / `process_agent_action`（业务编排下沉）。
+
+### B-b-3-5 装配与「单一路由提供者」
+
+| 位置 | 改动 |
+|---|---|
+| `server/blueprints/__init__.py` | `_STUB_BP_MODULES` → **空集**（14 个域全是真 BP）；包属性恢复为 **模块** 形态（AR03-P2/Stage-7 锁定契约）；新增 `blueprint(name)` 助手（返回已注册的那一个实例） |
+| `server/app/app_factory.py` | 注册 `agent_bp`（共 **14** 个 BP） |
+| `server/app/legacy_compat.py` | `PREFIX_ROUTES` → **空元组**；**移除** save-note 禁令注入分支；`_notes_dir` 改为容错解析 |
+| `server/backend_api.py` | 删 **433 行** legacy agent handler / helper；注册同一 `agent_bp`（legacy 入口路由集与 Factory 保持一致） |
+
+### B-b-3-6 门禁与清单同步
+
+| 门禁 | 变化 |
+|---|---|
+| `p0-cleanup` | 2 → **1**（`bp 'agent': expected 9 routes, got 0` 转绿；剩 `bp 'tasks': expected 10 routes, got 9`，归 B-b-4） |
+| `route_inventory --check` | **OK**（`bridged` 11 → **2**，`shadowed` 32 → **41**） |
+| 棘轮 `--check` | **无回归**（7 门禁全部与基线一致或收紧） |
+
+### B-b-3-7 新增行为特征测试
+
+`tests/characterize/test_agent_blueprint_routes.py`（**新增，29 个用例全绿**）：
+
+* 词表：5 个 Agent、写动作标签标明「不可用」；
+* 提示词：无效 Agent → 404；文件缺失 → 200 + `exists: False`；
+* raw / vault：清单只列 `.txt` / `.md`；路径穿越、绝对路径、越界扩展名 → 400；
+* **403 禁令**：恒 403 + **零文件写入** + 禁令内建于 BP（源码断言）+ 桥不再注入；
+* import-tasks：不可解析 → 400；合法 → 写库；
+* process：无效 Agent → 400；缺文本 → 400；无 API key → fail-closed（**不**发起网络调用）；
+* 单一路由提供者：9 条路由 endpoint 全部 `agent.` 前缀；legacy 不再持有；桥不再列前缀；
+* 红线：合成根绝不落在生产 `data/` 路径上。
+
+### B-b-3-8 全量回归比对（HEAD vs 本批）
+
+`pytest tests/characterize -q --tb=no -rf --ignore=…test_free_task_factory_optin.py`
+（该模块的 collection error 是 **基线既有**，见 §B-b-3-9）
+
+| 口径 | HEAD（`10128a6`） | 本批 | 差 |
+|---|---|---|---|
+| 失败 / 错误条目 | 475 failed + 56 errors | **466 failed + 41 errors** | **−24** |
+| 通过数 | 1319 | **1374** | **+55** |
+
+失败集合逐条 diff（状态感知，FAILED/ERROR 区分）：
+
+* **新增失败**：0
+* **转绿**：12 条（含 `test_stage6_prompts_agent.py` 的 15 个 ERROR 全部转绿
+  —— 此前它们因 `legacy_compat` 的 `KeyError: '_notes_dir'` 无法启动）
+
+### B-b-3-9 本批如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 1 条 | `bp 'tasks': expected 10 routes, got 9` —— `/api/dependencies` 归属 tasks 域，归 B-b-4 |
+| `legacy_compat` 整体退役 | **未做**（B-b-4）。本批只把 agent 域从白名单移除 + 移除禁令注入 |
+| `test_free_task_factory_optin.py` collection error | **基线既有**（`FREE_TASK_PREVIEW_CONFIG_KEY` 不在 `app_factory`）—— 与本批无关，未修 |
+| `test_legacy_surface_inventory.py` 5 条失败 | **基线既有**（要求 `EXACT_ROUTES` 空集、`launch_server.py` fail-closed、`run_app.py` 直调弃牌恢复 owner）—— 归 B-b-4 摘桥时一并处理 |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+### B-b-3-10 红线自检
+
+本批 `git diff --name-only`：
+
+```
+ci/gate-baseline.json
+docs/WORK_LOG.md
+docs/external-write-log.md
+scripts/verify_p0_cleanup.py
+server/ai/llm_client.py
+server/app/app_factory.py
+server/app/config.py
+server/app/legacy_compat.py
+server/backend_api.py
+server/blueprints/__init__.py
+server/blueprints/agent_bp.py
+server/blueprints/prompts_bp.py
+server/services/agent.py
+tests/characterize/test_agent_blueprint_routes.py   (新增)
+tests/fixtures/route_inventory.json
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+
+---

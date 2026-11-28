@@ -56,6 +56,7 @@ __all__ = [
     "SUBJECT_MAP",
     "build_task_context",
     "build_task_context_action",
+    "build_process_user_message",
     "import_tasks",
     "import_tasks_action",
     "list_agents",
@@ -63,6 +64,7 @@ __all__ = [
     "list_vault_files",
     "load_prompt",
     "parse_import_payload",
+    "process_agent_action",
     "read_agent_prompt",
     "read_raw_file",
     "read_vault_file",
@@ -452,3 +454,178 @@ def save_note_blocked() -> Dict[str, Any]:
     真 Blueprint 里，不再依赖桥。
     """
     return {"error": "AI knowledge-base writes are disabled"}
+
+
+# ---------------------------------------------------------------------------
+# 服务端直调 LLM（可选能力，**非** 默认产品路径）
+# ---------------------------------------------------------------------------
+#
+# 按 ``NO_API_AGENT_INTERACTION_PRODUCT_DIRECTION_20261023``：Agent 交互的
+# **主路径** 是"复制提示词 → 外部聊天 → 手动粘贴产出回来"。
+# ``/api/agent/process``（服务端直调 LLM）保留为 **可选** 能力。
+#
+# 本节把 legacy ``api_agent_process`` 的业务编排下沉到这里：
+# * 构建用户消息（文件正文 + 路径上下文）；
+# * 加载并拼接提示词；
+# * 调用 :mod:`server.ai.llm_client`。
+#
+# 网络调用本身在 ``llm_client`` 里 —— 本模块 **不** 碰 urllib。
+
+#: 任务发布 Agent 的附加模板文件名。
+TASK_PUBLISHER_TEMPLATE = "AI_自然语言模板.md"
+
+
+def _read_text_file(path: str) -> Optional[str]:
+    """读一个文本文件；读不了返回 ``None``。"""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def build_process_user_message(
+    agent_id: str,
+    file_paths: List[str],
+    user_text: str,
+    notes_dir: str,
+    raw_dir: Optional[str] = None,
+    classified_dir: Optional[str] = None,
+    task_context: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    """构建 ``/api/agent/process`` 的用户消息。
+
+    返回 ``(user_message, error, status_code)``：
+
+    * ``(msg, None, None)`` —— 成功；
+    * ``(None, "无效的Agent", 400)``；
+    * ``(None, "文件不存在: {fp}", 404)``；
+    * ``(None, "笔记不存在: {fp}", 404)``；
+    * ``(None, "未找到有效文件"/"未找到有效笔记", 400)``；
+    * ``(None, "请输入任务描述", 400)``。
+    """
+    config = AGENT_CONFIG.get(agent_id)
+    if not config:
+        return None, "无效的Agent", 400
+
+    input_type = config["input_type"]
+    parts: List[str] = []
+
+    if input_type == "raw_file" and file_paths:
+        for rel in file_paths:
+            resolved = safe_raw_path(rel, notes_dir, raw_dir, classified_dir)
+            if not resolved:
+                # 与 legacy 一致：先试 raw 目录，再试 已分类/ 目录。
+                resolved = safe_raw_path(
+                    rel, notes_dir, raw_dir, classified_dir
+                )
+            if not resolved:
+                return None, f"文件不存在: {rel}", 404
+            content = _read_text_file(resolved)
+            if content is None:
+                return None, f"文件不存在: {rel}", 404
+            subject = None
+            for abbr, full in SUBJECT_MAP.items():
+                if abbr in rel:
+                    subject = full
+                    break
+            subject_str = f"\n科目: {subject}" if subject else ""
+            parts.append(f"=== 文件: {rel} ==={subject_str}\n\n{content}")
+        if not parts:
+            return None, "未找到有效文件", 400
+
+    elif input_type == "vault_note" and file_paths:
+        for rel in file_paths:
+            resolved = safe_vault_path(rel, notes_dir)
+            if not resolved:
+                return None, f"笔记不存在: {rel}", 404
+            content = _read_text_file(resolved)
+            if content is None:
+                return None, f"笔记不存在: {rel}", 404
+            parts.append(f"=== 笔记文件: {rel} ===\n\n{content}")
+        if not parts:
+            return None, "未找到有效笔记", 400
+
+    elif input_type == "text":
+        if not user_text:
+            return None, "请输入任务描述", 400
+        parts.append(user_text)
+        # 任务发布 Agent 注入现有任务上下文（含依赖关系）。
+        if agent_id == "task_publisher" and task_context:
+            parts.append(task_context)
+    else:
+        parts.append(user_text or "")
+
+    return "\n\n---\n\n".join(parts), None, None
+
+
+def build_process_prompt(agent_id: str, prompts_dir: str) -> Tuple[Optional[str], Optional[str]]:
+    """加载 Agent 的提示词（含任务发布 Agent 的附加模板）。
+
+    返回 ``(prompt, error)``：
+
+    * 提示词不存在 → ``(None, "Agent提示词未找到")``；
+    * 成功 → ``(prompt, None)``。
+    """
+    prompt = load_prompt(agent_id, prompts_dir)
+    if not prompt:
+        return None, "Agent提示词未找到"
+    if agent_id == "task_publisher":
+        template_path = os.path.join(prompts_dir, TASK_PUBLISHER_TEMPLATE)
+        template = _read_text_file(template_path)
+        if template is not None:
+            prompt += "\n\n" + template
+        prompt += (
+            "\n\n请严格输出JSON格式，放在```json代码块中。"
+            "不要输出任何其他文字。"
+        )
+    return prompt, None
+
+
+def process_agent_action(
+    agent_id: Any,
+    file_paths: Any,
+    user_text: Any,
+    notes_dir: str,
+    prompts_dir: str,
+    api_config: Optional[Dict[str, Any]] = None,
+    raw_dir: Optional[str] = None,
+    classified_dir: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[int]]:
+    """执行一次 Agent 处理（服务端直调 LLM）。
+
+    返回 ``(payload, error, status_code)``：
+
+    * 成功 → ``({"agent", "output", "files_processed"}, None, None)``；
+    * 参数 / 提示词 / 文件问题 → ``(None, error, status)``；
+    * LLM 调用失败 → ``(None, str(e), 500)``。
+    """
+    from server.ai import llm_client
+
+    files = list(file_paths) if isinstance(file_paths, list) else []
+    text = user_text if isinstance(user_text, str) else ""
+
+    task_context = None
+    if agent_id == "task_publisher":
+        task_context = build_task_context_action()
+
+    message, error, status = build_process_user_message(
+        agent_id, files, text, notes_dir, raw_dir, classified_dir, task_context
+    )
+    if error is not None:
+        return None, error, status
+
+    prompt, error = build_process_prompt(agent_id, prompts_dir)
+    if error is not None:
+        return None, error, 404
+
+    try:
+        output = llm_client.call_llm(prompt, message, api_config)
+    except Exception as exc:  # noqa: BLE001 - 上游错误原样回传（与 legacy 一致）
+        return None, str(exc), 500
+
+    return {
+        "agent": agent_id,
+        "output": output,
+        "files_processed": files,
+    }, None, None

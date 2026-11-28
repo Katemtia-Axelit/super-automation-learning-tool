@@ -30,7 +30,7 @@ import os
 
 from flask import Blueprint, current_app, jsonify, request
 
-from server.services import prompts as prompts_service
+from server.services import prompts as prompt_service
 
 prompts_bp = Blueprint("prompts", __name__, url_prefix="/api")
 
@@ -74,7 +74,7 @@ def _error_response(error: str):
 @prompts_bp.route("/prompts", methods=["GET"])
 def list_prompts():
     """列出可编辑的提示词文件。"""
-    return jsonify(prompts_service.list_prompts(_prompts_dir()))
+    return jsonify(prompt_service.list_prompts(_prompts_dir()))
 
 
 # =============================================================================
@@ -84,7 +84,7 @@ def list_prompts():
 @prompts_bp.route("/prompts/<path:name>", methods=["GET"])
 def get_prompt(name):
     """读取一个提示词。"""
-    payload, error = prompts_service.read_prompt(_prompts_dir(), name)
+    payload, error = prompt_service.read_prompt(_prompts_dir(), name)
     if error:
         return _error_response(error)
     return jsonify(payload)
@@ -99,7 +99,7 @@ def save_prompt(name):
     """保存一个提示词（先备份，再原子写）。"""
     data = request.json or {}
     content = data.get("content", "")
-    payload, error = prompts_service.save_prompt(_prompts_dir(), name, content)
+    payload, error = prompt_service.save_prompt(_prompts_dir(), name, content)
     if error:
         return _error_response(error)
     return jsonify(payload)
@@ -112,7 +112,7 @@ def save_prompt(name):
 @prompts_bp.route("/prompts/<path:name>/backup/latest", methods=["GET"])
 def prompt_backup_latest(name):
     """查询最新备份信息。"""
-    payload, error = prompts_service.latest_backup(_prompts_dir(), name)
+    payload, error = prompt_service.latest_backup(_prompts_dir(), name)
     if error:
         return _error_response(error)
     return jsonify(payload)
@@ -125,7 +125,7 @@ def prompt_backup_latest(name):
 @prompts_bp.route("/prompts/<path:name>/restore-latest", methods=["POST"])
 def prompt_restore_latest(name):
     """用最新备份恢复提示词（恢复前再备份一次）。"""
-    payload, error = prompts_service.restore_latest(_prompts_dir(), name)
+    payload, error = prompt_service.restore_latest(_prompts_dir(), name)
     if error:
         return _error_response(error)
     return jsonify(payload)

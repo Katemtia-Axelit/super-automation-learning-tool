@@ -39,6 +39,9 @@ from server.blueprints.config_bp import config_bp
 from server.blueprints.prompts_bp import prompts_bp
 # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-2）：discard_bp —— 弃牌域（3 条路由）。
 from server.blueprints.discard_bp import discard_bp
+# AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）：agent_bp —— Agent 域（9 条路由）。
+# 含 **内建** 的「AI 不得写 Obsidian」403 禁令（不再依赖兼容桥注入）。
+from server.blueprints.agent_bp import agent_bp
 
 
 #: 本工厂注册的 **全部** Blueprint（顺序即注册顺序）。
@@ -59,6 +62,7 @@ REGISTERED_BLUEPRINTS = (
     config_bp,
     prompts_bp,
     discard_bp,
+    agent_bp,
 )
 
 
@@ -102,6 +106,13 @@ def create_app(config=None):
     # 缺省时各 Blueprint 自行回退到 ``<project_root>/data/agent-policy``。
     if cfg.get("_agent_policy_dir"):
         app.config["_agent_policy_dir"] = cfg["_agent_policy_dir"]
+    # AR03-ROUTE-G03（#59-b）：raw / 已分类 目录可被 cfg 覆盖。
+    # legacy 的 ``RAW_DIR`` / ``CLASSIFIED_DIR`` 挂在 ``src/notes/`` 下，
+    # **不**在 vault 里 ⇒ 必须独立解析（否则 Agent 域读错目录）。
+    if cfg.get("_raw_dir"):
+        app.config["_raw_dir"] = cfg["_raw_dir"]
+    if cfg.get("_classified_dir"):
+        app.config["_classified_dir"] = cfg["_classified_dir"]
 
     # AR03-ROUTE-G03（#59-b）：扩展层必须 **先于** schema 初始化装配 ——
     # ``init_extensions`` 把 DB 路径记录到 app 对象上，此后
@@ -137,6 +148,9 @@ def create_app(config=None):
     app.register_blueprint(prompts_bp)             # 5 条提示词编辑路由
     # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-2）：弃牌域 3 条路由。
     app.register_blueprint(discard_bp)             # GET pile / POST restore / POST move-to-discard
+    # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）：Agent 域 9 条路由。
+    # ⚠️ ``/api/agent/save-note`` 的 403 禁令 **内建** 在 agent_bp 里。
+    app.register_blueprint(agent_bp)              # agents / prompt / raw / vault / process / save-note / import-tasks
 
     # M4: preserve remaining legacy-only HTTP routes during Factory cutover.
     # These adapters can be removed one module at a time after independent migration.

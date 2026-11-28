@@ -19,24 +19,26 @@ Phase 1 把每个 handler 做成 ``backend_api.py`` 里同名函数的 re-export
 * Phase 2：``state_bp`` / ``schedule_bp`` / ``feedback_bp`` / ``timer_bp`` /
   ``knowledge_bp``
 * AR03-ROUTE-G02（#59-a）：``index_bp`` / ``agent_policy_bp``
-* AR03-ROUTE-G03（#59-b）：``config_bp`` / ``prompts_bp`` / ``discard_bp``
+* AR03-ROUTE-G03（#59-b）：``config_bp`` / ``prompts_bp`` / ``discard_bp`` /
+  ``agent_bp``
 
-仍是 stub 的模块（**不得** 注册）：``agent_bp``
+⇒ **B-b-3 之后，``server/blueprints`` 里 **没有** stub 模块了。**
 """
 
-from .tasks_bp import tasks_bp
-from .gacha_bp import gacha_bp
-from .tags_bp import tags_bp
-from .state_bp import state_bp
-from .schedule_bp import schedule_bp
-from .feedback_bp import feedback_bp
-from .timer_bp import timer_bp
-from .knowledge_bp import knowledge_bp
-from .index_bp import index_bp
-from .agent_policy_bp import agent_policy_bp
-from .config_bp import config_bp
-from .prompts_bp import prompts_bp
-from .discard_bp import discard_bp
+from . import agent_bp
+from . import agent_policy_bp
+from . import config_bp
+from . import discard_bp
+from . import feedback_bp
+from . import gacha_bp
+from . import index_bp
+from . import knowledge_bp
+from . import prompts_bp
+from . import schedule_bp
+from . import state_bp
+from . import tags_bp
+from . import tasks_bp
+from . import timer_bp
 
 __all__ = [
     # 真 Blueprint（已注册，见 server/app/app_factory.py）
@@ -53,18 +55,48 @@ __all__ = [
     "config_bp",
     "prompts_bp",
     "discard_bp",
-    # 仍是 stub 的 BP 模块名 —— 通过 __getattr__ 惰性加载。
-    # **不要**注册它们：它们没有 Blueprint 实例。
     "agent_bp",
 ]
 
-
 # PEP 562 lazy attribute resolution for stub BP modules.
-# Importing `server.blueprints` MUST NOT trigger backend_api.py; only
-# accessing e.g. `server.blueprints.discard_bp.api_get_discard_pile` will.
-_STUB_BP_MODULES = {
-    "agent_bp",
-}
+# Importing `server.blueprints` MUST NOT trigger backend_api.py.
+#
+# AR03-ROUTE-G03（#59-b）B-b-3 起 **没有** stub 模块了 ⇒ 本集合为空。
+# 保留本机制（而非删掉 ``__getattr__``）是为了让「将来若再引入 stub」
+# 有唯一、已被测试覆盖的入口。
+_STUB_BP_MODULES: set[str] = set()
+
+
+def blueprint(name: str):
+    """返回该域已注册的 **Blueprint 实例**。
+
+    契约（``tests/characterize/test_stage6_prompts_agent.py`` 锁定）：
+
+    * 返回的 **就是** :data:`server.app.app_factory.REGISTERED_BLUEPRINTS`
+      里注册的那一个实例（``id()`` 相同）；
+    * Blueprint 的 ``name``（``tasks`` / ``gacha`` / …）**不**必等于模块名
+      （``tasks_bp`` / ``gacha_bp`` / …）。
+
+    AR03-ROUTE-G03（#59-b）B-b-3 起，14 个域全部是 **真 Blueprint** ⇒
+    本助手可以直接从包属性解析，**不需要** 再走 PEP 562 惰性路径。
+    """
+    if name in _STUB_BP_MODULES:
+        from importlib import import_module
+
+        module = import_module(f".{name}", __name__)
+        instance = getattr(module, name, None)
+        if instance is not None:
+            return instance
+    value = globals().get(name)
+    if value is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    # 包属性是 **子模块** ⇒ 实例在 ``<module>.<name>`` 上。
+    instance = getattr(value, name, None)
+    if instance is None:
+        raise AttributeError(
+            f"module {__name__!r} has no Blueprint instance named {name!r}"
+        )
+    return instance
 
 
 def __getattr__(name):
