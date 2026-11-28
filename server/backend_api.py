@@ -326,25 +326,13 @@ def _attach_tags(conn, tasks):
 # ========== 数据库索引 ==========
 
 def ensure_indexes(conn):
-    cur = conn.cursor()
-    cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_auto_%'")
-    existing = {r['name'] for r in cur.fetchall()}
-    indexes = {
-        'idx_auto_tasks_category': 'CREATE INDEX idx_auto_tasks_category ON tasks(category)',
-        'idx_auto_tasks_completed': 'CREATE INDEX idx_auto_tasks_completed ON tasks(completed)',
-        'idx_auto_tasks_unlocked': 'CREATE INDEX idx_auto_tasks_unlocked ON tasks(is_unlocked)',
-        'idx_auto_tasks_discard': 'CREATE INDEX idx_auto_tasks_discard ON tasks(in_discard_pile)',
-        'idx_auto_tasks_deadline': 'CREATE INDEX idx_auto_tasks_deadline ON tasks(deadline)',
-        'idx_auto_td_task': 'CREATE INDEX idx_auto_td_task ON task_dependencies(task_id)',
-        'idx_auto_td_depends': 'CREATE INDEX idx_auto_td_depends ON task_dependencies(depends_on_task_id)',
-        'idx_auto_tt_tag': 'CREATE INDEX idx_auto_tt_tag ON task_tags(tag_id)',
-    }
-    for name, sql in indexes.items():
-        if name not in existing:
-            cur.execute(sql)
-    if set(indexes) - existing:
-        conn.commit()
-        print(f"[INDEX] Created {len(set(indexes)-existing)} new indexes")
+    """薄转发壳 —— 索引的唯一权威在 ``server.schema.tasks``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import tasks as _schema_tasks
+
+    _schema_tasks.ensure_indexes(conn)
 
 def get_all_tasks(include_completed=False, unlocked_only=False):
     conn = get_db_connection()
@@ -388,24 +376,29 @@ def add_task(task):
         prereq_json = json.dumps(prereq_ids)
         is_unlocked = compute_is_unlocked(conn, prereq_ids)
 
-        cursor.execute('''
-            INSERT INTO tasks (
-                name, category, task_type, description, 
-                estimated_time, preferred_time, deadline, 
-                resistance, energy_required, rarity, priority,
-                is_daily, repeat_type, created_at, updated_at,
-                prerequisite_ids, is_unlocked, linked_note_path
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            task.name, task.category, "normal", task.description,
-            task.estimated_time, task.preferred_time, task.deadline,
-            task.resistance, task.energy_required, task.rarity, task.priority,
-            int(task.is_daily), task.repeat_type, now, now,
-            prereq_json, is_unlocked, task.linked_note_path
-        ))
-        conn.commit()
-        task_id = cursor.lastrowid
+        from server.repositories import task_repo
+
+        task_id = task_repo.insert_task_row(
+            conn,
+            name=task.name,
+            category=task.category,
+            task_type="normal",
+            description=task.description,
+            estimated_time=task.estimated_time,
+            preferred_time=task.preferred_time,
+            deadline=task.deadline,
+            resistance=task.resistance,
+            energy_required=task.energy_required,
+            rarity=task.rarity,
+            priority=task.priority,
+            is_daily=int(task.is_daily),
+            repeat_type=task.repeat_type,
+            created_at=now,
+            updated_at=now,
+            prerequisite_ids_json=prereq_json,
+            is_unlocked=is_unlocked,
+            linked_note_path=task.linked_note_path,
+        )
 
         if task.tags:
             set_task_tags(conn, task_id, task.tags)
@@ -638,109 +631,41 @@ def get_task_dependents(conn, task_id):
     return deps
 
 def ensure_task_dependency_schema(conn):
-    """幂等确保任务依赖相关表/字段存在"""
-    cur = conn.cursor()
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS task_dependencies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            task_id INTEGER NOT NULL,
-            depends_on_task_id INTEGER NOT NULL,
-            FOREIGN KEY (task_id) REFERENCES tasks(id),
-            FOREIGN KEY (depends_on_task_id) REFERENCES tasks(id)
-        )
-    ''')
-    legacy_cols = [
-        ("prerequisite_ids", "TEXT", "'[]'"),
-        ("is_unlocked", "INTEGER", "1"),
-        ("difficulty", "TEXT", "NULL"),
-    ]
-    for col, col_type, default in legacy_cols:
-        try:
-            cur.execute(f'ALTER TABLE tasks ADD COLUMN {col} {col_type} DEFAULT {default}')
-        except sqlite3.OperationalError:
-            pass
-    conn.commit()
+    """薄转发壳 —— 任务域 Schema 的唯一权威在 ``server.schema.tasks``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import tasks as _schema_tasks
+
+    _schema_tasks.ensure_schema(conn)
 
 def ensure_schedule_schema(conn):
-    """幂等确保日程表（与桌面端 user_schedule / daily_schedules 对齐）"""
-    cur = conn.cursor()
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS user_schedule (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            day_of_week INTEGER,
-            time_slot TEXT,
-            activity TEXT,
-            is_regular BOOLEAN DEFAULT 1
-        )
-    ''')
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS daily_schedules (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            date TEXT NOT NULL,
-            time_slot TEXT NOT NULL,
-            activity TEXT NOT NULL,
-            notes TEXT,
-            UNIQUE(date, time_slot)
-        )
-    ''')
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS activities (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE
-        )
-    ''')
-    conn.commit()
-    migrate_legacy_schedule_tables(conn)
+    """薄转发壳 —— 日程域 Schema 的唯一权威在 ``server.schema.state``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import state as _schema_state
+
+    _schema_state.ensure_schedule_schema(conn)
 
 def _ensure_table_columns(cur, table, columns):
-    """幂等补列：columns = [(name, type, default_or_none), ...]"""
-    cur.execute(f'PRAGMA table_info({table})')
-    existing = {row[1] for row in cur.fetchall()}
-    for name, col_type, default in columns:
-        if name in existing:
-            continue
-        try:
-            if default is not None:
-                cur.execute(f'ALTER TABLE {table} ADD COLUMN {name} {col_type} DEFAULT {default}')
-            else:
-                cur.execute(f'ALTER TABLE {table} ADD COLUMN {name} {col_type}')
-        except sqlite3.OperationalError:
-            pass
+    """薄转发壳 —— 幂等补列的唯一权威在各域模块内部。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    保留函数名与签名以兼容既有调用方。
+    """
+    from server.schema.state import _ensure_table_columns as _impl
+
+    _impl(cur, table, columns)
 
 def ensure_timer_schema(conn):
-    """幂等确保计时器表（与 /api/timer/* 读写一致）"""
-    cur = conn.cursor()
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS timer_sessions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            task_id INTEGER NOT NULL,
-            started_at TEXT NOT NULL,
-            ended_at TEXT,
-            planned_minutes INTEGER,
-            actual_minutes INTEGER,
-            status TEXT DEFAULT 'running',
-            result TEXT,
-            reason TEXT,
-            notes TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (task_id) REFERENCES tasks(id)
-        )
-    ''')
-    _ensure_table_columns(cur, 'timer_sessions', [
-        ('task_id', 'INTEGER', None),
-        ('started_at', 'TEXT', None),
-        ('ended_at', 'TEXT', None),
-        ('planned_minutes', 'INTEGER', None),
-        ('actual_minutes', 'INTEGER', None),
-        ('status', 'TEXT', "'running'"),
-        ('result', 'TEXT', None),
-        ('reason', 'TEXT', None),
-        ('notes', 'TEXT', None),
-        ('created_at', 'TEXT', 'CURRENT_TIMESTAMP'),
-        # P3-Bug: 暂停持久化支持（累计暂停秒数，刷新后可恢复）
-        ('paused_seconds', 'INTEGER', '0'),
-    ])
-    conn.commit()
+    """薄转发壳 —— 计时器域 Schema 的唯一权威在 ``server.schema.timer``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import timer as _schema_timer
+
+    _schema_timer.ensure_schema(conn)
 
 TASK_FEEDBACK_EVENT_TYPES = frozenset({
     'skip_task', 'finish_early', 'finish_on_time', 'timer_timeout_unfinished', 'abandon_task',
@@ -751,145 +676,54 @@ TASK_FEEDBACK_REASON_CATEGORIES = frozenset({
 })
 
 def ensure_task_feedback_events_schema(conn):
-    """幂等确保任务事件反馈表（与 /api/task-feedback 读写一致）"""
-    cur = conn.cursor()
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS task_feedback_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            task_id INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            planned_minutes INTEGER,
-            actual_minutes INTEGER,
-            completion_status TEXT,
-            reason_category TEXT NOT NULL,
-            reason_detail TEXT,
-            note TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (task_id) REFERENCES tasks(id)
-        )
-    ''')
-    _ensure_table_columns(cur, 'task_feedback_events', [
-        ('task_id', 'INTEGER', None),
-        ('event_type', 'TEXT', None),
-        ('planned_minutes', 'INTEGER', None),
-        ('actual_minutes', 'INTEGER', None),
-        ('completion_status', 'TEXT', None),
-        ('reason_category', 'TEXT', None),
-        ('reason_detail', 'TEXT', None),
-        ('note', 'TEXT', None),
-        ('created_at', 'TEXT', 'CURRENT_TIMESTAMP'),
-    ])
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_task_feedback_task ON task_feedback_events(task_id)')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_task_feedback_created ON task_feedback_events(created_at)')
-    conn.commit()
+    """薄转发壳 —— 反馈域 Schema 的唯一权威在 ``server.schema.feedback``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import feedback as _schema_feedback
+
+    _schema_feedback.ensure_schema(conn)
 
 def insert_task_feedback_event(data):
+    """薄转发壳 —— 写入 ``task_feedback_events`` 的唯一实现在
+    ``server.repositories.feedback_repo``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DML**。
+    """
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        now = datetime.now().isoformat()
-        cur.execute('''
-            INSERT INTO task_feedback_events
-            (task_id, event_type, planned_minutes, actual_minutes, completion_status,
-             reason_category, reason_detail, note, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            data['task_id'],
-            data['event_type'],
-            data.get('planned_minutes'),
-            data.get('actual_minutes'),
-            data.get('completion_status'),
-            data['reason_category'],
-            data.get('reason_detail'),
-            data.get('note'),
-            now,
-        ))
-        conn.commit()
-        return cur.lastrowid
+        from server.repositories import feedback_repo
+
+        return feedback_repo.insert_event(conn, data)
     finally:
         conn.close()
 
 def ensure_assessment_schema(conn):
-    """幂等确保状态评估表（与 /api/state/assessment* 读写一致）"""
-    cur = conn.cursor()
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS state_assessments (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            date TEXT NOT NULL,
-            answers TEXT NOT NULL,
-            daily_tone TEXT,
-            energy_score REAL,
-            focus_score REAL,
-            mood_score REAL,
-            formula_version INTEGER DEFAULT 1,
-            timestamp TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    _ensure_table_columns(cur, 'state_assessments', [
-        ('date', 'TEXT', None),
-        ('answers', 'TEXT', None),
-        ('daily_tone', 'TEXT', None),
-        ('energy_score', 'REAL', None),
-        ('focus_score', 'REAL', None),
-        ('mood_score', 'REAL', None),
-        ('formula_version', 'INTEGER', '1'),
-        ('timestamp', 'TEXT', 'CURRENT_TIMESTAMP'),
-    ])
-    conn.commit()
+    """薄转发壳 —— 状态域 Schema 的唯一权威在 ``server.schema.state``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import state as _schema_state
+
+    _schema_state.ensure_assessment_schema(conn)
 
 def ensure_daily_state_schema(conn):
-    """幂等确保 daily_user_state（睡眠/精力/基调）"""
-    cur = conn.cursor()
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS daily_user_state (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            date TEXT NOT NULL UNIQUE,
-            daily_tone TEXT DEFAULT 'normal',
-            energy_morning INTEGER,
-            energy_afternoon INTEGER,
-            energy_evening INTEGER,
-            bed_time TEXT,
-            sleep_early_streak INTEGER DEFAULT 0
-        )
-    ''')
-    _ensure_table_columns(cur, 'daily_user_state', [
-        ('date', 'TEXT', None),
-        ('daily_tone', 'TEXT', "'normal'"),
-        ('energy_morning', 'INTEGER', None),
-        ('energy_afternoon', 'INTEGER', None),
-        ('energy_evening', 'INTEGER', None),
-        ('bed_time', 'TEXT', None),
-        ('sleep_early_streak', 'INTEGER', '0'),
-    ])
-    conn.commit()
+    """薄转发壳 —— 状态域 Schema 的唯一权威在 ``server.schema.state``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL**。
+    """
+    from server.schema import state as _schema_state
+
+    _schema_state.ensure_daily_state_schema(conn)
 
 def migrate_legacy_schedule_tables(conn):
-    """将旧 Web 表 weekly_schedule / daily_schedule 数据同步到桌面端表（幂等）"""
-    cur = conn.cursor()
-    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='weekly_schedule'")
-    if cur.fetchone():
-        try:
-            cur.execute('SELECT COUNT(*) AS c FROM user_schedule')
-            if cur.fetchone()['c'] == 0:
-                cur.execute('SELECT day_of_week, slot_id, activity FROM weekly_schedule')
-                for row in cur.fetchall():
-                    cur.execute(
-                        'INSERT OR IGNORE INTO user_schedule (day_of_week, time_slot, activity, is_regular) VALUES (?,?,?,1)',
-                        (row['day_of_week'], row['slot_id'], row['activity'] or '')
-                    )
-        except sqlite3.OperationalError:
-            pass
-    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='daily_schedule'")
-    if cur.fetchone():
-        try:
-            cur.execute('''
-                INSERT OR IGNORE INTO daily_schedules (date, time_slot, activity, notes)
-                SELECT date, slot_id, COALESCE(activity, ''), COALESCE(notes, '')
-                FROM daily_schedule
-            ''')
-        except sqlite3.OperationalError:
-            pass
-    conn.commit()
+    """薄转发壳 —— legacy 日程迁移的唯一实现在 ``server.schema.state``。
+
+    AR03-SCHEMA-G01 / Issue #58 + #62：本函数 **不再持有 DDL/DML**。
+    """
+    from server.schema import state as _schema_state
+
+    _schema_state._migrate_legacy_schedule_tables(conn)
 
 def delete_task(task_id):
     """删除任务并清理所有依赖引用"""
@@ -1978,9 +1812,10 @@ def api_create_tag():
     try:
         cur = conn.cursor()
         try:
-            cur.execute('INSERT INTO tags (name) VALUES (?)', (name,))
+            from server.repositories import tags_repo
+
+            tag_id = tags_repo.create_tag(conn, name)
             conn.commit()
-            tag_id = cur.lastrowid
             return Response(
                 json.dumps({'id': tag_id, 'name': name}),
                 status=201,
@@ -2081,15 +1916,9 @@ def api_save_weekly_schedule():
         return jsonify({'error': 'day_of_week and slot_id required'}), 400
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        cur.execute('DELETE FROM user_schedule WHERE day_of_week=? AND time_slot=?', (day, slot_id))
-        if activity:
-            cur.execute(
-                'INSERT INTO user_schedule (day_of_week, time_slot, activity, is_regular) VALUES (?,?,?,1)',
-                (day, slot_id, activity)
-            )
-            cur.execute('INSERT OR IGNORE INTO activities (name) VALUES (?)', (activity,))
-        conn.commit()
+        from server.repositories import schedule_repo
+
+        schedule_repo.save_weekly_entry(conn, day, slot_id, activity)
         return jsonify({'saved': True})
     except sqlite3.OperationalError as e:
         return jsonify({'error': '保存失败: ' + str(e)}), 500
@@ -2130,24 +1959,9 @@ def api_save_daily_schedule():
         return jsonify({'error': 'slot_id required'}), 400
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        cur.execute('SELECT id FROM daily_schedules WHERE date=? AND time_slot=?', (date_str, slot_id))
-        existing = cur.fetchone()
-        if not activity:
-            if existing:
-                cur.execute('DELETE FROM daily_schedules WHERE id=?', (existing['id'],))
-        elif existing:
-            cur.execute(
-                'UPDATE daily_schedules SET activity=?, notes=? WHERE id=?',
-                (activity, notes, existing['id'])
-            )
-        else:
-            cur.execute(
-                'INSERT INTO daily_schedules (date, time_slot, activity, notes) VALUES (?,?,?,?)',
-                (date_str, slot_id, activity, notes)
-            )
-            cur.execute('INSERT OR IGNORE INTO activities (name) VALUES (?)', (activity,))
-        conn.commit()
+        from server.repositories import schedule_repo
+
+        schedule_repo.save_daily_schedule(conn, date_str, slot_id, activity, notes)
         return jsonify({'saved': True})
     except sqlite3.OperationalError as e:
         return jsonify({'error': '保存失败: ' + str(e)}), 500
@@ -2188,10 +2002,11 @@ def api_add_activity():
                 'duration_minutes': duration,
                 'added': False,
             })
-        cur.execute('INSERT INTO activities (name) VALUES (?)', (name,))
-        conn.commit()
+        from server.repositories import schedule_repo
+
+        activity_id = schedule_repo.insert_activity(conn, name)
         return jsonify({
-            'id': cur.lastrowid,
+            'id': activity_id,
             'name': name,
             'type': activity_type,
             'duration_minutes': duration,
@@ -2233,14 +2048,9 @@ def api_set_daily_tone():
     tone = data.get('daily_tone', 'normal')
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        cur.execute('SELECT id FROM daily_user_state WHERE date=?', (today,))
-        existing = cur.fetchone()
-        if existing:
-            cur.execute('UPDATE daily_user_state SET daily_tone=? WHERE id=?', (tone, existing['id']))
-        else:
-            cur.execute('INSERT INTO daily_user_state (date, daily_tone) VALUES (?,?)', (today, tone))
-        conn.commit()
+        from server.repositories import state_repo
+
+        state_repo.upsert_daily_tone(conn, today, tone)
         return jsonify({'daily_tone': tone, 'date': today})
     finally:
         conn.close()
@@ -2253,15 +2063,9 @@ def api_record_energy():
     value = data.get('value', 5)
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        cur.execute('SELECT id FROM daily_user_state WHERE date=?', (today,))
-        existing = cur.fetchone()
-        col = f'energy_{period}'
-        if existing:
-            cur.execute(f'UPDATE daily_user_state SET {col}=? WHERE id=?', (value, existing['id']))
-        else:
-            cur.execute(f'INSERT INTO daily_user_state (date, {col}) VALUES (?,?)', (today, value))
-        conn.commit()
+        from server.repositories import state_repo
+
+        state_repo.upsert_energy(conn, today, period, value)
         return jsonify({'recorded': True, 'period': period, 'value': value})
     finally:
         conn.close()
@@ -2303,13 +2107,9 @@ def api_record_sleep():
             streak += 1
         else:
             streak = 0
-        if row:
-            cur.execute('UPDATE daily_user_state SET bed_time=?, sleep_early_streak=? WHERE id=?',
-                       (bed_time, streak, row['id']))
-        else:
-            cur.execute('INSERT INTO daily_user_state (date, bed_time, sleep_early_streak) VALUES (?,?,?)',
-                       (today, bed_time, streak))
-        conn.commit()
+        from server.repositories import state_repo
+
+        state_repo.upsert_sleep(conn, today, bed_time, streak)
         return jsonify({'bed_time': bed_time, 'sleep_early_streak': streak})
     finally:
         conn.close()
@@ -2333,21 +2133,17 @@ def api_task_feedback(task_id):
     mood = data.get('mood_after')
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        cur.execute('INSERT INTO task_completion_feedback (task_id, energy_after, mood_after, timestamp) VALUES (?,?,?,?)',
-                   (task_id, energy, mood, datetime.now().isoformat()))
+        from server.repositories import feedback_repo, state_repo
+
+        feedback_repo.insert_completion_feedback(
+            conn, task_id, energy, mood, datetime.now().isoformat()
+        )
         # Also update daily_user_state
         today = datetime.now().strftime('%Y-%m-%d')
         hour = datetime.now().hour
         period = 'morning' if hour < 12 else ('afternoon' if hour < 18 else 'evening')
-        cur.execute('SELECT id FROM daily_user_state WHERE date=?', (today,))
-        row = cur.fetchone()
-        col = f'energy_{period}'
-        if row and energy is not None:
-            cur.execute(f'UPDATE daily_user_state SET {col}=? WHERE id=?', (energy, row['id']))
-        elif energy is not None:
-            cur.execute(f'INSERT INTO daily_user_state (date, {col}) VALUES (?,?)', (today, energy))
-        conn.commit()
+        if energy is not None:
+            state_repo.upsert_energy(conn, today, period, energy)
         return jsonify({'feedback_recorded': True})
     finally:
         conn.close()
@@ -2465,12 +2261,14 @@ def api_gacha_replace():
 
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        cur.execute('INSERT INTO task_rejection_log (task_id, reason, timestamp) VALUES (?,?,?)',
-                   (task_id, reason, datetime.now().isoformat()))
-        cur.execute('UPDATE tasks SET refusal_count = refusal_count + 1 WHERE id = ?', (task_id,))
-        cur.execute('INSERT INTO gacha_records (timestamp, pool_name, available_time, task_id, accepted, refusal_reason) VALUES (?,?,?,?,?,?)',
-                   (datetime.now().isoformat(), pool_id, 30, task_id, False, reason))
+        from server.repositories import gacha_repo
+
+        now = datetime.now().isoformat()
+        gacha_repo.insert_rejection_log(conn, task_id, reason, now)
+        gacha_repo.increment_refusal_count(conn, task_id)
+        gacha_repo.insert_gacha_record(
+            conn, now, pool_id, 30, task_id, False, reason
+        )
         conn.commit()
     finally:
         conn.close()
@@ -3013,10 +2811,9 @@ def api_timer_start():
         cur.execute('SELECT id FROM timer_sessions WHERE task_id=? AND status="running"', (task_id,))
         if cur.fetchone():
             return jsonify({'error': '该任务已有进行中的计时'}), 400
-        cur.execute('INSERT INTO timer_sessions (task_id, started_at, planned_minutes, status) VALUES (?,?,?,?)',
-                   (task_id, now, minutes, 'running'))
-        conn.commit()
-        sid = cur.lastrowid
+        from server.repositories import timer_repo
+
+        sid = timer_repo.create_session(conn, task_id, now, minutes)
         return jsonify({'session_id': sid, 'task_id': task_id, 'started_at': now, 'planned_minutes': minutes})
     finally:
         conn.close()
@@ -3444,6 +3241,19 @@ def configure_sqlite(conn):
 
 
 if __name__ == '__main__':
+    # AR03-SCHEMA-G01：Schema 迁移的唯一编排入口是 ``server.schema.ensure_all()``。
+    #
+    # ``python server/backend_api.py`` 启动时，``sys.path[0]`` 是 ``server/``
+    # 目录本身（不是项目根），因此 ``import server.schema`` 会
+    # ``ModuleNotFoundError: No module named 'server'``。
+    # 这里显式把项目根补进 ``sys.path`` —— 与 ``scripts/launch_server.py``
+    # 的 CWD 约定一致，且 **不** 依赖当前工作目录。
+    import sys as _sys
+
+    _project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _project_root not in _sys.path:
+        _sys.path.insert(0, _project_root)
+
     port = CONFIG['server']['port']
     host = CONFIG['server']['host']
     debug = CONFIG['server']['debug']
@@ -3453,13 +3263,10 @@ if __name__ == '__main__':
     conn = get_db_connection()
     try:
         configure_sqlite(conn)
-        ensure_task_dependency_schema(conn)
-        ensure_schedule_schema(conn)
-        ensure_timer_schema(conn)
-        ensure_assessment_schema(conn)
-        ensure_daily_state_schema(conn)
-        ensure_task_feedback_events_schema(conn)
-        ensure_indexes(conn)
+        # AR03-SCHEMA-G01：Schema 迁移的唯一编排入口是 ``server.schema.ensure_all()``。
+        from server.schema import ensure_all as _ensure_all_schema
+
+        _ensure_all_schema(conn)
         sync_all_unlock_states(conn)
     finally:
         conn.close()
