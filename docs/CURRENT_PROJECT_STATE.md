@@ -375,6 +375,19 @@ node .cursor/infra-tests/redline-guard/consistency_probe.js -> PASSED（0 分歧
 > （实际 8 BP / 79 路由，且 characterization 有 2 个 collection error）。
 > 详见本文档顶部 2026-11-27 节的「实测现状」与「机械门禁实测结果」。
 
+#### 2026-11-28 诊断增量（AR03-DIAG-G06 / Issue #63）—— **方法候选集已收窄，机制已定位；历史事件仍不结案**
+
+| 项 | 结论 |
+|---|---|
+| **方法候选集** | 由「{GET, DELETE}」（计划 §E-1 的推测）**修正**为 **{GET, PUT, DELETE}** —— `PUT /tasks/<int:task_id>` 同样匹配裸 id URL 形状。**证据**：`server/blueprints/tasks_bp.py` 的路由表（`GET`/`PUT`/`DELETE` 三条同形状；`/complete` `/skip` `/refuse` `/dependents` 等带后缀，`POST /tasks` 是集合 URL）。 |
+| **GET / PUT 在「FK 引用」成因面下被排除** | `get_task()` 只有 `SELECT`；`update_task()` 只 `UPDATE tasks` 本表 ⇒ 二者**都不触发 FK 约束**。**证据**：合成环境 HTTP 级实测 —— 同一个被引用的 task，`GET` 返回 **200**、`PUT` **非 500**、`DELETE` 返回 **500**。 |
+| **DELETE 的 500 机制已定位并可复现** | `DELETE /api/tasks/<id>` 在该 task **被** `timer_sessions` / `task_feedback_events` 引用时返回 **500**（`sqlite3.IntegrityError: FOREIGN KEY constraint failed` ⇒ 未捕获异常 ⇒ Flask 500）。**证据**：合成环境（`sandbox_env`，`%TEMP%` 合成根，**零生产触碰**）HTTP 级复现 + 静态断言（`server/schema/timer.py`、`server/schema/feedback.py` 的 FK **无** `ON DELETE CASCADE`；`delete_task()` 只清 `task_dependencies` 与 `task_tags`；全仓库 **0 处** `DELETE FROM timer_sessions` / `task_feedback_events`）。 |
+| **历史事件是否同因** | **仍未证明，但前提已核实**。历史那次（2026-11-21）跑的是 **合成 Factory**（日志 L2–3：`启动合成 Factory（随机端口，%TEMP% 合成根）… BASE_URL = http://127.0.0.1:64237`），**不是** legacy 单体。合成 Factory 的任务 BP 用 `make_request_conn()` ⇒ **`PRAGMA foreign_keys=ON` 当时已生效**（实测 `05e29db:server/blueprints/tasks_bp.py` L28/L47）。且当时的 `delete_task()` 与当前**逐字相同**（同样只清 `task_dependencies` 与 `task_tags`）。⇒ **FK 约束在历史那次的运行配置下确实生效，「FK 引用」是一个成立的候选成因**；但**仍未证明历史那次就是这个成因**（缺当时的任务 id=21 的引用状态证据）。历史 500 的方法与根因**依然未确定**。 |
+| **表述纪律** | 本节仍写「`/api/tasks/21` 出现 1 次 HTTP 500（请求方法未确定）」。**不写**「`GET /api/tasks/21`」；**不**称由 CSS 迁移引入；**不**结案为并发竞态（P2 的并发删除/读取竞态结论**仅对另一次事件成立**）。 |
+| **结案状态** | **不结案**。本节登记的是「机制已定位 + 候选集已收窄 + 一个**当前**仍存在的确定性缺陷（FK 清理不全）」，**不是**「历史那次 500 已解释」。历史事件仍按「不可复现的历史单次事件」对待。 |
+| **新增缺陷（本批登记，未修）** | `DELETE /api/tasks/<id>` 在 task 曾被计时或被反馈过时**必然 500** —— `delete_task()` 不清理 `timer_sessions` / `task_feedback_events`，而这两张表的 FK 无 CASCADE。**修复需要改 schema 或改 handler**，超出本诊断批次（计划 §E 的写作用域）⇒ **归后续批次**。 |
+| **回归断言** | 新增 `tests/characterize/test_task_delete_500_diagnostic.py`（**11 用例**）：方法候选集穷举 + GET/PUT 排除 + DELETE 的 500 复现 + 未引用 task 的 200 对照 + FK 形状静态断言。 |
+
 ---
 
 ## 2026-11-22 — AR03-P5 启动：P4 独立审查增量审计纠错

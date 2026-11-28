@@ -807,3 +807,75 @@ Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）�
 | 全量 E2E | **未跑**（计划 §2「不做」清单） |
 
 ---
+
+---
+
+## 17. 批次 E —— #63「`/api/tasks/21` 的一次 HTTP 500」（`AR03-DIAG-G06`）
+
+### 17.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `tests/characterize/test_task_delete_500_diagnostic.py` | **新增**（11 用例）—— 方法候选集穷举 + GET/PUT 排除 + DELETE 的 500 复现 + FK 形状静态断言 | 计划 §E-2 / E-验收 |
+| `docs/CURRENT_PROJECT_STATE.md` | 「已知限制」新增诊断增量节（**不结案**） | 计划 §E-验收「若无法定位 → 如实登记」 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 本记录 | 工作纪律 |
+
+**未修改任何 `server/**` 代码** —— 本批是**诊断**，不是修复。
+
+**远端写操作**：分支 `feature/e-diag` 推送 + 1 个 PR（见 §17.3）。
+
+### 17.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见上表；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 所有动态验证均在 **`%TEMP%` 合成根**（`sandbox_env.materialize`）内：
+  合成根只含 `server/**` 的 `.py`（**只复制 `.py`，不复制任何数据/配置/笔记**）、
+  合成 `config/config.json`、合成 DB；
+- 棘轮 **无放松**（本批未改 `ci/gate-baseline.json`）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 17.3 远端写操作记录
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feature/e-diag` |
+| PR | 见 `docs/WORK_LOG.md` 批次 E 记录（证书 `AR03-DIAG-G06`） |
+| Issue 关联 | #63 |
+| 关闭动作 | **未执行** —— 生成/验证分离 |
+
+### 17.4 范围对照
+
+计划 §E 写作用域 ≤ 4 个文件
+（`tests/characterize/test_task_get_500_*.py`、
+`server/blueprints/tasks_bp.py`（若根因在此）、
+`docs/CURRENT_PROJECT_STATE.md`、`docs/WORK_LOG.md`）。
+
+本批实际提交 **4 个文件**，**未超范围**：
+
+| 文件 | 在计划作用域内 | 说明 |
+|---|---|---|
+| `tests/characterize/test_task_delete_500_diagnostic.py` | ✅ | 计划写 `test_task_get_500_*.py`；本批改用 `test_task_delete_500_diagnostic.py` —— 诊断结论**排除了 GET**（GET 只 `SELECT`，不触发 FK 约束），文件名不得暗示 GET |
+| `docs/CURRENT_PROJECT_STATE.md` | ✅ | 结案登记（**不结案**，按 §E-验收的「如实登记」分支） |
+| `docs/WORK_LOG.md` | ✅ | 过程记录 |
+| `docs/external-write-log.md` | ✅ | 工作纪律要求 |
+
+`server/blueprints/tasks_bp.py` **未修改** —— 计划把它列在作用域里是
+「**若**根因在此」，而本批定位出的根因需要改 **schema 或 handler**，
+超出「诊断」批次的授权（计划 §E-2 第 4 步：能定位就补复现断言**再修**，
+但本批的定位结论指向一个**需要独立设计**的修复——补两表清理 vs 加
+CASCADE，两者的数据保全含义不同）⇒ **如实登记为新缺陷，归后续批次**。
+
+### 17.5 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 历史 500 的**请求方法** | **仍未确定** |
+| 历史 500 的**根因** | **仍未证明**（FK 是成立的候选成因，但无当时快照） |
+| 新缺陷（DELETE 必 500） | **未修** —— 归后续批次 |
+| Issue #63 的关闭 | **未执行**（生成/验证分离） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---

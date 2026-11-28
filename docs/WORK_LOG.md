@@ -1985,3 +1985,175 @@ tests/characterize/test_task_discard_restore_owner.py
 `data/`、`notes/`、`config/` 在路由层被 403 拒绝。
 
 ---
+
+---
+
+## 批次 E —— #63「`/api/tasks/21` 的一次 HTTP 500」（**诊断缺口**）
+
+**证书标识**：`AR03-DIAG-G06`
+**关联 Issue**：#63
+**分支**：`feature/e-diag`
+**日期**：2026-11-28
+
+> **这是诊断缺口，不是修复缺口。** 不得编造根因。
+
+### E-0 表述纪律（计划 §E-3）
+
+本文档与 `docs/CURRENT_PROJECT_STATE.md` 一律写：
+
+> 「`/api/tasks/21` 出现 1 次 HTTP 500（**请求方法未确定**）」
+
+**不写**「`GET /api/tasks/21`」；**不**称由 CSS 迁移引入；
+**不**擅自结案为并发竞态（P2 的并发删除/读取竞态结论**仅对另一次事件成立**）。
+
+### E-1 原始证据复核
+
+原始日志：`_archive/11_AR03_P5_一次性脚本/_temp_artifacts/root/.tmp_e2e_p2.log`
+L109–110：
+
+```
+网络错误（500）：
+  500 http://127.0.0.1:64237/api/tasks/21
+```
+
+该 500 来自 Playwright `context.on('response')` 监听器
+（`tests/e2e-manual.js` L43–49，条件 `url.includes('/api/') && status >= 500
+&& !url.includes('/api/agent')`）⇒ **不记录 method** ⇒ 方法未确定。
+
+**新增核实（计划未列）**：该次运行跑的是 **合成 Factory**，**不是** legacy 单体。
+
+```
+L2: [run_e2e_isolated] 启动合成 Factory（随机端口，%TEMP% 合成根）…
+L3: [run_e2e_isolated] 合成 BASE_URL = http://127.0.0.1:64237
+```
+
+⇒ 合成 Factory 的任务 BP 走 `make_request_conn()`
+（实测 `05e29db:server/blueprints/tasks_bp.py` L28 import、L47 调用）
+⇒ **`PRAGMA foreign_keys=ON` 在历史那次已经生效**。
+
+### E-2 方法候选集：计划推测 **需修正**
+
+计划 §E-1 推测候选集 = {GET, DELETE}。**实测修正**为 **{GET, PUT, DELETE}** ——
+`PUT /tasks/<int:task_id>` 同样产生**裸 id** URL 形状。
+
+`server/blueprints/tasks_bp.py` 路由表实测：
+
+| 路由 | 方法 | 是否匹配裸 id 形状 |
+|---|---|---|
+| `/tasks/<int:task_id>` | GET / PUT / DELETE | ✅ **候选** |
+| `/tasks` | GET / POST | ❌ 集合 URL |
+| `/tasks/<int:task_id>/dependents` | GET | ❌ 带后缀 |
+| `/tasks/<int:task_id>/complete` | POST | ❌ 带后缀 |
+| `/tasks/<int:task_id>/skip` | POST | ❌ 带后缀 |
+| `/tasks/<int:task_id>/refuse` | POST | ❌ 带后缀 |
+
+### E-3 静态判定：GET / PUT 在「FK 引用」成因面下被排除
+
+| handler | 写操作 | 能否触发 FK 约束 |
+|---|---|---|
+| `get_task()` | 仅 `SELECT` | ❌ **不能** |
+| `update_task()` | 仅 `UPDATE tasks` | ❌ **不能** |
+| `delete_task()` | `DELETE FROM task_dependencies` / `task_tags` / `tasks` | ✅ **能** |
+
+### E-4 动态复现（先 RED 后 GREEN，合成环境）
+
+**环境**：`sandbox_env.materialize` 生成的 `%TEMP%` 合成根
+（只复制 `server/**` 的 `.py`，合成 `config/config.json`，合成 DB）。
+**全程零生产触碰** —— 生产库 `data/task_publisher.db{,-wal,-shm}` 未打开、
+未哈希、未复制。
+
+**复现构造**：在合成库里建一张与权威 schema **同形**的表
+（`timer_sessions`，FK 无 `ON DELETE CASCADE`），插入一条引用
+`task_id=21` 的行（id=21 与历史事件的 URL 形状一致），
+然后对 `/api/tasks/21` 发 **DELETE**。
+
+**实测结果**：
+
+| 请求 | 期望 | 实测 |
+|---|---|---|
+| `DELETE /api/tasks/21`（被引用） | 500 | ✅ **500** |
+| `DELETE /api/tasks/22`（未被引用） | 200 | ✅ **200** |
+| `GET /api/tasks/21`（被引用） | 非 500 | ✅ **200** |
+| `PUT /api/tasks/21`（被引用） | 非 500 | ✅ **非 500** |
+
+### E-5 机制定位（静态 + 动态双向确认）
+
+**机制**：`DELETE /api/tasks/<id>` 在该 task 被 `timer_sessions` /
+`task_feedback_events` 引用时 ⇒ `sqlite3.IntegrityError:
+FOREIGN KEY constraint failed` ⇒ **未捕获异常** ⇒ Flask **500**。
+
+**证据链（三条独立）**：
+
+1. **FK 形状**：`server/schema/timer.py` L35 与 `server/schema/feedback.py` L47
+   声明 `FOREIGN KEY (task_id) REFERENCES tasks(id)`，
+   **无** `ON DELETE CASCADE`。
+2. **清理缺口**：`server/blueprints/tasks_bp.py` 的 `delete_task()` 只清
+   `task_dependencies` 与 `task_tags`。
+   全仓库 `server/**` **0 处** `DELETE FROM timer_sessions` /
+   `DELETE FROM task_feedback_events` ⇒ 这两张表**只增不减**。
+3. **动态**：合成环境 HTTP 级实测 500（见 E-4）。
+
+### E-6 与历史事件的关系（**不结案**）
+
+| 项 | 状态 |
+|---|---|
+| 历史那次的运行配置 | **已核实**：合成 Factory + `foreign_keys=ON` + 当时的 `delete_task()` 与当前**逐字相同** ⇒ **FK 约束当时确实生效**，「FK 引用」是**成立的候选成因** |
+| 历史那次**是否**就是这个成因 | **未证明** —— 缺当时 id=21 的引用状态证据（合成库的当时快照已不可得） |
+| 历史 500 的**方法** | **仍未确定**（监听器不记录 method） |
+| 结论口径 | **仍写**「不可复现的历史单次事件」；本批新增的是「**一个当前仍存在的确定性缺陷**」的定位，**不是**「历史 500 已解释」 |
+
+### E-7 本批登记的新缺陷（**未修**）
+
+> **`DELETE /api/tasks/<id>` 在 task 曾被计时或被反馈过时**必然 500。
+
+修复需要改 schema（加 CASCADE）或改 handler（补清理两表）——
+两者都超出本诊断批次的写作用域（计划 §E 明确「诊断不得修复」）⇒
+**归后续批次**。本批**只交付诊断结论 + 可复现的回归断言**。
+
+### E-8 回归断言
+
+新增 `tests/characterize/test_task_delete_500_diagnostic.py`（**11 用例**）：
+
+| 组 | 用例 | 断言 |
+|---|---|---|
+| 静态 · FK 形状 | 2 | 两张引用表的 FK 无 CASCADE；`task_dependencies` FK 无 CASCADE（`task_tags` **有** CASCADE 作对照组） |
+| 静态 · 清理缺口 | 2 | `delete_task()` 只清两表；全仓库 0 处清理那两表 |
+| 静态 · 方法候选 | 3 | 裸 id 形状的方法集合 = {GET, PUT, DELETE}；`get_task()` 无写操作；`update_task()` 无 DELETE/INSERT |
+| 动态 · HTTP | 4 | 被引用 DELETE ⇒ 500；未被引用 DELETE ⇒ 200；被引用 GET ⇒ 200；被引用 PUT ⇒ 非 500 |
+
+### E-9 验收实测
+
+```
+python -m pytest tests/characterize/test_task_delete_500_diagnostic.py -q
+                                                   →  11 passed, 2 subtests passed
+node scripts/ci/gate_ratchet.js --check           →  「无回归」
+```
+
+### E-10 本批如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 历史 500 的**请求方法** | **仍未确定**（监听器不记录 method） |
+| 历史 500 的**根因** | **仍未证明**（FK 是成立的候选成因，但无当时快照） |
+| Issue #63 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 新缺陷（DELETE 必 500） | **未修** —— 超出诊断批次写作用域，归后续批次 |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+### E-11 红线自检
+
+本批 `git diff --name-only`：
+
+```
+docs/CURRENT_PROJECT_STATE.md
+docs/WORK_LOG.md
+docs/external-write-log.md
+tests/characterize/test_task_delete_500_diagnostic.py
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+所有动态验证均在 **`%TEMP%` 合成根**（`sandbox_env.materialize`）内进行，
+合成根只含 `server/**` 的 `.py` + 合成 `config/config.json` + 合成 DB。
+
+---
