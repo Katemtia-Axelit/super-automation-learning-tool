@@ -939,3 +939,215 @@ docs/external-write-log.md
 任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
 
 ---
+
+## 2026-11-28 · 批次 B-b-1（AR03-ROUTE-G03-1 / Issue #59-b）
+
+> 子批 1/4：`config_bp` + `prompts_bp` 两个 stub → **真 Blueprint**。
+> 分支 `feature/b-b-1-config-prompts`（基线 `77b7fb4`）。
+
+### B-b-1-0 起点复核（不假设 HEAD 状态）
+
+`server/blueprints/` 实有 15 个 `*_bp.py`。其中 **stub**（PEP 562 惰性
+re-export，文件头写明「勿注册」）有 **4** 个：`agent_bp` / `config_bp` /
+`discard_bp` / `prompts_bp`；**真 Blueprint** 11 个。
+
+`scripts/verify_p0_cleanup.py` 的 `EXPECTED_ROUTE_COUNTS` 已把 `config`=3、
+`prompts`=5 列为期望值 ⇒ 因为它们是 stub，**永远无法满足**（各占 1 条
+已记录失败）。
+
+### B-b-1-1 配置域：`config_bp` stub → 真 Blueprint
+
+`server/blueprints/config_bp.py` 重写为真 Blueprint，3 条路由：
+
+| 路由 | 服务层 | 关键不变量 |
+|---|---|---|
+| `GET /api/config` | `services/config.build_config_view` | **只回布尔**（`has_openai_key` / `has_claude_key`），绝不回显 key |
+| `POST /api/config/save` | `services/config.save_config` | 原子写（`tempfile` + `os.replace`）；扁平字段落 `api` / `obsidian` 子对象 |
+| `GET /api/export` | `services/export.build_export_action` | 只读快照；表清单固定在 service 层 |
+
+配置写入路径由 `app.config["_config_path"]` 解析 ⇒ 合成环境不写真实
+`config/config.json`。
+
+**顺带修掉 legacy 的既有 bug**：迁移前 `backend_api.api_save_config` 把
+`bed_time` 用 `data.pop()` 弹出 **两次**（先当 `api_fields` 命中、再命中
+`bed_time` 分支）⇒ `KeyError` ⇒ 落到 `except` 分支返回 `success: False`。
+新实现按 `API_SCOPED_FIELDS` / `OBSIDIAN_SCOPED_FIELDS` **两个互斥**的
+元组判定，`bed_time` 只会落 `obsidian` 子对象一次。
+
+### B-b-1-2 提示词域：`prompts_bp` stub → 真 Blueprint
+
+`server/blueprints/prompts_bp.py` 重写为真 Blueprint，5 条路由
+（list / read / save / backup-latest / restore-latest），业务规则在
+`services/prompts.py`，文件 IO 在 `repositories/prompt_repo.py`。
+
+路径穿越防护沿用既有 `services/prompts.safe_basename`（拒绝 `..` /
+绝对路径 / 含 `:` / 隐藏文件 / 非 `.md`）。
+
+### B-b-1-3 装配与「单一路由提供者」
+
+* `server/blueprints/__init__.py`：`_STUB_BP_MODULES` 从 4 个缩到 **2 个**
+  （只剩 `agent_bp` / `discard_bp`）；`config_bp` / `prompts_bp` 改为直接
+  导出真 Blueprint。
+* `server/app/app_factory.py`：注册 `config_bp` + `prompts_bp`；把
+  `server` / `obsidian` / `api` / `database` 四个子对象注入
+  `app.config`（`GET /api/config` 因此 **不必** 再读 `config/config.json`）。
+* `server/backend_api.py`：**删除** legacy 的 8 个 handler（config×2 /
+  export×1 / prompts×5 + 备份助手），改为 **注册同一个 Blueprint**
+  ⇒ 业务实现仍只有一份，但 `python server/backend_api.py` 的路由集与
+  `create_app()` **完全一致**（`test_legacy_route_full_parity.py` 5/5）。
+* `server/app/legacy_compat.py`：从桥的白名单里 **移除** `/api/config` /
+  `/api/config/save` / `/api/export` 与 `/api/prompts` 前缀
+  ⇒ 兼容桥不再双挂载这些路由（`bridged` 22 → 14，`shadowed` 21 → 29）。
+
+### B-b-1-4 **顺带修掉的 P0 缺陷**（阻塞本批验收，必须记）
+
+`GET /api/export` 在 Factory 下 **HTTP 500**。根因链：
+
+1. `server/extensions.py` 用 **进程级可变全局** `_DB_PATH` 存 DB 路径，
+   `get_db_path()` 只读这个全局；
+2. `server/app/app_factory.py` **从未调用** `init_extensions()` ⇒ 全局
+   一直是 `None` ⇒ `get_db_path()` 抛
+   `RuntimeError: extensions.init_extensions() must be called first`；
+3. Service 层的 `service_transaction()` → `repositories/db.resolve_db_path()`
+   → `get_db_path()` ⇒ **每个** 走 Service 事务的只读端点都会 500
+   （`/api/export` 是 `config_bp` 的 3 条之一）。
+
+修法（与 `tests/characterize/test_db_path_isolation.py` 的 **既有** 契约
+一致）：
+
+* `server/extensions.py`：`_DB_PATH` → `_LAST_DB_PATH`（只作请求期之外的
+  兜底）；`get_db_path()` 优先读 **当前 app 上下文** 的
+  `extensions["sal"]["db_path"]` / `config["_db_path"]` ⇒ 同进程两个
+  Factory 实例互不串扰；
+* `server/app/app_factory.py`：在 schema 初始化 **之前** 调用
+  `init_extensions(app, cfg["_db_path"])`（装配顺序显式化）。
+
+> 该缺陷在迁移前被 `legacy_compat` 掩盖：legacy 单体用自己的
+> `DB_PATH` 全局，不走 `get_db_path()`。把 `/api/export` 挂到 Factory
+> 上才暴露出来 —— **不是**本批引入的回归，是本批 **必须** 修掉的既有缺陷。
+
+### B-b-1-5 顺带暴露的第二个既有缺陷（卡类型零写入）
+
+`init_extensions` 修好后，`test_stage2_tasks_domain.py` 的探针终于能跑
+完，暴露 `server/blueprints/tasks_bp.py::create_task` 的既有 bug：
+
+* 它把 `task_type` **硬编码**成 `"normal"` ⇒ 客户端传的 `task_type`
+  被 **静默丢弃**；
+* 它 **从不** 调用 `validate_task_type` ⇒ 非法卡类型（如 `"FREE"`）
+  返回 **201 并写库**，违反「非法卡类型零写入」的契约。
+
+修法：Blueprint 调 `tasks_service.validate_task_type(data["task_type"])`，
+非法 → **400 且零写入**（校验发生在 INSERT 之前）。词表仍是唯一权威
+（`server/services/tasks.py`），Blueprint **不**重新定义。
+
+### B-b-1-6 新增行为特征测试
+
+`tests/characterize/test_config_prompts_blueprint_routes.py`（**15 条**，全绿）：
+
+* 配置域 5 条：脱敏 / 子对象合并 / 写落合成根 / 导出表清单固定 /
+  导出反映当前库状态；
+* 提示词域 7 条：只列 `.md` / 读取 / 404 / **路径穿越被拒** /
+  保存建备份 / 恢复还原 / 无备份 404 / 临时文件不残留；
+* 单一路由提供者 2 条：8 条路由的 endpoint 必须属于 `config.` / `prompts.`；
+  兼容桥白名单不得再含已迁移路由。
+
+### B-b-1-7 棘轮变化（逐门禁）
+
+`node scripts/ci/gate_ratchet.js --check` → **exit 0，无回归**。
+
+| 门禁 | 修前 | 修后 |
+|---|---|---|
+| `p0-cleanup` | **5** | **3** |
+| 其它 6 个门禁 | 不变 | 不变 |
+
+`p0-cleanup` 减少的 2 条 = `bp 'config': expected 3 routes, got 0` +
+`bp 'prompts': expected 5 routes, got 0`。
+收紧命令：`node scripts/ci/gate_ratchet.js --update --only p0-cleanup`。
+
+剩余 3 条（**全部** 属后续子批）：
+
+* `bp 'discard'`（B-b-2）
+* `bp 'agent'`（B-b-3）
+* `bp 'tasks': expected 10 routes, got 9` —— `/api/dependencies` 的归属
+  （计划 §3 B-b-4 逐路由对照表待办）
+
+### B-b-1-8 路由清单（X3 同步）
+
+`python scripts/route_inventory.py --write` 更新
+`tests/fixtures/route_inventory.json`：`bridged` 0 → **14**，
+`shadowed` 43 → **29**。`--check` 现为 **OK**（不 DRIFT）。
+
+> 注：修前 `bridged` 已经是 22（live）而 frozen 是 0 ⇒ 计划 §3 记的
+> 「X3 已 DRIFT」是 **事实**。本批把它同步到 14（移除已迁的 8 条）。
+
+### B-b-1-9 全量回归比对（HEAD vs 本批）
+
+同一命令、同一解释器：
+`pytest tests/characterize -q --tb=no -rf --ignore=…test_free_task_factory_optin.py`
+
+| 口径 | HEAD（`77b7fb4`） | 本批 | 差 |
+|---|---|---|---|
+| 失败/错误条目（去重后） | 341 | **330** | **−11** |
+| 其中 **新增** | — | 1 | 见下 |
+
+**唯一"新增"条目**：`test_stage3_gacha_domain.py::GachaGoldenTests::test_gacha_golden_equivalence`
+—— **不是**回归：该用例单独跑 **通过**（`1 passed`），
+`scripts/phase2_gacha_golden.py` 单独跑 **0.9 秒**且 `max_diff=0`，
+棘轮门禁 `gacha-golden` **0 条失败**。全量套件里的失败来自 pytest 把一个
+**线程读取器** 的 `PytestUnhandledThreadExceptionWarning` 升级成失败
+（并发环境下的 flake）。已如实登记，未做掩盖。
+
+**修好的 12 条**（HEAD 红 → 本批绿）：
+
+```
+test_card_type_pool.py::…test_list_and_get_keep_existing_response_fields
+test_db_path_isolation.py::…test_extensions_has_no_mutable_db_path_global
+test_factory_bootstrap.py::…test_app_factory_documents_the_assembly_order
+test_factory_bootstrap.py::…test_blueprints_all_matches_registered_blueprints
+test_free_task_adapter_ab_astra.py::test_production_data_dir_is_rejected
+test_gacha_replace_no_repeat.py::…test_allow_repeat_lets_a_previously_replaced_card_come_back
+test_gacha_replace_no_repeat.py::…test_hide_today_false_leaves_the_card_drawable
+test_legacy_surface_inventory.py::test_backend_api_delegates_to_factory
+test_stage2_tasks_domain.py::…test_tasks_blueprint_delegates_to_service
+test_stage5_config_export.py::…test_config_blueprints_delegate_to_service
+test_stage5_config_export.py::…test_config_save_writes_into_synthetic_root
+test_static_route_inventory.py::…test_inventory_file_exists_and_matches_live_source
+```
+
+### B-b-1-10 红线自检
+
+本批 `git diff --name-only`：
+
+```
+ci/gate-baseline.json
+docs/WORK_LOG.md
+docs/external-write-log.md
+scripts/verify_p0_cleanup.py
+server/app/app_factory.py
+server/app/config.py
+server/app/legacy_compat.py
+server/backend_api.py
+server/blueprints/__init__.py
+server/blueprints/config_bp.py
+server/blueprints/prompts_bp.py
+server/blueprints/tasks_bp.py
+server/extensions.py
+tests/characterize/test_config_prompts_blueprint_routes.py   (新增)
+tests/fixtures/route_inventory.json
+```
+
+**不含** `src/notes/**`、`data/**`、`config/config.json`、
+任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+
+### B-b-1-11 本批如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 3 条 | `discard`（B-b-2）/ `agent`（B-b-3）/ `tasks` 依赖图归属（B-b-4） |
+| `legacy_compat` 退役 | **未做**。本批只把已迁的两个域从白名单移除；桥本身在 B-b-4 整体退役 |
+| `POST /api/gacha/multi-draw` | **不实现**（计划 §5 B-b-4 / 开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**。按计划 §7「生成/验证分离」，关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行 |
+| 全量 E2E | **未跑**（计划 §2「不做」清单明列「自跑全量 E2E」） |
+
+---

@@ -31,6 +31,46 @@ DATA_DIR = "data"
 DB_PATH = CONFIG['database']['task_db_path']
 NOTES_DIR = CONFIG['obsidian']['notes_directory']
 
+# ---------------------------------------------------------------------------
+# AR03-ROUTE-G03（#59-b）：已迁走的域 —— 由 **真 Blueprint** 提供路由。
+#
+# 配置域（3 条）与提示词域（5 条）的业务实现已经下沉到
+# ``server/services/{config,prompts}.py``；legacy 模块入口 **不再** 持有
+# 自己的实现，只 **注册** 同一个 Blueprint ⇒ 业务逻辑仍然只有 **一个**
+# 事实源（单一路由提供者）。
+#
+# 为什么要「注册」而不是「删掉就算」：``python server/backend_api.py`` 仍是
+# 受支持的入口，它的路由集必须与 ``create_app()`` **完全一致**
+# （``tests/characterize/test_legacy_route_full_parity.py``）。
+# ---------------------------------------------------------------------------
+from server.blueprints.config_bp import config_bp as _config_bp
+from server.blueprints.prompts_bp import prompts_bp as _prompts_bp
+
+# 让 Blueprint 读到与 legacy 相同的配置子对象（否则 ``GET /api/config``
+# 会自己再去读 ``config/config.json``）。
+for _section in ('server', 'obsidian', 'api', 'database'):
+    _value = CONFIG.get(_section)
+    if isinstance(_value, dict):
+        app.config[_section] = dict(_value)
+
+app.register_blueprint(_config_bp)
+app.register_blueprint(_prompts_bp)
+del _config_bp, _prompts_bp, _section, _value
+
+# Service 层（``server/repositories/db.py``）按 **app 作用域** 解析 DB 路径
+# ⇒ legacy 入口也必须把 DB 路径登记到 **自己的** app 对象上，否则走
+# ``service_transaction`` 的只读 Service（``GET /api/export``）会失败。
+#
+# ⚠️ 这里 **直接** 写 app 对象（而不是调用 ``init_extensions``）：
+# ``init_extensions`` 会更新进程级兜底 ``_LAST_DB_PATH`` ⇒ legacy 单体的
+# 导入会 **污染** Factory 的兜底路径。权威存储是 app 对象，legacy 只写
+# 自己的那一份。
+_LEGACY_DB_PATH = os.path.abspath(DB_PATH)
+app.extensions.setdefault("sal", {})
+app.extensions["sal"]["db_path"] = _LEGACY_DB_PATH
+app.config["_db_path"] = _LEGACY_DB_PATH
+del _LEGACY_DB_PATH
+
 class TaskCategory(Enum):
     DAILY = "daily"
     WEEKLY = "weekly"
@@ -1741,54 +1781,17 @@ def api_open_in_obsidian():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
-@app.route('/api/config', methods=['GET'])
-def api_get_config():
-    return jsonify({
-        'port': CONFIG['server']['port'],
-        'notes_directory': CONFIG['obsidian']['notes_directory'],
-        'vault_path': CONFIG['obsidian']['vault_path'],
-        'has_openai_key': bool(CONFIG['api'].get('openai_api_key')),
-        'has_claude_key': bool(CONFIG['api'].get('claude_api_key')),
-        'api_base': CONFIG['api'].get('api_base', 'https://api.openai.com/v1'),
-        'model': CONFIG['api'].get('model', 'gpt-4o-mini'),
-    })
-
-@app.route('/api/config/save', methods=['POST'])
-def api_save_config():
-    try:
-        data = request.json
-        config_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'config.json')
-        
-        existing_config = {}
-        if os.path.exists(config_path):
-            with open(config_path, 'r', encoding='utf-8') as f:
-                existing_config = json.load(f)
-
-        # 处理扁平化的 API 相关字段，合并到 api 子对象
-        api_fields = {'openai_api_key', 'claude_api_key', 'api_base', 'model', 'bed_time'}
-        for key in list(data.keys()):
-            if key in api_fields:
-                existing_config.setdefault('api', {})[key] = data.pop(key)
-            if key == 'bed_time':
-                existing_config.setdefault('obsidian', {})['bed_time'] = data.pop(key)
-
-        # 深度合并
-        for key in data:
-            if key in existing_config and isinstance(data[key], dict) and isinstance(existing_config[key], dict):
-                existing_config[key].update(data[key])
-            else:
-                existing_config[key] = data[key]
-        
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(existing_config, f, ensure_ascii=False, indent=4)
-
-        # 重新加载配置
-        global CONFIG
-        CONFIG = load_config()
-        
-        return jsonify({'success': True, 'message': 'Config saved successfully'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
+# AR03-ROUTE-G03（#59-b）：``GET /api/config`` / ``POST /api/config/save`` /
+# ``GET /api/export`` / 5 条提示词路由 已迁到
+# ``server/blueprints/config_bp.py`` 与 ``server/blueprints/prompts_bp.py``
+# （业务逻辑在 ``server/services/config.py`` / ``server/services/prompts.py``）。
+#
+# legacy 模块入口 **不持有** 自己的实现，只 **注册** 同一个 Blueprint
+# ⇒ 业务逻辑仍然只有 **一个** 事实源（单一路由提供者）。
+#
+# 为什么要注册而不是「删掉就算」：``python server/backend_api.py`` 仍是
+# 受支持的入口，它的路由集必须与 ``create_app()`` **完全一致**
+# （``tests/characterize/test_legacy_route_full_parity.py``）。
 
 # ========== API: 标签管理 ==========
 @app.route('/api/tags', methods=['GET'])
@@ -2310,18 +2313,10 @@ def api_get_dependencies():
         conn.close()
 
 # ========== API: 系统导出 ==========
-@app.route('/api/export', methods=['GET'])
-def api_export_system_state():
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        export = {'exported_at': datetime.now().isoformat()}
-        for table in ['tasks', 'tags', 'task_tags', 'task_dependencies', 'user_schedule', 'daily_schedules', 'daily_user_state', 'gacha_records', 'task_rejection_log', 'task_completion_feedback']:
-            cur.execute(f'SELECT * FROM {table}')
-            export[table] = [dict(r) for r in cur.fetchall()]
-        return jsonify(export)
-    finally:
-        conn.close()
+# AR03-ROUTE-G03（#59-b）：``GET /api/export`` 已迁到
+# ``server/blueprints/config_bp.py``（导出表清单在
+# ``server/services/export.py``，SQL 在 ``server/repositories/export_repo.py``）
+# ⇒ legacy 单体 **不再** 持有这条路由（单一路由提供者）。
 
 def migrate_dependency_data():
     """启动时同步: 将现有 prerequisite_ids JSON数据迁移到 task_dependencies 表"""
@@ -2968,166 +2963,12 @@ def api_timer_resume():
         conn.close()
 
 # ========== 提示词编辑器 ==========
-PROMPTS_BACKUP_DIR = os.path.join(PROMPTS_DIR, '.backups')
-
-def _safe_prompt_basename(name):
-    """仅允许 prompts 根目录下的 .md 文件名，防路径穿越。"""
-    if not name or not isinstance(name, str):
-        return None
-    raw = name.strip().replace('\\', '/')
-    if '..' in raw or raw.startswith('/') or ':' in raw:
-        return None
-    base = os.path.basename(raw)
-    if base != raw or base.startswith('.'):
-        return None
-    if not base.endswith('.md'):
-        return None
-    if '.backups' in base:
-        return None
-    return base
-
-def _prompt_file_path(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return None
-    fpath = os.path.abspath(os.path.join(PROMPTS_DIR, safe))
-    prompts_abs = os.path.abspath(PROMPTS_DIR)
-    if not fpath.startswith(prompts_abs + os.sep) and fpath != prompts_abs:
-        return None
-    return fpath
-
-def _create_prompt_backup_file(fpath, basename, kind='save'):
-    os.makedirs(PROMPTS_BACKUP_DIR, exist_ok=True)
-    ts = datetime.now().strftime('%Y%m%d-%H%M%S')
-    bak_name = f'{basename}.{ts}.{kind}.bak.md'
-    bak_path = os.path.join(PROMPTS_BACKUP_DIR, bak_name)
-    with open(fpath, 'r', encoding='utf-8') as src:
-        content = src.read()
-    with open(bak_path, 'w', encoding='utf-8') as dst:
-        dst.write(content)
-    return bak_name
-
-def _latest_prompt_backup_name(basename, kind='save'):
-    if not os.path.isdir(PROMPTS_BACKUP_DIR):
-        return None
-    prefix = f'{basename}.'
-    suffix = f'.{kind}.bak.md'
-    files = [
-        f for f in os.listdir(PROMPTS_BACKUP_DIR)
-        if f.startswith(prefix) and f.endswith(suffix)
-        and os.path.isfile(os.path.join(PROMPTS_BACKUP_DIR, f))
-    ]
-    if not files:
-        # 兼容旧格式 *.bak.md（无 save/restore 标记）
-        legacy = [
-            f for f in os.listdir(PROMPTS_BACKUP_DIR)
-            if f.startswith(prefix) and f.endswith('.bak.md') and '.save.bak.md' not in f and '.restore.bak.md' not in f
-            and os.path.isfile(os.path.join(PROMPTS_BACKUP_DIR, f))
-        ]
-        if not legacy:
-            return None
-        return max(legacy, key=lambda f: os.path.getmtime(os.path.join(PROMPTS_BACKUP_DIR, f)))
-    return max(files, key=lambda f: os.path.getmtime(os.path.join(PROMPTS_BACKUP_DIR, f)))
-
-@app.route('/api/prompts', methods=['GET'])
-def api_list_prompts():
-    files = []
-    if not os.path.isdir(PROMPTS_DIR):
-        return jsonify(files)
-    for fname in sorted(os.listdir(PROMPTS_DIR)):
-        if fname.startswith('.') or not fname.endswith('.md'):
-            continue
-        fpath = os.path.join(PROMPTS_DIR, fname)
-        if not os.path.isfile(fpath):
-            continue
-        stat = os.stat(fpath)
-        files.append({
-            'name': fname,
-            'size': stat.st_size,
-            'mtime': datetime.fromtimestamp(stat.st_mtime).isoformat(),
-        })
-    return jsonify(files)
-
-@app.route('/api/prompts/<path:name>/backup/latest', methods=['GET'])
-def api_prompt_backup_latest(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    latest = _latest_prompt_backup_name(safe, kind='save')
-    if not latest:
-        return jsonify({'exists': False, 'name': safe})
-    bak_path = os.path.join(PROMPTS_BACKUP_DIR, latest)
-    stat = os.stat(bak_path)
-    return jsonify({
-        'exists': True,
-        'name': safe,
-        'backup_name': latest,
-        'size': stat.st_size,
-        'mtime': datetime.fromtimestamp(stat.st_mtime).isoformat(),
-    })
-
-@app.route('/api/prompts/<path:name>/restore-latest', methods=['POST'])
-def api_prompt_restore_latest(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    latest = _latest_prompt_backup_name(safe, kind='save')
-    if not latest:
-        return jsonify({'error': '无可用备份'}), 404
-    bak_path = os.path.join(PROMPTS_BACKUP_DIR, latest)
-    try:
-        with open(bak_path, 'r', encoding='utf-8') as f:
-            backup_content = f.read()
-        if os.path.isfile(fpath):
-            _create_prompt_backup_file(fpath, safe, kind='restore')
-        with open(fpath, 'w', encoding='utf-8') as f:
-            f.write(backup_content)
-        return jsonify({'restored': True, 'name': safe, 'backup_used': latest})
-    except OSError as e:
-        return jsonify({'error': '恢复失败: ' + str(e)}), 500
-
-@app.route('/api/prompts/<path:name>', methods=['GET'])
-def api_get_prompt(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    with open(fpath, 'r', encoding='utf-8') as f:
-        return jsonify({'name': safe, 'content': f.read()})
-
-@app.route('/api/prompts/<path:name>', methods=['PUT'])
-def api_save_prompt(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    data = request.json or {}
-    content = data.get('content', '')
-    try:
-        backup_name = _create_prompt_backup_file(fpath, safe)
-        tmp_path = fpath + '.tmp'
-        with open(tmp_path, 'w', encoding='utf-8') as f:
-            f.write(content)
-        os.replace(tmp_path, fpath)
-        return jsonify({'saved': True, 'name': safe, 'backup': backup_name})
-    except OSError as e:
-        tmp_path = fpath + '.tmp'
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        return jsonify({'error': '保存失败: ' + str(e)}), 500
+# AR03-ROUTE-G03（#59-b）：5 条提示词路由已迁到
+# ``server/blueprints/prompts_bp.py``；文件名合法性判定、备份决策、
+# 文件 IO 分别在 ``server/services/prompts.py`` 与
+# ``server/repositories/prompt_repo.py``。
+# ⇒ legacy 单体 **不再** 持有这些路由与它们的私有辅助函数
+# （单一路由提供者）。
 
 # ========== 状态评估系统 ==========
 

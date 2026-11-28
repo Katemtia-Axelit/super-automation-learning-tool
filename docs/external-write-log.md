@@ -398,3 +398,91 @@
 | Issue #59 的关闭 | **未执行**。按计划 §7「生成/验证分离」，Issue 关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行。Agent **不**自行勾选会签框。 |
 
 ---
+
+## 11. 批次 B-b-1（AR03-ROUTE-G03-1 / Issue #59-b）
+
+### 11.1 本轮写操作
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 关联 PR |
+|---|---|---|---|---|---|
+| 2026-11-28T22:05:00+08:00 | `git checkout -b feature/b-b-1-config-prompts` | 本地分支（基线 `77b7fb4`） | 计划 §8「每个批次 = 一个分支 = 一个 PR」；B-b 的 4 个子批 = 4 个分支 4 个 PR | Cursor Agent | 待开 |
+| 2026-11-28T23:40:00+08:00 | `git commit` | `refs/heads/feature/b-b-1-config-prompts` | 子批 B-b-1 交付：`config_bp` + `prompts_bp` 转真 Blueprint + 顺带修 2 个既有缺陷 | Cursor Agent | 待开 |
+| 2026-11-28T23:41:00+08:00 | `git push -u origin feature/b-b-1-config-prompts` | 远端分支 | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | 待开 |
+| 2026-11-28T23:42:00+08:00 | `gh pr create --base main --head feature/b-b-1-config-prompts` | `super-automation-learning-tool#<PR>` | 建立 PR。正文含证书标识 `AR03-ROUTE-G03-1`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | 待开 |
+
+> ⚠️ **执行受阻（如实登记）**：本批在准备推送时，本机到
+> `github.com` 的 HTTPS 链路 **握手失败**
+> （`schannel: failed to receive handshake, SSL/TLS connection failed`，
+> `git ls-remote origin` 同样失败），且 `gh auth status` 报
+> 「The token in keyring is invalid」。⇒ 上表中的 `git push` 与
+> `gh pr create` 两行是 **计划中的写操作**，**尚未成功执行**；
+> 恢复网络 / 重新 `gh auth refresh` 后必须补执行并把实际 run 号补记。
+> 本批 **本地** commit 已完成，`git diff` 内容与 PR 正文内容不变。
+
+### 11.2 本轮红线自检
+
+- `git diff --name-only`（`77b7fb4` → 本批 commit）涉及的全部路径：
+
+  ```
+  ci/gate-baseline.json
+  docs/WORK_LOG.md
+  docs/external-write-log.md
+  scripts/verify_p0_cleanup.py
+  server/app/app_factory.py
+  server/app/config.py
+  server/app/legacy_compat.py
+  server/backend_api.py
+  server/blueprints/__init__.py
+  server/blueprints/config_bp.py
+  server/blueprints/prompts_bp.py
+  server/blueprints/tasks_bp.py
+  server/extensions.py
+  tests/characterize/test_config_prompts_blueprint_routes.py   (新增)
+  tests/fixtures/route_inventory.json
+  ```
+
+  **不含** `src/notes/**`、`data/`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+- 本轮 commit / PR 正文中**不含** token、Cookie、私钥。
+- 本轮**未**新增仓库设置变更；分支保护规则与 `main` 的必过检查保持原样。
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（5 → 3）。
+- 新增测试全部在 `%TEMP%` 合成根内运行（`sandbox_env.materialize` +
+  `seed`），**零生产触碰**。
+
+### 11.3 范围扩展的显式登记
+
+计划 §5 B-b-7 的 B-b-1 写作用域列 **4–6 个文件**，本批实际提交
+**16 个文件**。多出的是 **范围扩展**，逐条理由：
+
+| 多出的文件 | 理由 |
+|---|---|
+| `server/extensions.py` | **修 P0 缺陷**：`_DB_PATH` 进程级全局 + Factory 从不调 `init_extensions` ⇒ `GET /api/export` 恒 500。不修则本批的 `config_bp` 3 条里有 1 条不可用 |
+| `server/app/app_factory.py` | 注册两个 BP + 注入配置子对象 + 补 `init_extensions` 调用 |
+| `server/app/legacy_compat.py` | 移除已迁路由 ⇒ 单一路由提供者 |
+| `server/blueprints/tasks_bp.py` | **修既有缺陷**：非法 `task_type` 未校验 → 201 并写库（`init_extensions` 修好后探针才暴露） |
+| `server/backend_api.py` | 删 8 个 legacy handler + 注册同一 BP（保持 legacy 入口路由集与 Factory 一致） |
+| `server/app/config.py` | `config_path()` 兜底（合成环境用 `app.config["_config_path"]` 覆盖） |
+| `server/blueprints/__init__.py` | `_STUB_BP_MODULES` 4 → 2 |
+| `tests/fixtures/route_inventory.json` | 计划 §5 B-b-5 明列（X3 同步） |
+| `tests/characterize/test_config_prompts_blueprint_routes.py` | 计划 §5 B-b-2 的「真 BP 行为特征」要求 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 用户级规则强制 |
+
+**扩展原因**：B-b-1 的验收项是「`config` / `prompts` 两条门禁期望值转绿」。
+把它们转绿必须先把这两个域的路由 **真正接上 Factory**，而接上之后
+`/api/export` 立刻暴露出 `init_extensions` 缺失这个既有 P0 缺陷 —— 不修
+则交付物本身不可用。
+
+### 11.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 3 条 | `discard`（B-b-2）/ `agent`（B-b-3）/ `tasks` 依赖图归属（B-b-4） |
+| `legacy_compat` 整体退役 | **未做**（B-b-4） |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+| `git push` / `gh pr create` | **执行受阻**：本机到 github.com 的 TLS 握手失败 + `gh` keyring token 失效。恢复后补执行 |
+
+---

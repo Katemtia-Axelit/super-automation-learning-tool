@@ -58,13 +58,16 @@ EXPECTED_ROUTE_COUNTS = {
     "agent": 9,        # Stage 6
 }
 
+#: **仍是 stub** 的 BP 模块（没有 Blueprint 实例，属性访问会惰性触发
+#: ``backend_api`` 的导入）。
+#:
+#: AR03-ROUTE-G03（#59-b）起，`config_bp` / `prompts_bp` 已转真 BP，
+#: 从此列表移除。
 STUB_BP_MODULES = [
-    "state_bp", "schedule_bp", "feedback_bp", "timer_bp",
-    "knowledge_bp", "config_bp", "prompts_bp", "agent_bp", "discard_bp",
+    "agent_bp", "discard_bp",
 ]
 
-#: AR03-P2 / Stage 6 起全部 14 个都是真 BP —— 导入 **任何一个** 都不应
-#: 触发 legacy 单体的导入。
+#: 全部 14 个 BP 模块 —— 导入 **任何一个** 都不应触发 legacy 单体的导入。
 ALL_BP_MODULES = [
     "tasks_bp", "gacha_bp", "tags_bp", "discard_bp", "config_bp",
     "index_bp", "state_bp", "timer_bp", "schedule_bp", "knowledge_bp",
@@ -124,15 +127,17 @@ for bp_name in ALL_BP_MODULES:
 # ---------------------------------------------------------------------------
 print("\n[T3] attribute access on stub BP loads backend_api once then caches")
 fresh_syspath()
-import server.blueprints.state_bp  # noqa: F401
+# 用 **仍然是 stub** 的模块做探针（AR03-ROUTE-G03 起 `state_bp` /
+# `config_bp` / `prompts_bp` 已转真 Blueprint，不再触发惰性导入）。
+import server.blueprints.discard_bp  # noqa: F401
 check("server.backend_api" not in sys.modules,
       "before attribute access: backend_api still NOT loaded")
-_ = server.blueprints.state_bp.api_get_daily_tone
+_ = server.blueprints.discard_bp.api_get_discard_pile
 check("server.backend_api" in sys.modules,
       "after first attribute access: backend_api loaded")
 # Cache check: globals() should now have the name
-check("api_get_daily_tone" in vars(server.blueprints.state_bp),
-      "state_bp module globals cached the import (PEP 562)")
+check("api_get_discard_pile" in vars(server.blueprints.discard_bp),
+      "discard_bp module globals cached the import (PEP 562)")
 
 # ---------------------------------------------------------------------------
 # 合成库准备（必须在 T4 之前建立）

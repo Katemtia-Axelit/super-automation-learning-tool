@@ -24,6 +24,17 @@ def _default_config():
     }
 
 
+def config_path() -> str:
+    """返回项目根下 ``config/config.json`` 的绝对路径。
+
+    AR03-ROUTE-G03（#59-b）：``server.services.config.resolve_config_path``
+    需要一个 **不依赖 app 上下文** 的兜底解析路径。合成环境通过
+    ``app.config["_config_path"]`` 注入自己的路径 ⇒ 这里的返回值只在
+    「没有 app 上下文」时被使用。
+    """
+    return os.path.join(PROJECT_ROOT, "config", "config.json")
+
+
 def load_config():
     """Read config/config.json; fall back to defaults on missing/unreadable.
 
@@ -32,12 +43,12 @@ def load_config():
     - _static_dir: absolute path of /static
     - _db_path: absolute path of sqlite db
     - _notes_dir: absolute path of obsidian notes dir
+    - _config_path: absolute path of config/config.json
     """
-    config_path = os.path.join(PROJECT_ROOT, "config", "config.json")
     cfg = _default_config()
-    if os.path.isfile(config_path):
+    if os.path.isfile(config_path()):
         try:
-            with open(config_path, "r", encoding="utf-8") as f:
+            with open(config_path(), "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             # 浅合并：仅覆盖提供的 key
             for top in loaded:
@@ -56,7 +67,9 @@ def load_config():
     cfg["_notes_dir"] = cfg["obsidian"].get(
         "notes_directory", "src/notes/vault"
     )
+    cfg["_config_path"] = config_path()
+    cfg["_prompts_dir"] = os.path.join(PROJECT_ROOT, "src", "notes", "prompts")
     return cfg
 
 
-__all__ = ["load_config", "PROJECT_ROOT"]
+__all__ = ["config_path", "load_config", "PROJECT_ROOT"]

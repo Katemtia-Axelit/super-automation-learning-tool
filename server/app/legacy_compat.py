@@ -3,6 +3,22 @@
 Only mounts old endpoints not yet independently migrated to Blueprints.
 Native Factory BPs take priority. This is temporary migration infrastructure,
 not evidence that Agent/Prompts/Config business logic has been rewritten.
+
+AR03-ROUTE-G03（#59-b）—— 批次 B-b-1
+------------------------------------
+配置域（``/api/config`` / ``/api/config/save`` / ``/api/export``）与提示词域
+（``/api/prompts*``）已迁成 **真 Blueprint**（``config_bp`` / ``prompts_bp``）
+⇒ 它们已从本桥的白名单里 **移除**（单一路由提供者：同一份业务实现，
+不许出现第二个挂载点）。
+
+剩余由本桥接管的路由（尚未迁移的域）：
+
+* ``/`` —— 首页（``index_bp`` 已在 B-a 注册，但 legacy 的 ``serve_index``
+  与它的实现不同 ⇒ 暂由本桥保留 legacy 版本，B-b-4 统一）；
+* ``/api/dependencies`` —— 依赖图（归属 tasks 域，尚未迁）；
+* ``/api/discard-pile*`` —— 弃牌域（B-b-2 迁）；
+* ``/api/tasks/<int:task_id>/move-to-discard`` —— 弃牌域（B-b-2 迁）；
+* ``/api/agent/*`` —— Agent 域（B-b-3 迁，含 403 禁令）。
 """
 from __future__ import annotations
 
@@ -13,17 +29,18 @@ from pathlib import Path
 from flask import jsonify
 
 
+#: AR03-ROUTE-G03（#59-b）：``/api/config`` / ``/api/config/save`` /
+#: ``/api/export`` 已由 ``config_bp`` 提供 ⇒ 从桥的白名单移除。
 EXACT_ROUTES = {
     "/",
-    "/api/config",
-    "/api/config/save",
     "/api/dependencies",
-    "/api/export",
     "/api/discard-pile",
     "/api/discard-pile/<int:task_id>/restore",
     "/api/tasks/<int:task_id>/move-to-discard",
 }
-PREFIX_ROUTES = ("/api/agent/", "/api/prompts")
+#: AR03-ROUTE-G03（#59-b）：``/api/prompts`` 前缀已由 ``prompts_bp`` 提供
+#: ⇒ 从桥的前缀白名单移除。``/api/agent/`` 仍待 B-b-3 迁移。
+PREFIX_ROUTES = ("/api/agent/",)
 
 
 def register_legacy_compat(app, config):

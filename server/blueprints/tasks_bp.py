@@ -26,6 +26,7 @@ import sqlite3
 from flask import Blueprint, current_app, jsonify, request
 
 from server.extensions import make_request_conn
+from server.services import tasks as tasks_service
 
 
 tasks_bp = Blueprint("tasks", __name__, url_prefix="/api")
@@ -197,6 +198,16 @@ def create_task():
     if not isinstance(prereq_ids, list):
         return jsonify({"error": "prerequisite_ids must be list"}), 400
 
+    # AR03-ROUTE-G03（#59-b）：卡类型词表的唯一权威在
+    # ``server.services.tasks``（``CARD_TYPES`` / ``validate_task_type``）。
+    # 非法卡类型必须 **零写入** 地回 400 —— 校验发生在 INSERT **之前**。
+    task_type = "normal"
+    if "task_type" in data:
+        ok, resolved = tasks_service.validate_task_type(data.get("task_type"))
+        if not ok:
+            return jsonify({"error": resolved}), 400
+        task_type = resolved
+
     conn = _conn()
     try:
         if any(type(pid) is not int or pid <= 0 for pid in prereq_ids):
@@ -225,7 +236,7 @@ def create_task():
             (
                 data.get("name", ""),
                 data.get("category", "daily"),
-                "normal",
+                task_type,
                 data.get("description"),
                 data.get("estimated_time", 30),
                 data.get("preferred_time"),

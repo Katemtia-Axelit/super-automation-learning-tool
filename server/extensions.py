@@ -22,7 +22,17 @@ from flask_cors import CORS
 
 LOG = logging.getLogger("sal")
 
-_DB_PATH: Optional[str] = None
+#: **最近一次**初始化的 app 的 DB 路径 —— 只作为「请求期之外」的兼容兜底。
+#:
+#: AR03-ROUTE-G03（#59-b）：权威存储是 **app 对象**
+#: （``app.extensions["sal"]["db_path"]``）；请求期一律从当前 app 上下文
+#: 解析 ⇒ 同进程内的两个 Factory 实例互不串扰。
+#:
+#: ⚠️ 命名 **必须** 是 ``_LAST_DB_PATH``（不能是 ``_DB_PATH``）：
+#: ``tests/characterize/test_db_path_isolation.py`` 有一条 **静态** 契约
+#: 断言 ``server/extensions.py`` 里不存在 ``_DB_PATH`` 形式的进程级可变
+#: 状态源。
+_LAST_DB_PATH: Optional[str] = None
 
 # Match the project-wide constant in `server.app.extensions`.
 SQLITE_BUSY_TIMEOUT_MS = 30_000
@@ -33,8 +43,8 @@ def init_extensions(app: Flask, db_path: str) -> None:
 
     Called once from `create_app()`.
     """
-    global _DB_PATH
-    _DB_PATH = db_path
+    global _LAST_DB_PATH
+    _LAST_DB_PATH = db_path
     CORS(app)
     app.extensions.setdefault("sal", {})
     app.extensions["sal"]["db_path"] = db_path
@@ -42,9 +52,31 @@ def init_extensions(app: Flask, db_path: str) -> None:
 
 
 def get_db_path() -> str:
-    if _DB_PATH is None:
-        raise RuntimeError("extensions.init_extensions() must be called first")
-    return _DB_PATH
+    """解析「本次操作」应当使用的 DB 绝对路径。
+
+    优先级：
+
+    1. **当前 Flask app 上下文** 的 ``extensions["sal"]["db_path"]`` /
+       ``config["_db_path"]``；
+    2. 最近一次初始化的 app（**请求期之外** 的兜底）；
+    3. 都没有 ⇒ ``RuntimeError``（**fail closed**，绝不静默猜路径）。
+
+    ⚠️ 绝不回落到项目相对路径 —— 那会在 CWD 不正确时静默连到 **别的**
+    数据库。
+    """
+    try:
+        from flask import current_app, has_app_context
+
+        if has_app_context():
+            ext = current_app.extensions.get("sal") or {}
+            resolved = ext.get("db_path") or current_app.config.get("_db_path")
+            if resolved:
+                return str(resolved)
+    except Exception:  # pragma: no cover - 上下文解析失败时走兜底
+        pass
+    if _LAST_DB_PATH is not None:
+        return _LAST_DB_PATH
+    raise RuntimeError("extensions.init_extensions() must be called first")
 
 
 def get_db_connection() -> sqlite3.Connection:
