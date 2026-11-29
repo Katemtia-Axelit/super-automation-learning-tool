@@ -2651,15 +2651,25 @@ css-architecture 3 与 pytest-collection 1 为基线既有）。**全部是收�
 1. **`tests/e2e/free-task-main-ui.test.js:1218` / `:1375`** 断言 `#gachaMultiBtn` 必须存在
    —— 与「DOM 从未存在」的事实**直接矛盾**，是一条**恒失败的断言**。
    该文件超出本批 8 文件写作用域 ⇒ **未修改**，登记为外部写待处置。
-   实测该 E2E **修复前后同样 20/20 全失败**（修复前：`0 pass / 20 fail`，
-   失败原因 `waiting for locator('#freeTaskPanel') to be visible` —— 页面根本没渲染，
-   正是 L942 崩溃所致）⇒ **不是本批引入的回归**。
+   实测该 E2E **修复前后同样 20/20 全失败**（修复前 `0 pass / 20 fail`，
+   修复后 `0 pass / 20 fail`）⇒ **不是本批引入的回归**。
+
+   ⚠️ **失败原因更正（证据纪律）**：初次记录时把失败原因写成「L942 崩溃导致页面没渲染」。
+   复核后**该归因不成立**：`#freeTaskPanel` 在 `src/index.html` 中命中数 = 0，
+   且 `git log --all -S "freeTaskPanel" -- src/index.html` **为空**
+   ⇒ 该 DOM **全历史从未存在**。因此这 20 条失败的**真实**原因是
+   「测试期待的 `#freeTaskPanel` 从未存在」，与 L942 崩溃**无关**
+   （两者同属「测试断言与仓库事实脱节」这一族：断言期待一个从未存在的 DOM）。
+   该 E2E 在本批**之前**就已 20/20 全失败。
 2. **`tests/e2e/gacha-multidraw-safe.spec.js` / `debug.spec.js`** 从 `static/app.js`
    抽取三个连抽函数 —— 抽取现在会失败。但实测该 spec **修复前后以**完全相同**的
    错误失败（`Could not extract M1.3D functions from app.js`，L2279 —— 早在更早批次
    就已失效，与连抽无关）⇒ **不是本批引入的回归**。
 3. **CI 不跑任何 E2E**（`ci.yml` 只有棘轮 + redline-scan）⇒ 这两类恒失败断言
    长期无人发现。本批按用户裁决 q4=c **不新增 CI 门禁**，只交付可手动跑的产物。
+4. **`#freeTaskPanel` 全历史从未存在**（见上）⇒ `free-task-main-ui.test.js` 的 20 条
+   断言期待一个从未落地的 DOM 特性。这**超出本批范围**（连抽/前端崩溃/白名单），
+   如实登记，不擅自实现。
 
 ### 停止条件触发情况
 
