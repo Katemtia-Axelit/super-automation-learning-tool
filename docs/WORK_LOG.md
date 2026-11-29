@@ -2351,3 +2351,137 @@ docs/templates/MILESTONE_CERTIFICATE.md
 7. **所有 13 条 Issue 的关闭动作** —— 未执行（生成/验证分离）。
 
 ---
+
+---
+
+## 2026-11-29 — 实机验收（AR03-RT-ACC）
+
+> 计划：`PLAN_AR03_RUNTIME_ACCEPTANCE`（完整版合同 `D:\tmp\ar03-runtime-acceptance\PLAN_AR03_RUNTIME_ACCEPTANCE.md`）
+> 报告：`docs/RUNTIME_ACCEPTANCE_REPORT_20261129.md`
+> 证据：`D:\tmp\ar03-runtime-acceptance\evidence\`
+> 执行者：Main Controller（独立验证 Agent 另起会话）
+
+### S-1 合并阶段（阶段 0）
+
+**先留档再合并**：squash 会把 8 个 PR 的逐提交历史压成 1 个提交，证书正文只存在于 PR body。
+⇒ `gh pr view 85..92 --json title,body,commits,files` → `pr85.json … pr92.json`（8 个文件，7.1–33.7 KB）。
+
+**合并前门禁**：
+- 工作区干净；PR #92 CI 双绿（mechanical gates pass / redline scan pass）；
+- 8 个 PR 全部 `OPEN MERGEABLE CLEAN`；
+- **合并前棘轮** `node scripts/ci/gate_ratchet.js --check` → **exit 0，42 条已记录失败**
+  （module-imports 33 + css-architecture 3 + p0-cleanup 5 + pytest-collection 1）。
+
+> **踩坑（已按项目已知坑清单处理）**：`wt-main` worktree 无 `.venv`，棘轮会回退到
+> WindowsApps stub（exit 9009）产生**假失败**。必须先设 `$env:PYTHON` 指向主仓库 venv。
+
+**合并**：`gh pr merge 92 --squash`（**不加** `--delete-branch`，R2）
+⇒ mergeCommit `5efc0f37d18cc963983cd5c7795a7f757b34abe6`。
+
+**结果树验证（最关键判据）**：
+
+```
+git rev-parse origin/main^{tree}       → dd2000a450c709dfbb4bc9e38fde0ee2a7e3a078
+git rev-parse feature/f-docs^{tree}    → dd2000a450c709dfbb4bc9e38fde0ee2a7e3a078
+```
+
+与 Plan 阶段 `git merge-tree --write-tree` 的预演**完全一致**
+⇒ 「一次 squash #92」与「逐个合并 8 个 PR」在内容上等价，已由 git 层面证明。
+
+**合并后棘轮** → **exit 0，失败集合 42 → 4**（module-imports 33→0、p0-cleanup 5→0，
+css-architecture 3 与 pytest-collection 1 为基线既有）。**全部是收紧，无回归。**
+
+**合并 diff**：32 个文件；红线路径（`src/notes/`、`data/`、`config/config.json`、`*.db`、`*.zip`）**0 命中**。
+`main` 的 CI 在 `5efc0f3` 上双 job **success**。
+
+**关闭 PR #85–#91**：GitHub **未**自动关闭（仍 `OPEN`）⇒ 手动关闭并附统一理由。
+**踩坑**：#85 首次尝试遇 GraphQL `unexpected EOF`（评论已发、关闭失败），重试成功
+⇒ #85 上有 **2 条重复评论**。**未删除**（删除远端评论本身也是外部写操作）。
+
+### S-2 冷启动（阶段 1）
+
+按项目规则规定的默认链启动：
+`scripts\启动学习工具.bat` → `start_web_safe.bat` → `launch_server.py` → `run_app.py` → `create_app()`。
+
+- backend=`factory`，PID 19084，port 5000，`.run/server.pid` 存活；
+- `.run/server.log` **无 traceback**；
+- `GET /api/health` → **200** `{"phase":1,"status":"ok"}`（**独立**于启动脚本自检）。
+
+> **非阻断噪声（如实登记）**：`.bat` 的 `for /f` 端口解析打印了一行
+> `'.venv\Scripts\python.exe" -c "import' is not recognized...`。
+> 这是 `for /f` 捕获 stderr 的副作用，端口**仍被正确解析为 5000**，服务正常起来 ⇒ 不影响验收。
+
+### S-3 HTTP 层（阶段 2）
+
+- `GET /` → **200**，65192 字节，含 `id="gachaBtn"`，**不含**「首页文件缺失」fallback；
+- 从**运行中服务的首页**提取 **20** 个 `<script src>` → 逐个请求 **20/20 = 200，0 个 404**；
+- 8 条关键 API 全 **200**：`/api/gacha/pools`（3 个卡池）/ `/api/tasks` / `/api/config` /
+  `/api/knowledge/notes` / `/api/agent-policy/status` / `/api/timer/active` /
+  `/api/state/questions` / `/api/tags`；
+- **红线**：`POST /api/agent/save-note` → **403**，且 `src/notes` 下**未**出现写入文件；
+- `config.api.openai_api_key` 长度 = **0**，`claude_api_key` 长度 = **0**（**只判长度，绝不输出原文**）。
+
+### S-4 真实抽卡（阶段 3，用户手动）
+
+> 计划 D5：Main **不做**浏览器自动化，交给用户在真实浏览器点一次。
+
+**基线采集**：必须用 `mode=ro&immutable=1` —— 实测 `mode=ro` 会创建 `-wal`/`-shm` 边车，
+会污染「服务是否写了库」的判断。用 `immutable=1` 后**未出现任何边车**。
+
+| 聚合 | 前 | 后 |
+|---|---|---|
+| `tasks_total` | 651 | 651 |
+| **`sum(draw_count_today)`** | **513** | **514** |
+| `tasks_with_last_drawn` | 31 | 31 |
+| `gacha_records_total` | 31 | 31 |
+
+⇒ **生产库业务行写入被真实证明**（+1），且未产生多余记录行（未点「换一张」，与预期一致）。
+抽出的卡：`task id=313`（CET4单词…），`draw_count_today` 24→25，`last_drawn_at=2026-11-29T18:13:17`。
+
+**红线复核**：`src/notes` 2208 文件 / 4255150435 字节 / 整树 SHA256 前后**完全一致**；
+`config/config.json` SHA256 前后**完全一致**。
+
+### S-5 用户反馈的报错 —— 诊断结论（**未修**，D7）
+
+用户反馈「出现报错」。服务端日志定位 ⇒ **不是抽卡失败**：
+`POST /api/gacha/draw` 返回 **200**、卡已正常抽出并渲染；
+紧随的 `POST /api/task-feedback` 返回 **400**（前端 toast「行为记录未送达」）。
+
+**根因**：前后端 `event_type` 契约不匹配。
+前端上报 `card_drawn`/`card_shown`/`card_replaced`/`help_me_choose`/`accept_task`；
+后端 `server/services/feedback.py` L33–39 的 `TASK_FEEDBACK_EVENT_TYPES` 只允许 5 值
+（`skip_task`/`finish_early`/`finish_on_time`/`timer_timeout_unfinished`/`abandon_task`）。
+
+**归因：既有缺陷，非本轮回归**（4 条证据）：
+
+| 证据 | 结果 |
+|---|---|
+| `git log -S "card_drawn" -- static/app.js` | `1e5b80a`（2026-11-12） |
+| `git log -S "card_drawn" -- server/` | **空** ⇒ server 从未支持 |
+| `git merge-base --is-ancestor 1e5b80a 77b7fb4` | exit **0** ⇒ 合并前已存在 |
+| `git diff 77b7fb4 5efc0f3 -- static/app.js` 中 `card_drawn`/`TASK_FEEDBACK` | **空** ⇒ #92 未触碰 |
+
+**影响**：抽卡主流程**不受影响**；行为埋点**全部丢失**；前端 toast 明确「未送达」，
+**没有谎称成功**（符合契约）。
+
+**处置**：按 D7 **只诊断不修**。修复方向（扩后端白名单 / 改前端降级到 `note` 字段）
+见验收报告 §6.6，**须由用户/主控裁决**。Schema 侧 `event_type` 是 `TEXT NOT NULL`（无 CHECK）
+⇒ **无需迁移生产库结构**（不触发 R5）。
+
+### S-6 停服（阶段 4）
+
+`scripts\stop_web_safe.bat` → 端口 5000 **无监听**、`.run/server.pid` **已删除**、进程 **已消失**。
+
+### S-7 仍未闭合项（总账）
+
+1. **`/api/task-feedback` 400** —— 既有缺陷，**未修**（S-5）；
+2. `.bat` 端口解析 stderr 噪声 —— 非阻断，如实登记；
+3. 卡池无法在 UI 切换 /「我有 N 分钟」不生效 / `phase: 1` 陈旧字面量 —— 既有观察项，**未修**；
+4. **13 条 Issue 的关闭动作** —— 未执行（生成/验证分离）；
+5. **P1 独立验收会签** —— 未完成（需独立验收方）；
+6. `docs/_local/` 36 个文件的实际归档处置 —— 待用户带外；
+7. 常驻化 / 开机自启 —— 本轮不做（D4）。
+
+---
+
+*证据目录：`D:\tmp\ar03-runtime-acceptance\evidence\`（含 `SUMMARY.txt` 与 9 个分阶段证据文件）。*

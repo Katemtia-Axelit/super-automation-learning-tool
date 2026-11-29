@@ -1,5 +1,46 @@
 # Current Project State
 
+## 2026-11-29 — 实机验收（AR03-RT-ACC）：**通过**
+
+> 计划：`PLAN_AR03_RUNTIME_ACCEPTANCE` · 报告：`docs/RUNTIME_ACCEPTANCE_REPORT_20261129.md`
+> 证据：`D:\tmp\ar03-runtime-acceptance\evidence\` · 执行者：Main Controller（独立验证 Agent 另起会话）
+> **这是 AR03 缺口闭合之后，第一次在真实服务 + 真实生产库上的实机验收。**
+
+### 结论
+
+**通过。** 25 条机械判据中 23 条通过、2 条为「已如实登记的既有缺陷」。
+
+| 阶段 | 结果 | 关键证据 |
+|---|---|---|
+| 0 · 合并 | ✅ | PR #92 squash merged；**`origin/main^{tree}` == `dd2000a450c709dfbb4bc9e38fde0ee2a7e3a078`** == `feature/f-docs^{tree}` == Plan 阶段 `merge-tree` 预演 ⇒ 一次 squash 与逐个合并**等价，已证明** |
+| 0 · 棘轮 | ✅ | 合并前 exit 0 / **42** 条 → 合并后 exit 0 / **4** 条（**全部收紧**，无回归） |
+| 0 · CI | ✅ | `main` @`5efc0f3`：mechanical gates **success** + redline scan **success** |
+| 1 · 冷启动 | ✅ | `scripts\启动学习工具.bat` → backend=`factory`，PID 19084，port 5000，**无 traceback** |
+| 2 · HTTP | ✅ | 首页 200（真实首页，非 fallback）· **20/20 script = 200，0 个 404** · 8 条关键 API 全 200 |
+| 2 · **红线** | ✅ | `POST /api/agent/save-note` → **403**，且**未**写入任何笔记文件 |
+| 3 · **真实抽卡** | ✅ | **生产库 `sum(draw_count_today)` 513 → 514（+1）**；`tasks_total` 不变；`gacha_records` 不变 |
+| 3 · **红线** | ✅ | `src/notes` 2208 文件 / 4255150435 字节 / 整树 SHA256 **前后完全一致**；`config/config.json` SHA256 **前后完全一致** |
+| 4 · 停服 | ✅ | 端口 5000 无监听 · `.run/server.pid` 已删除 · 进程已消失 |
+
+### 本轮新发现（**如实登记，未修** —— D7）
+
+| 项 | 内容 |
+|---|---|
+| **`POST /api/task-feedback` → 400** | 前后端 `event_type` 契约不匹配：前端上报 `card_drawn`/`card_shown`/`card_replaced`/`help_me_choose`/`accept_task`，后端 `server/services/feedback.py` 只允许 5 值。**归因：既有缺陷，非本轮回归**（`git log -S` + `merge-base --is-ancestor` + 合并 diff 四条证据）。抽卡主流程不受影响，**行为埋点全部丢失**。修复方向见报告 §6.6，**须由用户/主控裁决** |
+| `.bat` 端口解析 stderr 噪声 | `for /f` 捕获 stderr 的副作用，**非阻断**，端口仍正确解析为 5000 |
+| 卡池无法在 UI 切换 /「我有 N 分钟」不生效 / `phase: 1` 陈旧字面量 | 既有观察项，**未修** |
+
+### 与上一节的关系
+
+2026-11-28 的 13 条 Issue 判定**依然有效**，本节**不改写**其中任何条目。
+本节只追加两件事：**（1）** 8 个 PR 已全部合入 `main`（#92 squash，其余 7 个关闭）；
+**（2）** 实机验收通过，并新登记 1 条既有缺陷。
+
+> ⚠️ 13 条 Issue 的**关闭动作仍未执行** —— 生成/验证分离，由独立验证 Agent 在 CI 全绿后执行。
+> ⚠️ **P1 独立验收会签仍未完成** —— 本轮**不**自行勾选。
+
+---
+
 ## 2026-11-28 — AR03 缺口闭合：**批次结论汇总**（A → B-a → B-b-1..4 → C / D / E / F）
 
 > 本节是本轮 13 条 `[缺口]` Issue 的**最终交付汇总**（计划 §8「最终交付」）。

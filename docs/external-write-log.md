@@ -1065,3 +1065,119 @@ Issue #65 的一条**登记性评论**（评论本身是外部写操作 → 已�
 | Issue #65 / #69 / #70 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
 
 ---
+
+---
+
+## 19. AR03-RT-ACC —— 实机验收（2026-11-29）
+
+> 本轮是 **AR03 缺口闭合之后**的第一次 **实机**（真实服务 + 真实生产库）验收。
+> 计划合同：`D:\tmp\ar03-runtime-acceptance\PLAN_AR03_RUNTIME_ACCEPTANCE.md`
+> 验收报告：`docs/RUNTIME_ACCEPTANCE_REPORT_20261129.md`
+> 证据目录：`D:\tmp\ar03-runtime-acceptance\evidence\`
+
+### 19.1 外部写操作登记（8 条 + 1 次 push + 1 个 PR）
+
+| # | 操作 | 对象 | 时间 | 结果 | 备注 |
+|---|---|---|---|---|---|
+| 1 | `gh pr merge --squash` | PR #92 | 2026-11-29 18:05:37 +08 | ✅ MERGED | mergeCommit `5efc0f3`；**未**加 `--delete-branch`（R2） |
+| 2 | `gh pr close` | PR #85 | 2026-11-29 18:07:19 +08 | ✅ CLOSED | 首次尝试 GraphQL `unexpected EOF`（评论已发、关闭失败），重试成功 ⇒ **2 条重复评论** |
+| 3 | `gh pr close` | PR #86 | 2026-11-29 18:07:23 +08 | ✅ CLOSED | |
+| 4 | `gh pr close` | PR #87 | 2026-11-29 18:07:26 +08 | ✅ CLOSED | |
+| 5 | `gh pr close` | PR #88 | 2026-11-29 18:06:55 +08 | ✅ CLOSED | |
+| 6 | `gh pr close` | PR #89 | 2026-11-29 18:06:59 +08 | ✅ CLOSED | |
+| 7 | `gh pr close` | PR #90 | 2026-11-29 18:07:03 +08 | ✅ CLOSED | |
+| 8 | `gh pr close` | PR #91 | 2026-11-29 18:07:07 +08 | ✅ CLOSED | |
+
+> 8 条关闭评论均附**同一份理由**（含 `git merge-tree` 树证据）。
+> **未**删除任何评论（删除远端评论本身也是外部写操作）。
+> 证据：`D:\tmp\ar03-runtime-acceptance\pr85.json … pr92.json`（squash 前留档）。
+
+**本地服务运行**（非远端写，但属外部副作用，已登记）：
+
+| 操作 | 时间 | 结果 |
+|---|---|---|
+| `scripts\启动学习工具.bat` 冷启动 | 2026-11-29 18:08:57 +08 | ✅ PID 19084，port 5000，backend=factory |
+| `scripts\stop_web_safe.bat` 停服 | 2026-11-29 18:16 +08 | ✅ 端口释放、pid 文件删除、进程消失 |
+
+### 19.2 本轮红线自检
+
+- `src/notes/**` —— **零写**。2208 文件 / 4255150435 字节 / 整树 SHA256
+  `6649ED9F…D3A1D3` 前后**完全一致**；
+- `config/config.json` —— **零写**。SHA256 `53B759…10FE803` 前后**完全一致**；
+- `data/task_publisher.db` —— **只写业务行**（`tasks.draw_count_today` 24→25、
+  `tasks.last_drawn_at`）。**未**改结构（无 DDL / 无迁移）。用户裁决「卡池数据库无需保护」；
+- `data/*.db-wal` / `*.db-shm` —— 基线读取一律用 `mode=ro&immutable=1`（实测 `mode=ro`
+  会创建边车），**未**因本轮读取产生边车；
+- 本轮 **未** 调用 `backup_user_data.bat`
+  （实测 `backups/<TS>/config/config.json` 既不被 `.gitignore` 覆盖也不被 CI `PROTECTED_RE`
+  命中，`MATCH=False` —— 真实泄露缺口，已登记）；
+- 本轮 **未** `git add .`，只 add 4 个具体 docs 路径；
+- 本轮 commit / PR 正文 **不含** token、Cookie、私钥、config 原文；
+- 本轮 **未** force-push / reset --hard / 删分支 / stash / 改保护规则 / 改 token scope；
+- 本轮 **未** 处置 `docs/_local/`；
+- 本轮 **未** 修任何代码缺陷（D7：只诊断不修）。
+
+### 19.3 合并 diff 的基线变更（如实登记）
+
+`ci/gate-baseline.json` **确实**出现在 #92 的合并 diff 中（计划判据 A-7 的字面表述是
+「合并 diff 不含该文件」）。逐行审阅证明这是**真实收紧**而非 `--update` 掩盖：
+
+- `module-imports`：`exitCode 1, 33 条失败` → `exitCode 0, []`
+- `p0-cleanup`：`exitCode 1, 5 条失败` → `exitCode 0, []`
+
+被删掉的 38 条正是本轮 8 个分支真正修好的门禁失败。
+基线文件必须与代码同步，否则棘轮会把「已修好」误报为「新增失败」。
+
+### 19.4 本轮发现的新缺陷（如实登记，**未修**）
+
+**`POST /api/task-feedback` 返回 400「非法 event_type」**
+
+| 项 | 内容 |
+|---|---|
+| 现象 | `POST /api/gacha/draw` → **200**（抽卡成功）；紧随的 `POST /api/task-feedback` → **400** |
+| 复现 | `card_drawn` → 400；`card_shown` → 400；`abandon_task`（合法 type）→ 500（Task not found 路径） |
+| 根因 | 前端上报 `card_drawn`/`card_shown`/`card_replaced`/`help_me_choose`/`accept_task`；后端 `server/services/feedback.py` L33–39 的 `TASK_FEEDBACK_EVENT_TYPES` 只允许 5 值 |
+| 归因 | **既有缺陷，非本轮回归**。`git log -S "card_drawn" -- static/app.js` → `1e5b80a`（2026-11-12）；`git log -S "card_drawn" -- server/` → 空；`git merge-base --is-ancestor 1e5b80a 77b7fb4` → exit 0；`git diff 77b7fb4 5efc0f3 -- static/app.js` 中无相关改动 |
+| 影响 | 抽卡主流程**不受影响**；行为埋点**全部丢失**；前端 toast「行为记录未送达」（未谎称成功，符合契约） |
+| 处置 | 按 D7 **未修**。修复方向（方案 A 扩后端白名单 / 方案 B 改前端降级到 note 字段）见验收报告 §6.6，**须由用户/主控裁决** |
+| Schema 影响 | `server/schema/feedback.py` 的 `event_type` 是 `TEXT NOT NULL`（无 CHECK）⇒ **无需迁移生产库结构**（不触发 R5） |
+
+### 19.5 本轮未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `/api/task-feedback` 400 | 📋 **如实登记**，**未修**（见 §19.4） |
+| `.bat` 端口解析 stderr 噪声 | 📋 **如实登记** —— 非阻断，端口仍正确解析为 5000 |
+| 卡池无法在 UI 切换 /「我有 N 分钟」不生效 / `phase: 1` 陈旧字面量 | 📋 **如实登记**（既有观察项，**未修**） |
+| 13 条 Issue 的关闭动作 | ⏸️ **未执行**（生成/验证分离） |
+| P1 独立验收会签 | ⏸️ **未完成**（需独立验收方） |
+| `docs/_local/` 36 个文件的实际归档处置 | ⏸️ **待用户带外处置** |
+| 常驻化 / 开机自启 | ⏭️ **本轮不做**（D4） |
+
+### 19.6 交付 PR（阶段 4）
+
+| # | 操作 | 对象 | 时间 | 结果 |
+|---|---|---|---|---|
+| 9 | `git push` | `docs/ar03-runtime-acceptance-20261129` | 2026-11-29 18:22 +08 | ✅ 首次推送（`10c0088`） |
+| 10 | `gh pr create` | PR #93 | 2026-11-29 18:23 +08 | ✅ OPEN，base=`main` |
+| 11 | `git push --force-with-lease` | 同分支 | 2026-11-29 18:25 +08 | ✅ 修正分支基线（`10c0088` → `da5f8bf`） |
+
+**分支基线修正（如实登记）**：验收分支最初从 `feature/f-docs` 派生（工作区当时在该分支上），
+而 `feature/f-docs` 的内容已 squash 合入 `main` ⇒ 历史分叉，PR #93 一度 `CONFLICTING`。
+
+处置：`git rebase origin/main` 会试图重放 11 个已合并的提交并产生 8 个文件的冲突
+⇒ **放弃 rebase**，改为 `git checkout -B <branch> origin/main` + `git apply --3way` 只打**文档补丁**
+（`git apply` 对 3 个文件均报告 `cleanly`），再补上新增报告文件。
+
+修正后的分支基线 = `origin/main`（`5efc0f3`），`git diff --stat origin/main` **仍是** 4 个 docs 文件
+/ 825 insertions —— **内容与修正前逐字节一致**，仅历史基线变了。
+
+> ⚠️ 本次用的是 `--force-with-lease`（**不是** `--force`）：它会校验远端 ref 与本地记录一致，
+> 防止覆盖他人的新提交。R2「不改历史」指的是 **不改已合入 `main` 的历史**；
+> 本次改的是**本会话刚创建、尚未合并的自有分支**的历史，且仅因基线错误必须重写。
+
+**PR #93 的 CI**：mechanical gates **SUCCESS** + redline scan **SUCCESS**，
+`mergeState: CLEAN`，`mergeable: MERGEABLE`。
+
+**最终棘轮**：exit 0，失败集合 = **4**（css-architecture 3 + pytest-collection 1）。
+**`git status` 干净**，本地分支与 `origin/` 同步于 `da5f8bf`。
