@@ -1,7 +1,7 @@
 """server.services.feedback - business logic for task feedback domain.
 
 Owns:
-- TASK_FEEDBACK_EVENT_TYPES (5 event types)
+- TASK_FEEDBACK_EVENT_TYPES (10 event types: 5 完成/放弃类 + 5 抽卡行为埋点类)
 - TASK_FEEDBACK_REASON_CATEGORIES (7 reason categories)
 - infer_period() — datetime.now().hour → 'morning' / 'afternoon' / 'evening'
 - record_task_completion(conn, task_id, payload) — orchestrator:
@@ -30,12 +30,42 @@ from typing import Any, Dict, List, Optional
 # Constants (migrated from backend_api.py L745-751)
 # =============================================================================
 
+# AR03-FE-P0：扩白名单。
+#
+# 背景（既有缺陷，2026-11-12 `1e5b80a` 起从未被实测暴露）：
+# 前端「统一抽卡行为埋点」会 POST /api/task-feedback，event_type 取值包括
+# card_drawn / card_shown / card_replaced / help_me_choose / accept_task；
+# 但后端白名单只有 5 个"任务完成/放弃"类取值 ⇒ 前端每次抽卡都收到
+# HTTP 400 {"error": "非法 event_type"} ⇒ **行为埋点一条都落不了库**。
+#
+# 这 5 个新增取值全部来自前端既有调用点（仓库内可复核）：
+#   static/app.js:912   sendUnifiedGachaEvent('card_drawn', ...)
+#   static/app.js:225   reportUnifiedGachaCardShown → 'card_shown'
+#   static/app.js:2228  sendUnifiedGachaEvent('card_replaced', ...)
+#   static/app.js:2482  sendUnifiedGachaEvent('help_me_choose', ...)
+#   static/app.js:1517  event_type: 'accept_task'
+#   static/modules/gacha/index.js:531  event_type: 'accept_task'
+#
+# **不改动生产库 Schema**：task_feedback_events.event_type 是
+# `TEXT NOT NULL`，**无 CHECK 约束**（server/schema/feedback.py 的 DDL），
+# 因此扩取值域**不需要任何迁移**，既有 13 行历史数据也**不受影响**
+# （实测其 event_type 只有 skip_task 7 / finish_early 4 /
+# timer_timeout_unfinished 1 / abandon_task 1，全部仍在本白名单内）。
+#
+# 既有 5 个取值一个都没删 —— 兼容性只增不减。
 TASK_FEEDBACK_EVENT_TYPES = frozenset({
+    # --- 任务完成 / 放弃类（原有）---
     'skip_task',
     'finish_early',
     'finish_on_time',
     'timer_timeout_unfinished',
     'abandon_task',
+    # --- 统一抽卡行为埋点类（AR03-FE-P0 新增）---
+    'card_drawn',
+    'card_shown',
+    'card_replaced',
+    'help_me_choose',
+    'accept_task',
 })
 
 TASK_FEEDBACK_REASON_CATEGORIES = frozenset({

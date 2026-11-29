@@ -2485,3 +2485,196 @@ css-architecture 3 与 pytest-collection 1 为基线既有）。**全部是收�
 ---
 
 *证据目录：`D:\tmp\ar03-runtime-acceptance\evidence\`（含 `SUMMARY.txt` 与 9 个分阶段证据文件）。*
+
+---
+
+## 2026-11-29 — 前端首屏崩溃修复 + 行为埋点白名单扩展（AR03-FE-P0）
+
+> 上一轮实机验收（AR03-RT-ACC）证明**服务端链路**已通（`POST /api/gacha/draw` → 200，
+> 生产库 `draw_count_today` +1），但主控用**只读无头浏览器**实测发现：**前端首屏存在
+> 未捕获的顶层同步异常，导致抽卡卡片根本渲染不出来**。
+> 本批次把它修掉，并让行为埋点**真的落库**。
+
+### 根因（一句话）
+
+`static/app.js:942` 的 `document.getElementById('gachaMultiBtn').addEventListener(...)`
+对 `null` 调用 `addEventListener` ⇒ 抛**未捕获**的 `TypeError` ⇒ **L942 之后的全部顶层
+语句中止**（`var` 声明提升但**赋值不执行**）⇒ `_drawnCardActionsCache` 恒为 `undefined`
+⇒ `renderDrawnCard` 的 `_drawnCardActionsCache[safeId] = actions` 抛 `TypeError`
+⇒ 被 `drawGacha` 的 `try/catch` **吞掉** ⇒ **卡片不渲染**、只弹一个 toast 报错。
+
+### 段 1：四个阻塞问题的只读裁决（未改任何代码）
+
+#### Q1 连抽是「废弃」还是「要恢复」？→ **路径 X（废弃残留，删除）**
+
+| 证据 | 命令 | 结果 |
+|---|---|---|
+| 连抽 DOM 从未存在 | `git log --all -S "gachaMultiRow" -- src/index.html` | **空** |
+| 同上 | `git log --all -S "gachaMultiBtn" -- src/index.html` | **空** |
+| 同上（class 版） | `git log --all -S "gacha-multi-row" -- src/index.html` | 只命中 `2b29386`（2026-08-04 index.html **首次入库**） |
+| 那次加进来的是什么 | `git show 2b29386 -- src/index.html` | `.gacha-multi-row { display: none; }` —— **隐藏的 CSS，从来就没有配套 DOM** |
+| 后端从未实现 | `grep multi-draw\|multi_draw server/**/*.py` | **0 命中** |
+| 真实 ESM owner 不导出 | `static/modules/gacha/index.js` 的 `export` | 只有 `initAppScoped` / `createGachaOwner` |
+
+**结论**：连抽是**废弃残留**，不是被误删的功能 —— 无 DOM、无后端、无 owner 接线，
+且三个历史版本（`77b7fb4` / `e4c46a4` / `origin/main`）全都没有。
+
+**裁决冲突（重要）**：`tests/e2e/free-task-main-ui.test.js:1218` 断言
+「旧连抽按钮必须保留」（`#gachaMultiBtn` count === 1），与「DOM 从未存在」的事实
+**直接矛盾** ⇒ 那是一条**恒失败的断言**。它没有暴露缺陷，而是**掩盖**了缺陷。
+本批**不修改该 E2E 文件**（超出 8 文件写作用域，见 S-3 处置），而是**如实登记**。
+
+#### Q2 睡眠模块怎么接？→ **路径 X（接线，与既有模式一致）**
+
+- `static/modules/sleep/index.js` 是**完整的真实生产 ESM owner**（792 行，
+  `export function createSleepOwner(deps)`，实现「睡眠追踪面板」+「近 7 日能量表」
+  的全部业务逻辑），但 `static/app.entry.js` **从未 import 它**
+  （只 import 了 `tasks/editor.js` + `tasks/lifecycle.js`）。
+- 后果实测：`loadSleepInfo` / `loadWeeklyEnergyTable` / `saveSleep` 三个符号
+  **全仓库无声明** ⇒ app.js 的三处调用全部抛 `ReferenceError`，且都在**顶层**
+  ⇒ 中止其后所有顶层语句。
+- 选**路径 X**（接线）而非路径 Y（搬回 classic 层）：路径 Y **违反该文件自己声明的**
+  「业务实现只有这一份」，且与 `tasks/editor.js` / `tasks/lifecycle.js` 的既有模式不一致。
+
+#### Q3 扩白名单会不会破坏既有 13 行历史数据？→ **不会**
+
+只读探针（`mode=ro&immutable=1`，不产生 `-wal`/`-shm` 副文件）实测
+`task_feedback_events` 的 `event_type` 分布：
+
+| event_type | 行数 |
+|---|---|
+| `skip_task` | 7 |
+| `finish_early` | 4 |
+| `timer_timeout_unfinished` | 1 |
+| `abandon_task` | 1 |
+| **合计** | **13** |
+
+- 既有 13 行**全部**在扩后的白名单内（扩白名单**只增不减**）⇒ 老数据读出**不受影响**；
+- `PRAGMA table_info(task_feedback_events)` 显示 `event_type` 是 `TEXT NOT NULL`，
+  **无 CHECK 约束** ⇒ **无需任何 Schema 迁移**（不触发 R5，P0-9 天然满足）。
+
+#### Q4 `server/backend_api.py` 的同名常量怎么改？→ **改为导入，消除双事实源**
+
+- 现状：`server/services/feedback.py:33` 与 `server/backend_api.py:730` **各持一份逐字副本**。
+  两条启动路径（factory `run_app.py` → `create_app()`；legacy `python server/backend_api.py`）
+  若只改一处就会**行为分叉** —— 不可接受。
+- 改法：`backend_api.py` 改为 `from server.services.feedback import (...)`，
+  与该文件**既有的「薄转发壳」范式一致**（`ensure_task_feedback_events_schema` →
+  `server.schema.feedback`、`insert_task_feedback_event` → `server.repositories.feedback_repo`）。
+- `backend_api.py` 顶部**已经**把 `_PROJECT_ROOT` 插进 `sys.path`，因此 import 必然成功；
+  另留 `ImportError` 兜底（内容与权威定义逐字相同），保证 legacy 独立入口永不因
+  import 失败而无法启动。
+- 实测两条路径都读到 **10** 个类型 ⇒ **无分叉**。
+
+### 段 2：实现
+
+#### 前端（`static/app.js` / `static/app.entry.js` / `static/modules/gacha/index.js`）
+
+1. **`static/app.js`** — 删除连抽的按钮绑定与三个函数体
+   （`drawGachaMulti` / `renderMultiResults` / `activateMultiCard`，约 250 行），
+   留下**墓碑注释**记录完整证据链；`multiDrawResults` **变量保留**
+   （被 `findDrawnTask` / `startTask` 当作只读回退查找路径引用，恒为空数组，
+   行为与移除前逐字相同）；另清掉 `drawGacha` 里那段**恒不生效**的死代码
+   （`gachaMultiResult` 恒为 null）。
+2. **`static/app.js`** — 睡眠段落改为**最薄 classic facade**：通过
+   `window.__sleepOwner` 委托给 ESM owner（与 `window.__taskLifecycleOwner` 同一模式）。
+   **脚本顺序问题**：`app.js` 是 classic script（解析期同步执行），`app.entry.js` 是
+   `type="module"`（**deferred**，在 classic 之后）⇒ app.js 顶层那次
+   `loadSleepPanel()` 发生在 owner 创建**之前**。处理：owner 未就绪时 facade
+   **静默 no-op**（绝不抛 `ReferenceError`、绝不中止顶层语句）；owner 就绪后由
+   `app.entry.js` **主动补一次** `loadPanel()`，保证面板最终一定被加载。
+3. **`static/app.entry.js`** — 静态 import `createSleepOwner`（与 `tasks/editor.js`
+   一致），注入 `api` / `toast`，暴露只读 getter `window.__sleepOwner`，
+   并同步绑定 `loadSleepInfo` / `loadWeeklyEnergyTable` / `saveSleep` / `loadSleepPanel`。
+4. **`static/modules/gacha/index.js`** — 修 §0.2 的 **ESM 链接期导出缺失**：
+   原先 `import { renderMultiResults, playCardFlyAnimation } from './presentation.js'`
+   但 `presentation.js` **只**导出 `refreshGachaStats` / `updateDiscardPileVisual`
+   ⇒ `SyntaxError: The requested module does not provide an export named ...`
+   ⇒ **整个模块根本加载不了**。改为**依赖注入**（与本模块既有 `deps` 风格一致）。
+
+#### 后端（`server/services/feedback.py` / `server/backend_api.py`）
+
+`TASK_FEEDBACK_EVENT_TYPES` 从 5 个扩到 **10** 个 —— 新增前端既有的 5 个埋点类型：
+
+| 新增类型 | 前端调用点 |
+|---|---|
+| `card_drawn` | `static/app.js:912` |
+| `card_shown` | `static/app.js:225`（`reportUnifiedGachaCardShown`） |
+| `card_replaced` | `static/app.js:2228` |
+| `help_me_choose` | `static/app.js:2482` |
+| `accept_task` | `static/app.js:1517`、`static/modules/gacha/index.js:531` |
+
+原有 5 个**一个都没删**。`backend_api.py` 改为从权威模块导入（Q4）。
+
+### 段 2：门禁 RED → GREEN（P0-13）
+
+新增 **`scripts/verify_frontend_boot.js`**（可手动跑的无头浏览器首屏冒烟门禁）：
+
+| 判据 | 修复前（RED） | 修复后（GREEN） |
+|---|---|---|
+| P0-1 `pageerror` = 0 | ✖ 1 个：`Cannot read properties of null (reading 'addEventListener')` | ✅ **0 个** |
+| P0-2 `console.error` = 0 | ✖ 1 条：`[app.js] L942: Uncaught TypeError ...` | ✅ **0 条** |
+| P0-3 `#taskGrid` 有真实内容 | ✖ len=87，恒「加载中...」 | ✅ len=**3386** |
+| P0-4 `#statDraws` ≠ 0 | ✖ `"0"` | ✅ `"7"` |
+| P0-5 抽卡后卡片渲染出来 | ✖ `.drawn-card`=0、`gachaResult` len=0、2 个 toast 报错 | ✅ `.drawn-card`=**1**、len=**2867**、**0 toast** |
+
+**RED 证据**（修复前实跑，exit 1）：`evidence/p0_gate_RED.txt`
+**GREEN 证据**（修复后实跑，exit 0）：`evidence/p0_gate_GREEN_final.txt`
+
+特征测试 `tests/characterize/test_gacha_frontend_a11y.py` 同步反转
+（Q1 路径 X 的契约化）：
+- `test_html_multi_ids_still_present` —— 由「六个 id **必须存在**」反转为
+  「六个 id **不得存在**」（旧断言恒失败，掩盖真实缺陷）；
+- `test_html_button_label_keeps_aria_compatible_text` —— 由「文案**必须保留**」
+  反转为「文案**不得存在**」；
+- **新增** `test_app_js_does_not_bind_missing_multi_dom` —— 禁止 app.js 对不存在的
+  连抽 DOM 直接 `.addEventListener`（匹配前**剥离注释**，避免误伤墓碑说明）。
+
+**该新断言的 RED→GREEN 双向证明**：
+- 注入旧的坏绑定 ⇒ **FAIL**（`AssertionError: Regex matched: "getElementById('gachaMultiBtn').addEventListener"`）；
+- 还原 ⇒ **1 passed**。
+
+### 自测证据汇总
+
+| 项 | 证据 |
+|---|---|
+| 前后端首屏门禁 | `evidence/p0_gate_RED.txt` → `evidence/p0_gate_GREEN_final.txt` |
+| 特征测试新断言 RED/GREEN | `evidence/pytest_RED_proof.txt` / `evidence/pytest_GREEN_proof.txt` |
+| 棘轮不扩大（P0-11） | `evidence/ratchet_after.txt` —— 7 个门禁**全部「与基线一致」**，结论「无回归」，exit 0 |
+| 既有特征测试**无回归** | 修复前/后失败集合**逐条相同**（38 = 38，`Compare-Object` 差异为空） |
+| ESM 链接修复 | 修复前 `ERR: ... does not provide an export named 'playCardFlyAnimation'`；修复后 `OK exports: createGachaOwner,initAppScoped` |
+| 两条启动路径无分叉 | factory 与 legacy 入口都读到 **10** 个类型 |
+| 红线自检（P0-12） | 本批 6 个文件 ∩ 红线集合 = **0 命中**；`config/config.json` SHA256 = `53B759…FE803`（与上一轮验收报告**逐字一致**）；`src/notes` **2206** 文件未改动 |
+
+### 已知遗留（如实登记，未修）
+
+1. **`tests/e2e/free-task-main-ui.test.js:1218` / `:1375`** 断言 `#gachaMultiBtn` 必须存在
+   —— 与「DOM 从未存在」的事实**直接矛盾**，是一条**恒失败的断言**。
+   该文件超出本批 8 文件写作用域 ⇒ **未修改**，登记为外部写待处置。
+   实测该 E2E **修复前后同样 20/20 全失败**（修复前：`0 pass / 20 fail`，
+   失败原因 `waiting for locator('#freeTaskPanel') to be visible` —— 页面根本没渲染，
+   正是 L942 崩溃所致）⇒ **不是本批引入的回归**。
+2. **`tests/e2e/gacha-multidraw-safe.spec.js` / `debug.spec.js`** 从 `static/app.js`
+   抽取三个连抽函数 —— 抽取现在会失败。但实测该 spec **修复前后以**完全相同**的
+   错误失败（`Could not extract M1.3D functions from app.js`，L2279 —— 早在更早批次
+   就已失效，与连抽无关）⇒ **不是本批引入的回归**。
+3. **CI 不跑任何 E2E**（`ci.yml` 只有棘轮 + redline-scan）⇒ 这两类恒失败断言
+   长期无人发现。本批按用户裁决 q4=c **不新增 CI 门禁**，只交付可手动跑的产物。
+
+### 停止条件触发情况
+
+| 条件 | 是否触发 | 处置 |
+|---|---|---|
+| S-1 四个阻塞问题无法用仓库内证据回答 | 否 | 全部有仓库内可复核证据 |
+| S-2 修复后首屏仍有 pageerror | 否 | 0 个 |
+| S-3 需要改第 9 个文件 | **是（部分）** | 3 个 E2E 文件（`free-task-main-ui.test.js` / `gacha-multidraw-safe.spec.js` / `debug.spec.js`）需处置；**本批未改**，如实登记待主控裁决 |
+| S-4 需要改 `ci/gate-baseline.json` | 否 | **未改**（棘轮 exit 0，失败集合未扩大） |
+| S-5 需要 Schema 迁移 | 否 | `event_type` 无 CHECK 约束，无需迁移 |
+| S-6 需要动 notes / data / config | 否 | 0 命中；config SHA256 一致 |
+| S-7 同一操作连续失败 3 次 | 否 | — |
+| S-8 扩白名单后历史数据读出异常 | 否 | 13 行全部仍被包含 |
+| S-9 真实抽卡后行数未 +1 | **未验证** | 属**独立验证 Agent**职责（AGENTS.md §7 生成/验证分离）；本批只交付自测证据 |
+
+---
+
+*证据目录：`D:\tmp\ar03-runtime-acceptance\evidence\`*
