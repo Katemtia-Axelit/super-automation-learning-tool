@@ -627,9 +627,27 @@ export function createTaskLifecycleOwner(deps) {
   }
 
   // 弃牌列表：GET 与业务错误处理归 owner；DOM 渲染全部委托 classic 适配器。
+  //
+  // AR03-G15-G05（W23 / G15.4）：GET **之前**预检 **全部四个** 列表渲染
+  // 适配器（加载态 / 空态 / 列表 / 错误态）—— 任一缺失 → **零 GET、零渲染**
+  // （fail closed）。
+  //
+  // 【为什么必须前置全部四个】此前只预检 ``renderDiscardPileLoading``，
+  // 其余三个缺失时仍会发起 GET：数据取回却无处呈现 —— 空态缺失时用户看到
+  // 永远转不掉的加载态；列表适配器缺失时列表**根本不会出现**；
+  // 错误态适配器缺失时连错误提示都渲染不出来（只剩 toast）。
+  //
+  // 【既有列表行为不变】四个适配器**全部可用**时，逐条等价：
+  //   加载态 → GET → 空态 / 列表（渲染委托 classic）；
+  //   失败 → 错误态 + toast。
+  // 渲染调用点的 ``adapterAvailable`` 复核**保留** —— 晚绑定场景下
+  // ``isAvailable()`` 探针的结果可能在预检与调用之间变化。
   async function loadDiscardPileList() {
-    // 渲染适配器缺失 → 无法呈现加载态，不发起任何请求（fail closed）。
+    // 必要适配器预检：四个缺一不可。
     if (!adapterAvailable(renderDiscardPileLoading)) return;
+    if (!adapterAvailable(renderDiscardPileEmpty)) return;
+    if (!adapterAvailable(renderDiscardPileItems)) return;
+    if (!adapterAvailable(renderDiscardPileError)) return;
     // classic 层渲染适配器返回 false 表示容器不存在：同样不发请求。
     if (renderDiscardPileLoading() === false) return;
     try {

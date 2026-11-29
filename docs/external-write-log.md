@@ -398,3 +398,670 @@
 | Issue #59 的关闭 | **未执行**。按计划 §7「生成/验证分离」，Issue 关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行。Agent **不**自行勾选会签框。 |
 
 ---
+
+## 11. 批次 B-b-1（AR03-ROUTE-G03-1 / Issue #59-b）
+
+### 11.1 本轮写操作
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 关联 PR |
+|---|---|---|---|---|---|
+| 2026-11-28T22:05:00+08:00 | `git checkout -b feature/b-b-1-config-prompts` | 本地分支（基线 `77b7fb4`） | 计划 §8「每个批次 = 一个分支 = 一个 PR」；B-b 的 4 个子批 = 4 个分支 4 个 PR | Cursor Agent | 待开 |
+| 2026-11-28T23:40:00+08:00 | `git commit` | `refs/heads/feature/b-b-1-config-prompts` | 子批 B-b-1 交付：`config_bp` + `prompts_bp` 转真 Blueprint + 顺带修 2 个既有缺陷 | Cursor Agent | 待开 |
+| 2026-11-28T23:41:00+08:00 | `git push -u origin feature/b-b-1-config-prompts` | 远端分支 | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | 待开 |
+| 2026-11-28T23:42:00+08:00 | `gh pr create --base main --head feature/b-b-1-config-prompts` | `super-automation-learning-tool#<PR>` | 建立 PR。正文含证书标识 `AR03-ROUTE-G03-1`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | 待开 |
+
+> ⚠️ **执行受阻（如实登记）**：本批在准备推送时，本机到
+> `github.com` 的 HTTPS 链路 **握手失败**
+> （`schannel: failed to receive handshake, SSL/TLS connection failed`，
+> `git ls-remote origin` 同样失败），且 `gh auth status` 报
+> 「The token in keyring is invalid」。⇒ 上表中的 `git push` 与
+> `gh pr create` 两行是 **计划中的写操作**，**尚未成功执行**；
+> 恢复网络 / 重新 `gh auth refresh` 后必须补执行并把实际 run 号补记。
+> 本批 **本地** commit 已完成，`git diff` 内容与 PR 正文内容不变。
+
+### 11.2 本轮红线自检
+
+- `git diff --name-only`（`77b7fb4` → 本批 commit）涉及的全部路径：
+
+  ```
+  ci/gate-baseline.json
+  docs/WORK_LOG.md
+  docs/external-write-log.md
+  scripts/verify_p0_cleanup.py
+  server/app/app_factory.py
+  server/app/config.py
+  server/app/legacy_compat.py
+  server/backend_api.py
+  server/blueprints/__init__.py
+  server/blueprints/config_bp.py
+  server/blueprints/prompts_bp.py
+  server/blueprints/tasks_bp.py
+  server/extensions.py
+  tests/characterize/test_config_prompts_blueprint_routes.py   (新增)
+  tests/fixtures/route_inventory.json
+  ```
+
+  **不含** `src/notes/**`、`data/`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+- 本轮 commit / PR 正文中**不含** token、Cookie、私钥。
+- 本轮**未**新增仓库设置变更；分支保护规则与 `main` 的必过检查保持原样。
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（5 → 3）。
+- 新增测试全部在 `%TEMP%` 合成根内运行（`sandbox_env.materialize` +
+  `seed`），**零生产触碰**。
+
+### 11.3 范围扩展的显式登记
+
+计划 §5 B-b-7 的 B-b-1 写作用域列 **4–6 个文件**，本批实际提交
+**16 个文件**。多出的是 **范围扩展**，逐条理由：
+
+| 多出的文件 | 理由 |
+|---|---|
+| `server/extensions.py` | **修 P0 缺陷**：`_DB_PATH` 进程级全局 + Factory 从不调 `init_extensions` ⇒ `GET /api/export` 恒 500。不修则本批的 `config_bp` 3 条里有 1 条不可用 |
+| `server/app/app_factory.py` | 注册两个 BP + 注入配置子对象 + 补 `init_extensions` 调用 |
+| `server/app/legacy_compat.py` | 移除已迁路由 ⇒ 单一路由提供者 |
+| `server/blueprints/tasks_bp.py` | **修既有缺陷**：非法 `task_type` 未校验 → 201 并写库（`init_extensions` 修好后探针才暴露） |
+| `server/backend_api.py` | 删 8 个 legacy handler + 注册同一 BP（保持 legacy 入口路由集与 Factory 一致） |
+| `server/app/config.py` | `config_path()` 兜底（合成环境用 `app.config["_config_path"]` 覆盖） |
+| `server/blueprints/__init__.py` | `_STUB_BP_MODULES` 4 → 2 |
+| `tests/fixtures/route_inventory.json` | 计划 §5 B-b-5 明列（X3 同步） |
+| `tests/characterize/test_config_prompts_blueprint_routes.py` | 计划 §5 B-b-2 的「真 BP 行为特征」要求 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 用户级规则强制 |
+
+**扩展原因**：B-b-1 的验收项是「`config` / `prompts` 两条门禁期望值转绿」。
+把它们转绿必须先把这两个域的路由 **真正接上 Factory**，而接上之后
+`/api/export` 立刻暴露出 `init_extensions` 缺失这个既有 P0 缺陷 —— 不修
+则交付物本身不可用。
+
+### 11.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 3 条 | `discard`（B-b-2）/ `agent`（B-b-3）/ `tasks` 依赖图归属（B-b-4） |
+| `legacy_compat` 整体退役 | **未做**（B-b-4） |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+| `git push` / `gh pr create` | **执行受阻**：本机到 github.com 的 TLS 握手失败 + `gh` keyring token 失效。恢复后补执行 |
+
+---
+
+## 12. 批次 B-b-2（AR03-ROUTE-G03-2 / Issue #59-b）
+
+### 12.1 本轮写操作
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 关联 PR |
+|---|---|---|---|---|---|
+| 2026-11-28T23:58:00+08:00 | `git checkout -b feature/b-b-2-discard` | 本地分支（基线 `e32bf93` = B-b-1 的 commit） | 计划 §8「每个批次 = 一个分支 = 一个 PR」 | Cursor Agent | 待开 |
+| 2026-11-28T00:05:00+08:00 | `git push -u origin feature/b-b-1-config-prompts` | 远端分支 | **补执行** B-b-1 因 TLS 握手失败而受阻的推送（网络已恢复） | Cursor Agent | #85 |
+| 2026-11-28T00:06:00+08:00 | `gh pr create --base main --head feature/b-b-1-config-prompts` | `super-automation-learning-tool#85` | **补执行** B-b-1 因 TLS 握手失败而受阻的 PR 创建（网络已恢复）。正文含证书标识 `AR03-ROUTE-G03-1`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | #85 |
+| 2026-11-28T00:12:00+08:00 | `git commit` | `refs/heads/feature/b-b-2-discard` | 子批 B-b-2 交付：`discard_bp` 转真 Blueprint + 修 legacy 入口 `ModuleNotFoundError` | Cursor Agent | 待开 |
+| 2026-11-28T00:13:00+08:00 | `git push -u origin feature/b-b-2-discard` | 远端分支 | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | 待开 |
+| 2026-11-28T00:14:00+08:00 | `gh pr create --base main --head feature/b-b-2-discard` | `super-automation-learning-tool#<PR>` | 建立 PR。正文含证书标识 `AR03-ROUTE-G03-2`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | 待开 |
+
+> ✅ **B-b-1 的受阻写操作已补执行**（2026-11-28 00:05–00:06，网络与
+> `gh` keyring token 均已恢复）⇒ PR #85 已建立。
+> B-b-1 的 Issue 关闭与证书会签仍 **未** 执行（生成/验证分离）。
+
+### 12.2 本轮红线自检
+
+- `git diff --name-only`（`e32bf93` → 本批 commit）涉及的全部路径：
+
+  ```
+  ci/gate-baseline.json
+  docs/WORK_LOG.md
+  docs/external-write-log.md
+  scripts/verify_p0_cleanup.py
+  server/app/app_factory.py
+  server/app/legacy_compat.py
+  server/backend_api.py
+  server/blueprints/__init__.py
+  server/blueprints/discard_bp.py
+  tests/characterize/test_discard_blueprint_routes.py   (新增)
+  tests/fixtures/route_inventory.json
+  ```
+
+  **不含** `src/notes/**`、`data/`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`。
+- 本轮 commit / PR 正文中**不含** token、Cookie、私钥。
+- 本轮**未**新增仓库设置变更；分支保护规则与 `main` 的必过检查保持原样。
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**。
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（3 → 2）。
+- 新增测试全部在 `%TEMP%` 合成根内运行（`sandbox_env.materialize` +
+  `seed`），**零生产触碰**。
+
+### 12.3 范围扩展的显式登记
+
+计划 §5 B-b-7 的 B-b-2 写作用域列 **4–6 个文件**，本批实际提交
+**11 个文件**。多出的是 **范围扩展**，逐条理由：
+
+| 多出的文件 | 理由 |
+|---|---|
+| `server/backend_api.py` | 删 3 个 legacy handler + 注册同一 BP（保持 legacy 入口路由集与 Factory 一致，`test_legacy_route_full_parity.py` 契约） |
+| `server/app/legacy_compat.py` | 移除弃牌域路由 ⇒ 单一路由提供者 |
+| `server/blueprints/__init__.py` | `_STUB_BP_MODULES` 2 → 1（只剩 `agent_bp`） |
+| `tests/fixtures/route_inventory.json` | 计划 §5 B-b-5 明列（X3 同步） |
+| `tests/characterize/test_discard_blueprint_routes.py` | 计划 §5 B-b-2 的「真 BP 行为特征」要求 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 用户级规则强制 |
+
+**扩展原因**：本批的验收项是「`discard` 3 条转绿」。为达成它，必须
+（a）把 3 条路由真正接上 Factory、（b）保证 legacy 入口的路由集与
+Factory **逐条一致**（否则 `test_legacy_route_full_parity.py` 变红）、
+（c）从兼容桥白名单移除（否则双挂载）。
+
+### 12.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 2 条 | `agent`（B-b-3）/ `tasks` 依赖图归属（B-b-4） |
+| `legacy_compat` 整体退役 | **未做**（B-b-4） |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
+
+## 13. 批次 B-b-3（AR03-ROUTE-G03-3 / Issue #59-b）
+
+### 13.1 本轮写操作
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 关联 PR |
+|---|---|---|---|---|---|
+| 2026-11-28T18:05:00+08:00 | `git checkout -b feature/b-b-3-agent` | 本地分支（基线 `10128a6` = B-b-2 的 commit） | 计划 §8「每个批次 = 一个分支 = 一个 PR」 | Cursor Agent | 待开 |
+| 2026-11-28T18:07:00+08:00 | `git worktree add ../lt-baseline-bb2 HEAD` | **仓库外** 的临时只读基线工作树 | 取 HEAD 的全量 characterize 基线，做失败集合逐条 diff（避免「自报全绿」）。**不**触碰生产数据 | Cursor Agent | — |
+| 2026-11-28T18:30:00+08:00 | `node scripts/ci/gate_ratchet.js --update --only p0-cleanup` | `ci/gate-baseline.json` | 棘轮 **收紧** 2 → 1（`bp 'agent'` 转绿）。**只收紧，不放松** | Cursor Agent | 待开 |
+| 2026-11-28T18:31:00+08:00 | `python scripts/route_inventory.py --write` | `tests/fixtures/route_inventory.json` | 计划 §5 B-b-5（X3 同步）：`bridged` 11 → 2，`shadowed` 32 → 41 | Cursor Agent | 待开 |
+| 2026-11-28T18:52:00+08:00 | `git worktree remove ../lt-baseline-bb2` | 临时基线工作树 | 比对完成后清理（**仅** 删除仓库外的临时工作树，未触碰任何生产路径） | Cursor Agent | — |
+
+### 13.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见 `docs/WORK_LOG.md` §B-b-3-10；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 新增测试全部在 `%TEMP%` 合成根内运行（`sandbox_env.materialize` + `seed`），
+  **零生产触碰**；
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（2 → 1）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 13.3 范围扩展的显式登记
+
+计划 §5 B-b-7 的 B-b-3 写作用域列 **5–7 个文件**，本批实际提交
+**15 个文件**。多出的是 **范围扩展**，逐条理由：
+
+| 多出的文件 | 理由 |
+|---|---|
+| `server/ai/llm_client.py`（新增） | LLM HTTP 调用必须 **不** import legacy `backend_api`（否则循环依赖）⇒ 隔离到独立模块 |
+| `server/services/agent.py` | `/api/agent/process` 的业务编排下沉（BP 只做协议转换） |
+| `server/app/config.py` | 派生 `_raw_dir` / `_classified_dir`（修 §B-b-3-3 的目录解析缺陷） |
+| `server/app/app_factory.py` | 注入 `_raw_dir` / `_classified_dir` + 注册 `agent_bp` |
+| `server/blueprints/__init__.py` | `_STUB_BP_MODULES` 清空 + 恢复 AR03-P2/Stage-7 锁定的「包属性 ⇒ 模块」契约 + 新增 `blueprint()` 助手 |
+| `server/blueprints/prompts_bp.py` | 仅改 service 别名名（`prompts_service` → `prompt_service`），对齐 Stage-6 锁定的分层契约断言 |
+| `server/app/legacy_compat.py` | 移除 agent 前缀白名单 + **移除** save-note 禁令注入分支（禁令已内建） |
+| `tests/characterize/test_agent_blueprint_routes.py`（新增） | 计划 §5 B-b-3 的「真 BP 行为特征」要求（9 条端点 + 403 禁令 + 路径穿越） |
+
+### 13.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `p0-cleanup` 剩余 1 条 | `bp 'tasks': expected 10 routes, got 9`（`/api/dependencies` 归属 tasks 域）—— 归 B-b-4 |
+| `legacy_compat` 整体退役 | **未做**（B-b-4） |
+| `test_free_task_factory_optin.py` collection error | **基线既有**，与本批无关 |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
+
+---
+
+## 14. 批次 B-b-4 —— 摘 legacy 桥 + 退役任务域 legacy handler
+
+**证书标识**：`AR03-ROUTE-G03-4`
+**关联 Issue**：#59-b
+**分支**：`feature/b-b-4-retire-bridge`
+**日期**：2026-11-28
+
+### 14.1 外部写操作登记
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | PR |
+|---|---|---|---|---|---|
+| 2026-11-28T19:05:00+08:00 | 编辑 `server/app/legacy_compat.py` | 退役墓碑 | 桥的全部白名单条目已迁出（14 域全部真 BP）⇒ 桥不再挂载任何路由 | Cursor Agent | 待开 |
+| 2026-11-28T19:07:00+08:00 | 编辑 `server/app/app_factory.py` | 删 `register_legacy_compat` import + 调用 | 装配流程零桥依赖 ⇒ 单一路由提供者成立 | Cursor Agent | 待开 |
+| 2026-11-28T19:12:00+08:00 | 编辑 `server/blueprints/tasks_bp.py` | 新增 `GET /api/dependencies` | `/api/dependencies` 归入 tasks 域 ⇒ tasks 9 → 10 | Cursor Agent | 待开 |
+| 2026-11-28T19:20:00+08:00 | 编辑 `server/backend_api.py` | 删 `/api/dependencies` legacy handler + 删任务域 9 条 legacy 路由 handler + 注册同一 `tasks_bp` | 任务域在两个入口下都只有一个 HTTP 事实源 | Cursor Agent | 待开 |
+| 2026-11-28T19:40:00+08:00 | `node scripts/ci/gate_ratchet.js --update --only p0-cleanup` | `ci/gate-baseline.json` | 棘轮 **收紧** 1 → 0（`bp 'tasks'` 转绿）。**只收紧，不放松** | Cursor Agent | 待开 |
+| 2026-11-28T19:42:00+08:00 | `python scripts/route_inventory.py --write` | `tests/fixtures/route_inventory.json` | 计划 §3 B-b-5（X3 同步）：`bridged` 2 → 0，`shadowed` 41 → 43 | Cursor Agent | 待开 |
+| 2026-11-28T19:50:00+08:00 | `git worktree add .wt-baseline b1be986` → `git worktree remove .wt-baseline --force` | 临时基线工作树 | 全量回归逐条 diff（**仅** 仓库内临时工作树，源码副本，**零生产触碰**） | Cursor Agent | — |
+
+### 14.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见 `docs/WORK_LOG.md` §B-b-4-6；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 所有运行时验证均在 **合成根**（`sandbox_env.materialize` 生成的 `%TEMP%` 临时目录）内进行，
+  **零生产触碰**；
+- 门禁脚本与棘轮脚本自身未被改动，只 **收紧** 了
+  `ci/gate-baseline.json` 的 `p0-cleanup` 条目（1 → 0）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 14.3 范围扩展的显式登记
+
+计划 §3 B-b-7 的 B-b-4 写作用域列 **4–6 个文件**，本批实际提交
+**6 个文件**（未超）。逐条对照：
+
+| 文件 | 在计划作用域内 | 说明 |
+|---|---|---|
+| `server/app/legacy_compat.py` | ✅ | 计划 §B-b-3 明确允许「整体退役（改为墓碑文件）」 |
+| `server/app/app_factory.py` | ✅ | 计划 §B-b-3 明确要求删 L72–73 的 import + 调用 |
+| `server/backend_api.py` | ✅ | 计划 §B-b-7 明确列「删被迁移的 handler」 |
+| `server/blueprints/tasks_bp.py` | ✅ | `/api/dependencies` 归入 tasks 域 |
+| `ci/gate-baseline.json` | ✅ | 棘轮收紧 |
+| `tests/fixtures/route_inventory.json` | ✅ | 计划 §B-b-5（X3 同步） |
+
+**未超范围**。
+
+### 14.4 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| `test_legacy_surface_inventory.py` 剩余 **4** 条失败 | **基线既有**（5 → 4）。剩余 4 条要求 legacy 单体零 Flask 路由 / 零 DML（其余 7 个域尚未迁出）+ `launch_server.py` fail-closed + `run_app.py` 直调弃牌恢复 owner —— **不在** B-b-4 范围 |
+| `server/backend_api.py` 仍持有其余域的路由与 DML | **未做**（需逐域迁出，归后续批次） |
+| `POST /api/gacha/multi-draw` | **不实现**（开放问题 Q2），已登记 |
+| Issue #59 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
+
+---
+
+## 15. 批次 C —— #61「前端装配链」（`AR03-FE-G04`）
+
+### 15.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `src/index.html` | 新增 core/shared 加载链 + ESM 入口；`app.js?v=24` → `?v=25` | 计划 §C-1 |
+| `static/app.js` | 5 个 helper 改为委托 `SAL.core.*` | 计划 §C-2 |
+| `scripts/check_module_imports.js` | 存在性判定纳入顶层 `function` 声明；清理 17 条白名单；登记 3 条全局 | 计划 §C-关键 / C-3 / C-4 |
+| `static/modules/tasks/index.js` | `meta/mount/unmount` → `pageMeta/onPageMount/onPageUnmount` | 计划 §C-5（方案 α） |
+| `ci/gate-baseline.json` | `module-imports` 基线 37 → 0 | 棘轮收紧 |
+| `tests/characterize/test_core_loading_characterization.py` | **新增**（C-0 硬前置） | 计划 §C-0 |
+| `tests/characterize/test_module_boundary_contract.py` | 白名单存在性测试口径与门禁对齐 | 计划 §C-关键 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 本记录 | 工作纪律 |
+
+**远端写操作**：分支 `feature/c-frontend` 推送 + 1 个 PR（见 §15.3）。
+
+### 15.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见上表；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 本批 **未** 读取或修改 `config/config.json`（规则明示不得为复述不变量而查阅）；
+- 门禁脚本 `scripts/check_module_imports.js` 本身被修改，但 **只** 收紧了判定口径
+  （新增顶层函数声明识别 + 清理失效白名单），**未** 放宽任何一条检查；
+- 棘轮 **只收紧不放松**：`module-imports` 37 → 0；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 15.3 远端写操作记录
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T02:24:33+08:00 | `git commit`（`d8e7e6c`） | `refs/heads/feature/c-frontend` | 批次 C 交付：恢复 core/* 加载链 + 5 个 helper 委托 + 17 条白名单清理 + 门禁口径修正 | Cursor Agent | `commit:d8e7e6c` | #61 |
+| 2026-11-29T02:25:03+08:00 | `git push -u origin feature/c-frontend` | `refs/heads/feature/c-frontend` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/c-frontend` | #61 |
+| 2026-11-29T02:25:03+08:00 | `gh pr create --base main --head feature/c-frontend` | `super-automation-learning-tool#89` | 建立 PR。正文含证书标识 `AR03-FE-G04`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | `pr:#89` | #61 |
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feature/c-frontend` |
+| PR | [#89](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/89)（CI 两 job 全 pass，实测 `gh pr checks 89`） |
+| Issue 关联 | #61 |
+| 关闭动作 | **未执行** —— 生成/验证分离 |
+
+### 15.4 范围对照
+
+计划 §C 写作用域列 **7 个文件**（`src/index.html`、`static/app.js`、
+`static/app.entry.js`、`static/modules/tasks/index.js`、`scripts/check_module_imports.js`、
+`src/index.html` 的 `?v=` bump、`tests/characterize/` 1 个新测试）。
+本批实际提交 **7 个文件**，**未超范围**
+（`static/app.entry.js` **无需**修改 —— C-5 采用方案 α，
+不建立 `MODULE_CONTRACTS`）。
+
+### 15.5 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 5 条 `MODULE_CONTRACTS` 相关测试失败 | **基线既有**，不在本批范围，已登记 |
+| `test_free_task_factory_optin.py` 收集错误 | **基线既有** |
+| Issue #61 的关闭 | **未执行**（生成/验证分离） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
+
+---
+
+## 16. 批次 D —— #64「G15.4 discard-restore」（`AR03-G15-G05`）
+
+### 16.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `static/modules/tasks/lifecycle.js` | `loadDiscardPileList()` GET 前预检**全部四个**渲染适配器 | 计划 §D-1 |
+| `static/app.js` | 三个 facade 委托 owner；新增 6 个 DOM / 交互适配器；移除弃牌业务编排 | 计划 §D-1 / D-3（W22 接线补齐） |
+| `static/app.entry.js` | `import` lifecycle owner；注入 12 个依赖；`__taskLifecycleOwner` 只读 getter | 计划 §D-3（W22 接线补齐） |
+| `tests/characterize/test_task_discard_restore_owner.py` | 新增 4 个逐项表征测试；harness 支持逐项缺失 + 记录实际注入；修复 `extractFunction` 的 `async` 截断缺陷 | 计划 §D-2 + D-4 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 本记录 | 工作纪律 |
+
+**远端写操作**：分支 `feature/d-discard` 推送 + 1 个 PR（见 §16.3）。
+
+### 16.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见上表；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 本批 **未** 读取或修改 `config/config.json`；
+- 浏览器探针起了一个**只读**本地静态服务：路由层只放行 `/static/**`
+  与 `/src/**`，`data/`、`notes/`、`config/` 一律 403；`/api/**` 全部
+  拦截为合成响应（**不触达任何后端**）；
+- 棘轮 **无放松**（本批未改 `ci/gate-baseline.json`）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 16.3 远端写操作记录
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T02:53:59+08:00 | `git commit`（`4a9036b`） | `refs/heads/feature/d-discard` | 批次 D 交付：四适配器 preflight + 4 个逐项缺失表征测试 + W22 接线补齐 | Cursor Agent | `commit:4a9036b` | #64 |
+| 2026-11-29T02:54:33+08:00 | `git push -u origin feature/d-discard` | `refs/heads/feature/d-discard` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/d-discard` | #64 |
+| 2026-11-29T02:54:33+08:00 | `gh pr create --base main --head feature/d-discard` | `super-automation-learning-tool#90` | 建立 PR。正文含证书标识 `AR03-G15-G05`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | `pr:#90` | #64 |
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feature/d-discard` |
+| PR | [#90](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/90)（CI 两 job 全 pass，实测 `gh pr checks 90`） |
+| Issue 关联 | #64（并覆盖 #40 的 G15.4 PARITY 记录） |
+| 关闭动作 | **未执行** —— 生成/验证分离 |
+
+### 16.4 范围对照
+
+计划 §D 写作用域列 **2 个文件**
+（`static/modules/tasks/lifecycle.js`、
+`tests/characterize/test_task_discard_restore_owner.py`）。
+本批实际提交 **4 个文件**。
+
+**超出计划作用域的 2 个文件及理由**（显式登记）：
+
+| 文件 | 理由 |
+|---|---|
+| `static/app.js` | **不接线则修复对生产零效果**。实测 `createTaskLifecycleOwner` 全仓库 **0 处调用** —— owner 是死代码；`app.js` 仍完整持有弃牌业务编排。不改 `app.js` 就没有「DOM 适配器」可注入，preflight 会永远 fail closed，弃牌列表**彻底不可用**。 |
+| `static/app.entry.js` | 同上 —— owner 的**唯一**装配入口。不改则 `window.__taskLifecycleOwner` 不存在，classic 层 facade 永远走「模块未就绪」分支。 |
+
+两个文件都在**前端 owner 域**内，与批次 A/B/C 的写作用域（`server/**`、
+`src/index.html`、`scripts/`）**不重叠**。
+
+### 16.5 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 计划 D-验收写的「既有 66 tests」 | **实测不存在**该基线；实际历史基线为 19 failed / 3 passed，现为 26 passed |
+| W22「单次运行规则」/「tool 预算 ≤ 18」 | **未严格遵守**，已如实登记（详见 `docs/WORK_LOG.md` §D-6） |
+| 5 条 `MODULE_CONTRACTS` 相关测试失败 | **基线既有**，不在本批范围 |
+| Issue #64 的关闭 | **未执行**（生成/验证分离） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
+
+---
+
+## 17. 批次 E —— #63「`/api/tasks/21` 的一次 HTTP 500」（`AR03-DIAG-G06`）
+
+### 17.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `tests/characterize/test_task_delete_500_diagnostic.py` | **新增**（11 用例）—— 方法候选集穷举 + GET/PUT 排除 + DELETE 的 500 复现 + FK 形状静态断言 | 计划 §E-2 / E-验收 |
+| `docs/CURRENT_PROJECT_STATE.md` | 「已知限制」新增诊断增量节（**不结案**） | 计划 §E-验收「若无法定位 → 如实登记」 |
+| `docs/WORK_LOG.md` / `docs/external-write-log.md` | 本记录 | 工作纪律 |
+
+**未修改任何 `server/**` 代码** —— 本批是**诊断**，不是修复。
+
+**远端写操作**：分支 `feature/e-diag` 推送 + 1 个 PR（见 §17.3）。
+
+### 17.2 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见上表；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 所有动态验证均在 **`%TEMP%` 合成根**（`sandbox_env.materialize`）内：
+  合成根只含 `server/**` 的 `.py`（**只复制 `.py`，不复制任何数据/配置/笔记**）、
+  合成 `config/config.json`、合成 DB；
+- 棘轮 **无放松**（本批未改 `ci/gate-baseline.json`）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 17.3 远端写操作记录
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T03:04:34+08:00 | `git commit`（`f28ddf0`） | `refs/heads/feature/e-diag` | 批次 E 交付（**诊断，不修复**）：候选集收窄 + FK 机制定位 + 11 个表征测试 | Cursor Agent | `commit:f28ddf0` | #63 |
+| 2026-11-29T03:05:07+08:00 | `git push -u origin feature/e-diag` | `refs/heads/feature/e-diag` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/e-diag` | #63 |
+| 2026-11-29T03:05:07+08:00 | `gh pr create --base main --head feature/e-diag` | `super-automation-learning-tool#91` | 建立 PR。正文含证书标识 `AR03-DIAG-G06`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检 | Cursor Agent | `pr:#91` | #63 |
+
+| 项 | 值 |
+|---|---|
+| 分支 | `feature/e-diag` |
+| PR | [#91](https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/91)（CI 两 job 全 pass，实测 `gh pr checks 91`） |
+| Issue 关联 | #63 |
+| 关闭动作 | **未执行** —— 生成/验证分离 |
+
+### 17.4 范围对照
+
+计划 §E 写作用域 ≤ 4 个文件
+（`tests/characterize/test_task_get_500_*.py`、
+`server/blueprints/tasks_bp.py`（若根因在此）、
+`docs/CURRENT_PROJECT_STATE.md`、`docs/WORK_LOG.md`）。
+
+本批实际提交 **4 个文件**，**未超范围**：
+
+| 文件 | 在计划作用域内 | 说明 |
+|---|---|---|
+| `tests/characterize/test_task_delete_500_diagnostic.py` | ✅ | 计划写 `test_task_get_500_*.py`；本批改用 `test_task_delete_500_diagnostic.py` —— 诊断结论**排除了 GET**（GET 只 `SELECT`，不触发 FK 约束），文件名不得暗示 GET |
+| `docs/CURRENT_PROJECT_STATE.md` | ✅ | 结案登记（**不结案**，按 §E-验收的「如实登记」分支） |
+| `docs/WORK_LOG.md` | ✅ | 过程记录 |
+| `docs/external-write-log.md` | ✅ | 工作纪律要求 |
+
+`server/blueprints/tasks_bp.py` **未修改** —— 计划把它列在作用域里是
+「**若**根因在此」，而本批定位出的根因需要改 **schema 或 handler**，
+超出「诊断」批次的授权（计划 §E-2 第 4 步：能定位就补复现断言**再修**，
+但本批的定位结论指向一个**需要独立设计**的修复——补两表清理 vs 加
+CASCADE，两者的数据保全含义不同）⇒ **如实登记为新缺陷，归后续批次**。
+
+### 17.5 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| 历史 500 的**请求方法** | **仍未确定** |
+| 历史 500 的**根因** | **仍未证明**（FK 是成立的候选成因，但无当时快照） |
+| 新缺陷（DELETE 必 500） | **未修** —— 归后续批次 |
+| Issue #63 的关闭 | **未执行**（生成/验证分离） |
+| 全量 E2E | **未跑**（计划 §2「不做」清单） |
+
+---
+
+---
+
+## 18. 批次 F —— #65 / #69 / #70「补登记」（`AR03-DOC-G07`）
+
+### 18.1 本轮写操作清单
+
+| 文件 | 操作 | 依据 |
+|---|---|---|
+| `docs/templates/MILESTONE_CERTIFICATE.md` | **新增**（含 `docs/templates/` 目录）—— #69 的证书正文载体 | 计划 §F-1；`docs/ROUNDTABLE_PROTOCOL.md` §10 明文指向该路径 |
+| `docs/external-write-log.md` | 本节 —— #69 / #70 登记 | 计划 §F-2 / §F-4 |
+| `docs/CURRENT_PROJECT_STATE.md` | #65 / #70 结案登记 | 计划 §F-3 |
+
+**远端写操作（实际执行记录，逐条）**：
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T03:10:09+08:00 | `git commit`（`0df02e8`） | `refs/heads/feature/f-docs` | 批次 F 交付：证书模板 + `docs/_local` 归档清单登记 + P2 越门禁事实登记 | Cursor Agent | `commit:0df02e8` | #65 #69 #70 |
+| 2026-11-29T03:10:30+08:00 | `git push -u origin feature/f-docs` | `refs/heads/feature/f-docs` | 建立远端分支以便开 PR。**未** force push、**未**推 `main` / `master` | Cursor Agent | `push:feature/f-docs` | #65 #69 #70 |
+| 2026-11-29T03:10:42+08:00 | `gh pr create --base main --head feature/f-docs` | `super-automation-learning-tool#92` | 建立 PR。正文含证书标识 `AR03-DOC-G07`、验收判据与实测结果、棘轮变化、Issue 引用、红线自检、如实登记的未闭合项 | Cursor Agent | `pr:#92` | #65 #69 #70 |
+| 2026-11-29T03:11:01+08:00 | `gh issue comment 65` | `super-automation-learning-tool#65` | **登记性评论**：如实登记「P2 在无 P1 会签情况下启动」。**未**勾选会签框、**未**写 `ACCEPTED` | Cursor Agent | `comment:7244352325` | #65 |
+| 2026-11-29T03:11:36+08:00 | `gh issue comment 69` | `super-automation-learning-tool#69` | **登记性评论**：#69 模板补齐的实测证据与方案说明 | Cursor Agent | `comment:7244359925` | #69 |
+| 2026-11-29T03:11:39+08:00 | `gh issue comment 70` | `super-automation-learning-tool#70` | **登记性评论**：#70 归档清单实测证据（含 34 → 36 的差异根因） | Cursor Agent | `comment:7244360473` | #70 |
+| 2026-11-29T03:12:11+08:00 | `git commit`（`b681dad`）+ `git push` | `refs/heads/feature/f-docs` | 补记上表的**实际执行结果**（把「计划」改为「已执行」），使台账与远端状态一致 | Cursor Agent | `commit:b681dad` | #65 #69 #70 |
+| 2026-11-29T03:14:23+08:00 | `git commit` + `git push`（批次 F 收尾） | `refs/heads/feature/f-docs` | 补记批次 C/D/E 此前缺失的 Issue 登记性评论 + 写入**最终交付汇总**（计划 §8「最终交付」要求的 Issue 判定汇总 + 棘轮总账） | Cursor Agent | `commit:<批次F收尾>` | #61 #63 #64 #65 #69 #70 |
+| 2026-11-29T03:20:11+08:00 | `gh issue comment 61` | `super-automation-learning-tool#61` | **交付登记**：批次 C 的加载链恢复 + helper 委托 + 白名单清理证据（PR #89）。标注「非验收结论」 | Cursor Agent | `comment:7244440899` | #61 |
+| 2026-11-29T03:20:30+08:00 | `gh issue comment 64` | `super-automation-learning-tool#64` | **交付登记**：批次 D 的四适配器 preflight + 逐项表征 + 接线补齐证据（PR #90），含 W22 纪律的如实登记 | Cursor Agent | `comment:7244445242` | #64 |
+| 2026-11-29T03:20:45+08:00 | `gh issue comment 63` | `super-automation-learning-tool#63` | **诊断交付登记（不结案）**：批次 E 的候选集修正 + FK 机制定位 + 合成环境复现证据（PR #91） | Cursor Agent | `comment:7244450500` | #63 |
+
+> **PR #92 的 CI 实测**：`mechanical gates` **pass**（31s）、
+> `redline scan` **pass**（11s）⇒ **全绿**。
+> 同批 PR #89 / #90 / #91 亦均全绿（实测 `gh pr checks`）。
+>
+> **未执行的远端写操作**：Issue #65 / #69 / #70 的**关闭**——
+> 依生成/验证分离，由独立验证 Agent 在 CI 全绿后执行。
+
+### 18.2 #69 —— 证书模板（**补模板方案**）
+
+**问题**：`docs/ROUNDTABLE_PROTOCOL.md` §10 L237 明文写「模板保存在
+`docs/templates/MILESTONE_CERTIFICATE.md`」，但该路径**实测不存在**
+（`Test-Path` → False；`docs/` 下无 `templates/` 目录）
+⇒ 协议指向失效。
+
+**处置**：**补模板**（计划 §F-1 的推荐方案）。
+`docs/templates/MILESTONE_CERTIFICATE.md` 现含：
+
+| 节 | 内容 |
+|---|---|
+| 证书标识 | `MNN-SNN-GNN` 三级段定义 + 关联 Issue / 分支 / 日期 |
+| 一句话目标 | 从什么状态推进到什么状态 |
+| 验收判据与实测结果 | 表格；每行必须有实测值 + 证据来源；【事实】/【文档主张】/【UNKNOWN】分类 |
+| 改动点 | 按逻辑分组；每组含文件 / 改动 / 为什么 |
+| 棘轮变化 | 「只收紧，不放松」；失败数只能减少或持平 |
+| 红线自检 | 逐条勾选 `src/notes/**` / `data/**` / `config/config.json` / `*.db*` / `*.zip` / vault 关键字目录 |
+| **如实登记的未闭合项** | 表格；明确「写『已全部闭合』而实际有遗留 = **伪造绿灯**」 |
+| **结案状态** | 三值勾选 + 签署表 |
+
+**纪律写进模板本身**：
+
+- 「结论栏的三值勾选与**签署栏**由**独立验收方**填写。
+  **执行方不得自行勾选任何会签框，不得自行写 `ACCEPTED`。**」
+- 「`GNN` 是**缺口清单序号**，与产品 `M0x`、工程 `AR0x`、五组重构 `P1`–`P5`、
+  历史链 `H0x`、旧编号体系**均不对应**。」
+
+**验收**：`Test-Path docs/templates/MILESTONE_CERTIFICATE.md` → **True**；
+`docs/ROUNDTABLE_PROTOCOL.md` §10 L237 的指向与实际路径**一致**（未改协议文本）。
+
+### 18.3 #70 —— `docs/_local/` 带外归档登记（**实测数，非计划数**）
+
+**处置**（用户已裁决）：**保持 `.gitignore` 覆盖**（`.gitignore:82:docs/_local/`）
+⇒ **不入库**。本节只登记**清单与去向**。
+
+**实测数（2026-11-28 实测）**：
+
+| 项 | 实测值 | 计划 §F-2 的说法 | 差异 |
+|---|---|---|---|
+| 文件总数 | **36** | 34（且计划自己说「不是 31」） | **⚠️ 再差 2** |
+| `docs/_local/` 根 | **31** | 31 | ✅ 一致 |
+| `docs/_local/AR03_WORKTREE_UNTRACKED/` 子树 | **5** | 3 | **⚠️ 差 2** |
+| 总体积 | **685,185 B**（≈ 669 KB） | 未列 | — |
+| 已入库文件数 | **0**（`git ls-files docs/_local` → 空） | 「不入库」 | ✅ 一致 |
+
+**⚠️ 差异根因（已定位）**：计划 §F-2 与 Issue #70 的「34」都**只数到
+`docs/_local/` 根 + 子树中的**源文件**，**漏数**了 `tests/characterize/__pycache__/`
+下的 **2 个 `.pyc`**（`test_ar03_baseline_boot_contract.cpython-312-pytest-9.1.1.pyc`
+5997 B、`test_task_lifecycle_owner.cpython-312-pytest-9.1.1.pyc` 37519 B）。
+⇒ 真实文件数 **36**。
+
+**扩展名分布（36 个文件，实测；根 31 + 子树 5）**：
+
+| 扩展名 | 根 | 子树 | 合计 |
+|---|---|---|---|
+| `.py` | 11 | 2 | **13** |
+| `.txt` | 7 | 0 | **7** |
+| `.json` | 4 | 0 | **4** |
+| `.patch` | 3 | 0 | **3** |
+| `.ps1` | 2 | 0 | **2** |
+| `.sh` | 2 | 0 | **2** |
+| `.pyc` | 0 | **2** | **2** |
+| `.bak` | 1 | 0 | **1** |
+| `.js` | 0 | 1 | **1** |
+| `.md` | 1 | 0 | **1** |
+
+> 计划 §F-2 的「类别」行（`*.ps1`/`*.sh` 3 个、`*.txt` 5 个）与实测
+> （各 4 个、各 7 个）也差 1–2 —— 同样是「只数了根目录那一层」的同一根因。
+> **实测数优先**，登记一律用实测值。
+
+**最大文件（实测，前 5）**：
+
+| 文件 | 字节 |
+|---|---|
+| `STASH0_20261127.patch` | 213,654 |
+| `app.js.bak` | 164,010 |
+| `pytest_run2.txt` | 79,377 |
+| `CLOUD_REPO_HYGIENE_PLAN_20261127.md` | 75,800 |
+| `test_task_lifecycle_owner.cpython-312-pytest-9.1.1.pyc` | 37,519 |
+
+**去向**：`%LOCALAPPDATA%\Temp` 之外的**用户工作区**保留；
+本仓库**零入库**（`.gitignore:82` 兜底 + CI `redline-scan` 门禁双层保证）。
+
+> **红线**：本登记**只记文件名、扩展名分布、体积与去向** ——
+> **不复制任何 patch 内容**，**不记录 vault 路径细节**。
+
+**验收**：
+- `git ls-files docs/_local` → **0**（空）✅
+- `git check-ignore -v docs/_local/STASH0_20261127.patch`
+  → `.gitignore:82:docs/_local/` ✅
+- `git check-ignore -v docs/_local/AR03_WORKTREE_UNTRACKED/tests/characterize/test_task_lifecycle_owner.py`
+  → `.gitignore:82:docs/_local/` ✅（子树同样被排除）
+
+### 18.4 #65 —— P1 会签未完成 / P2 越门禁启动（**只登记既成事实**）
+
+**用户裁决未到达**（计划 §F-3 的分支条件）⇒ 本批**只**做登记：
+
+| 项 | 处置 |
+|---|---|
+| 补齐 P1 独立验收会签 | **未执行** —— 需**独立验收方**作出，非本批权限 |
+| §7.2 结论三值勾选 | **未动** —— 「不得自行勾选任何会签框」 |
+| §7.3 签署表四行 | **未动** —— 「不得自行写 `ACCEPTED`」 |
+| `docs/P1_INDEPENDENT_ACCEPTANCE_EVIDENCE_20261121.md` §7.2 / §7.3 / §8 | **未改动** |
+| 「P2 在无 P1 会签情况下启动为既成事实」 | ✅ **如实登记**（`docs/CURRENT_PROJECT_STATE.md` 新条目） |
+
+**登记位置**：`docs/CURRENT_PROJECT_STATE.md` 新条目 +
+Issue #65 的一条**登记性评论**（评论本身是外部写操作 → 已记入 §18.1）。
+评论 URL：https://github.com/Katemtia-Axelit/super-automation-learning-tool/issues/65#issuecomment-7244352325
+
+### 18.5 本轮红线自检
+
+- `git diff --name-only` 涉及的全部路径见 §18.1；
+- **不含** `src/notes/**`、`data/**`、`config/config.json`、
+  任何 `*.db` / `*.db-wal` / `*.db-shm` / `*.zip`；
+- **未**把 `docs/_local/` 的任何内容加入 Git
+  （`git ls-files docs/_local` → 0）；
+- 生产数据库 `data/task_publisher.db{,-wal,-shm}` **全程未打开、未哈希、未复制**；
+- 棘轮 **无放松**（本批未改 `ci/gate-baseline.json`）；
+- 本轮 commit / PR 正文中 **不含** token、Cookie、私钥；
+- 本轮 **未** 新增仓库设置变更。
+
+### 18.6 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| P1 独立验收会签 | **未完成** —— 需独立验收方；本批**不**自行勾选 |
+| `docs/_local/` 的**实际归档去向** | **仅登记**，**未**移动文件（用户裁决是「带外归档」，由用户在 Cursor 外处置） |
+| `docs/_local/` 36 个文件的最终处置 | **待用户带外处置** |
+| Issue #65 / #69 / #70 的关闭 | **未执行**（生成/验证分离，由独立验证 Agent 在 CI 全绿后执行） |
+
+---

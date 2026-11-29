@@ -31,6 +31,66 @@ DATA_DIR = "data"
 DB_PATH = CONFIG['database']['task_db_path']
 NOTES_DIR = CONFIG['obsidian']['notes_directory']
 
+# ---------------------------------------------------------------------------
+# AR03-ROUTE-G03（#59-b）：已迁走的域 —— 由 **真 Blueprint** 提供路由。
+#
+# 配置域（3 条）与提示词域（5 条）的业务实现已经下沉到
+# ``server/services/{config,prompts}.py``；legacy 模块入口 **不再** 持有
+# 自己的实现，只 **注册** 同一个 Blueprint ⇒ 业务逻辑仍然只有 **一个**
+# 事实源（单一路由提供者）。
+#
+# 为什么要「注册」而不是「删掉就算」：``python server/backend_api.py`` 仍是
+# 受支持的入口，它的路由集必须与 ``create_app()`` **完全一致**
+# （``tests/characterize/test_legacy_route_full_parity.py``）。
+#
+# ⚠️ ``server.blueprints.*`` 是 **包内绝对导入** ⇒ 以脚本方式运行
+# （``python server/backend_api.py``）时，Python 只把 ``server/`` 放进
+# ``sys.path``，**项目根不在** ⇒ ``import server.blueprints`` 会
+# ``ModuleNotFoundError``。必须先显式把项目根加进 ``sys.path``。
+import sys as _sys
+
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PROJECT_ROOT not in _sys.path:
+    _sys.path.insert(0, _PROJECT_ROOT)
+
+from server.blueprints.config_bp import config_bp as _config_bp
+from server.blueprints.prompts_bp import prompts_bp as _prompts_bp
+from server.blueprints.discard_bp import discard_bp as _discard_bp
+from server.blueprints.agent_bp import agent_bp as _agent_bp
+# AR03-ROUTE-G03（#59-b）B-b-4：任务域（``/api/tasks*`` + ``/api/dependencies``）
+# 也归 **真 Blueprint** 所有 —— ``tasks_bp`` 自 Phase 1 起就是独立实现
+# （不依赖 legacy 的 ``Task`` 类 / 全局函数），故 legacy 入口 **不再**
+# 持有任务域的任何视图函数。
+from server.blueprints.tasks_bp import tasks_bp as _tasks_bp
+
+# 让 Blueprint 读到与 legacy 相同的配置子对象（否则 ``GET /api/config``
+# 会自己再去读 ``config/config.json``）。
+for _section in ('server', 'obsidian', 'api', 'database'):
+    _value = CONFIG.get(_section)
+    if isinstance(_value, dict):
+        app.config[_section] = dict(_value)
+
+app.register_blueprint(_config_bp)
+app.register_blueprint(_prompts_bp)
+app.register_blueprint(_discard_bp)
+app.register_blueprint(_agent_bp)
+app.register_blueprint(_tasks_bp)
+del _config_bp, _prompts_bp, _discard_bp, _agent_bp, _tasks_bp, _section, _value
+
+# Service 层（``server/repositories/db.py``）按 **app 作用域** 解析 DB 路径
+# ⇒ legacy 入口也必须把 DB 路径登记到 **自己的** app 对象上，否则走
+# ``service_transaction`` 的只读 Service（``GET /api/export``）会失败。
+#
+# ⚠️ 这里 **直接** 写 app 对象（而不是调用 ``init_extensions``）：
+# ``init_extensions`` 会更新进程级兜底 ``_LAST_DB_PATH`` ⇒ legacy 单体的
+# 导入会 **污染** Factory 的兜底路径。权威存储是 app 对象，legacy 只写
+# 自己的那一份。
+_LEGACY_DB_PATH = os.path.abspath(DB_PATH)
+app.extensions.setdefault("sal", {})
+app.extensions["sal"]["db_path"] = _LEGACY_DB_PATH
+app.config["_db_path"] = _LEGACY_DB_PATH
+del _LEGACY_DB_PATH
+
 class TaskCategory(Enum):
     DAILY = "daily"
     WEEKLY = "weekly"
@@ -1123,19 +1183,22 @@ def move_task_to_gacha_pile(task_id):
     finally:
         conn.close()
 
-@app.route('/api/tasks', methods=['GET'])
-def api_get_tasks():
-    include_completed = request.args.get('include_completed', 'false').lower() == 'true'
-    unlocked_only = request.args.get('unlocked_only', 'true').lower() == 'true'
-    tasks = get_all_tasks(include_completed, unlocked_only)
-    return jsonify([task.to_dict() for task in tasks])
-
-@app.route('/api/tasks/<int:task_id>', methods=['GET'])
-def api_get_task(task_id):
-    task = get_task_by_id(task_id)
-    if task:
-        return jsonify(task.to_dict())
-    return jsonify({'error': 'Task not found'}), 404
+# ============================================================================
+# AR03-ROUTE-G03（#59-b）B-b-4：任务域路由已退役。
+#
+# ``GET/POST /api/tasks``、``GET/PUT/DELETE /api/tasks/<id>``、
+# ``GET /api/tasks/<id>/dependents``、``POST /api/tasks/<id>/{complete,skip,refuse}``、
+# ``GET /api/dependencies`` —— 共 **10** 条路由，全部由
+# ``server/blueprints/tasks_bp.py`` 提供（legacy 入口在模块顶部
+# ``app.register_blueprint(_tasks_bp)`` 注册 **同一个** Blueprint 实例）。
+#
+# ⇒ 任务域在 **两个入口**下都只有 **一个** HTTP 事实源
+# （``tests/characterize/test_legacy_route_full_parity.py`` 锁定）。
+#
+# ⚠️ 下面这些 **数据层辅助函数** 仍被抽卡域 / 任务反馈域 **内部**使用
+# （``select_weighted_random_task`` / ``api_task_feedback``），
+# 因此 **保留** —— 它们不再是路由的实现，只是不再经过 HTTP 边界。
+# ============================================================================
 
 def _task_blocked_message(task):
     """返回任务被阻塞时的说明"""
@@ -1149,156 +1212,6 @@ def _task_blocked_message(task):
         t = get_task_by_id(pid)
         names.append(t.name if t else f'ID={pid}')
     return '前置任务未完成：' + '、'.join(names)
-
-@app.route('/api/tasks', methods=['POST'])
-def api_create_task():
-    data = request.json
-    prereq_ids = normalize_prereq_ids(data.get('prerequisite_ids', []))
-
-    # 验证 + 环检测
-    conn = get_db_connection()
-    try:
-        err = validate_prerequisites(conn, prereq_ids)
-        if err:
-            return jsonify({'error': err}), 400
-    finally:
-        conn.close()
-
-    task = Task(
-        name=data.get('name', ''),
-        category=data.get('category', 'daily'),
-        description=data.get('description'),
-        estimated_time=data.get('estimated_time', 30),
-        preferred_time=data.get('preferred_time'),
-        deadline=data.get('deadline'),
-        resistance=data.get('resistance', 'medium'),
-        energy_required=data.get('energy_required', 'medium'),
-        rarity=data.get('rarity', 'common'),
-        priority=data.get('priority', 5),
-        is_daily=data.get('is_daily', False),
-        repeat_type=data.get('repeat_type', 'none'),
-        tags=data.get('tags', []),
-        prerequisite_ids=prereq_ids,
-        linked_note_path=data.get('linked_note_path')
-    )
-    task_id = add_task(task)
-    return jsonify({'id': task_id, 'message': 'Task created successfully'}), 201
-
-@app.route('/api/tasks/<int:task_id>', methods=['PUT'])
-def api_update_task(task_id):
-    data = request.json
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-
-    new_prereqs = normalize_prereq_ids(data.get('prerequisite_ids', task.prerequisite_ids))
-
-    # 验证 + 环检测
-    conn = get_db_connection()
-    try:
-        err = validate_prerequisites(conn, new_prereqs, task_id=task_id)
-        if err:
-            return jsonify({'error': err}), 400
-        cycle = detect_cycle(conn, task_id, new_prereqs)
-        if cycle:
-            return jsonify({'error': f'检测到循环依赖: {" -> ".join(map(str, cycle))}'}), 400
-    finally:
-        conn.close()
-
-    if 'name' in data:
-        task.name = data['name']
-    if 'category' in data:
-        task.category = data['category']
-    if 'description' in data:
-        task.description = data['description']
-    if 'estimated_time' in data:
-        task.estimated_time = data['estimated_time']
-    if 'preferred_time' in data:
-        task.preferred_time = data['preferred_time']
-    if 'deadline' in data:
-        task.deadline = data['deadline']
-    if 'resistance' in data:
-        task.resistance = data['resistance']
-    if 'energy_required' in data:
-        task.energy_required = data['energy_required']
-    if 'rarity' in data:
-        task.rarity = data['rarity']
-    if 'priority' in data:
-        task.priority = data['priority']
-    if 'is_daily' in data:
-        task.is_daily = data['is_daily']
-    if 'repeat_type' in data:
-        task.repeat_type = data['repeat_type']
-    if 'tags' in data:
-        task.tags = data['tags']
-    if 'prerequisite_ids' in data:
-        task.prerequisite_ids = new_prereqs
-    if 'linked_note_path' in data:
-        task.linked_note_path = data['linked_note_path']
-
-    update_task(task)
-    return jsonify({'message': 'Task updated successfully'})
-
-@app.route('/api/tasks/<int:task_id>', methods=['DELETE'])
-def api_delete_task(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    conn = get_db_connection()
-    try:
-        dependents = get_task_dependents(conn, task_id)
-    finally:
-        conn.close()
-    delete_task(task_id)
-    return jsonify({
-        'message': 'Task deleted successfully',
-        'dependents_cleaned': [{'id': d['id'], 'name': d['name']} for d in dependents]
-    })
-
-@app.route('/api/tasks/<int:task_id>/dependents', methods=['GET'])
-def api_get_task_dependents(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    conn = get_db_connection()
-    try:
-        dependents = get_task_dependents(conn, task_id)
-        return jsonify({'task_id': task_id, 'dependents': dependents, 'count': len(dependents)})
-    finally:
-        conn.close()
-
-@app.route('/api/tasks/<int:task_id>/complete', methods=['POST'])
-def api_complete_task(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    blocked = _task_blocked_message(task)
-    if blocked:
-        return jsonify({'error': blocked}), 400
-    unlocked = _complete_task(task_id, update_rate=True)
-    return jsonify({
-        'message': 'Task completed successfully',
-        'unlocked_tasks': unlocked
-    })
-
-@app.route('/api/tasks/<int:task_id>/skip', methods=['POST'])
-def api_skip_task(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    blocked = _task_blocked_message(task)
-    if blocked:
-        return jsonify({'error': blocked}), 400
-    unlocked = _complete_task(task_id, update_rate=False)
-    return jsonify({
-        'message': 'Task skipped',
-        'unlocked_tasks': unlocked
-    })
-
-@app.route('/api/tasks/<int:task_id>/refuse', methods=['POST'])
-def api_refuse_task(task_id):
-    record_refusal(task_id)
-    return jsonify({'message': 'Refusal recorded'})
 
 @app.route('/api/gacha/pools', methods=['GET'])
 def api_get_gacha_pools():
@@ -1365,25 +1278,10 @@ def api_care_gacha_draw():
         })
     return jsonify({'error': 'No tasks available'}), 404
 
-@app.route('/api/discard-pile', methods=['GET'])
-def api_get_discard_pile():
-    tasks = get_discard_pile_tasks()
-    return jsonify(tasks)
-
-@app.route('/api/discard-pile/<int:task_id>/restore', methods=['POST'])
-def api_restore_from_discard(task_id):
-    task = get_task_by_id(task_id)
-    if not task:
-        return jsonify({'error': 'Task not found'}), 404
-    if not task.in_discard_pile:
-        return jsonify({'error': 'Task is not in discard pile'}), 400
-    move_task_to_gacha_pile(task_id)
-    return jsonify({'restored': True, 'task_id': task_id, 'message': 'Task restored from discard pile'})
-
-@app.route('/api/tasks/<int:task_id>/move-to-discard', methods=['POST'])
-def api_move_to_discard(task_id):
-    move_task_to_discard_pile(task_id)
-    return jsonify({'message': 'Task moved to discard pile'})
+# AR03-ROUTE-G03（#59-b，批次 B-b-2）：弃牌域的 3 条路由已迁到
+# ``server/blueprints/discard_bp.py``（业务逻辑在
+# ``server/services/discard.py``）⇒ legacy 单体 **不再** 持有这三条路由
+# （单一路由提供者）。
 
 @app.route('/api/health', methods=['GET'])
 def api_health_check():
@@ -1741,54 +1639,17 @@ def api_open_in_obsidian():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
-@app.route('/api/config', methods=['GET'])
-def api_get_config():
-    return jsonify({
-        'port': CONFIG['server']['port'],
-        'notes_directory': CONFIG['obsidian']['notes_directory'],
-        'vault_path': CONFIG['obsidian']['vault_path'],
-        'has_openai_key': bool(CONFIG['api'].get('openai_api_key')),
-        'has_claude_key': bool(CONFIG['api'].get('claude_api_key')),
-        'api_base': CONFIG['api'].get('api_base', 'https://api.openai.com/v1'),
-        'model': CONFIG['api'].get('model', 'gpt-4o-mini'),
-    })
-
-@app.route('/api/config/save', methods=['POST'])
-def api_save_config():
-    try:
-        data = request.json
-        config_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'config.json')
-        
-        existing_config = {}
-        if os.path.exists(config_path):
-            with open(config_path, 'r', encoding='utf-8') as f:
-                existing_config = json.load(f)
-
-        # 处理扁平化的 API 相关字段，合并到 api 子对象
-        api_fields = {'openai_api_key', 'claude_api_key', 'api_base', 'model', 'bed_time'}
-        for key in list(data.keys()):
-            if key in api_fields:
-                existing_config.setdefault('api', {})[key] = data.pop(key)
-            if key == 'bed_time':
-                existing_config.setdefault('obsidian', {})['bed_time'] = data.pop(key)
-
-        # 深度合并
-        for key in data:
-            if key in existing_config and isinstance(data[key], dict) and isinstance(existing_config[key], dict):
-                existing_config[key].update(data[key])
-            else:
-                existing_config[key] = data[key]
-        
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(existing_config, f, ensure_ascii=False, indent=4)
-
-        # 重新加载配置
-        global CONFIG
-        CONFIG = load_config()
-        
-        return jsonify({'success': True, 'message': 'Config saved successfully'})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
+# AR03-ROUTE-G03（#59-b）：``GET /api/config`` / ``POST /api/config/save`` /
+# ``GET /api/export`` / 5 条提示词路由 已迁到
+# ``server/blueprints/config_bp.py`` 与 ``server/blueprints/prompts_bp.py``
+# （业务逻辑在 ``server/services/config.py`` / ``server/services/prompts.py``）。
+#
+# legacy 模块入口 **不持有** 自己的实现，只 **注册** 同一个 Blueprint
+# ⇒ 业务逻辑仍然只有 **一个** 事实源（单一路由提供者）。
+#
+# 为什么要注册而不是「删掉就算」：``python server/backend_api.py`` 仍是
+# 受支持的入口，它的路由集必须与 ``create_app()`` **完全一致**
+# （``tests/characterize/test_legacy_route_full_parity.py``）。
 
 # ========== API: 标签管理 ==========
 @app.route('/api/tags', methods=['GET'])
@@ -2288,40 +2149,22 @@ def api_gacha_replace():
     return jsonify({'error': 'No replacement available'}), 404
 
 # ========== API: 依赖图数据 ==========
-@app.route('/api/dependencies', methods=['GET'])
-def api_get_dependencies():
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        # 从 prerequisite_ids JSON列读取节点和边
-        cur.execute("SELECT id, name, prerequisite_ids, is_unlocked, completed FROM tasks")
-        nodes, edges = [], []
-        for r in cur.fetchall():
-            task = dict(r)
-            nodes.append({'id': task['id'], 'name': task['name'], 'is_unlocked': task['is_unlocked'], 'completed': task['completed']})
-            try:
-                prereqs = json.loads(task['prerequisite_ids'] or '[]')
-                for pid in prereqs:
-                    edges.append({'from': pid, 'to': task['id']})
-            except:
-                pass
-        return jsonify({'nodes': nodes, 'edges': edges})
-    finally:
-        conn.close()
+# AR03-ROUTE-G03（#59-b）B-b-4：``GET /api/dependencies`` 已迁到
+# ``server/blueprints/tasks_bp.py``（业务实现位于
+# ``server/services/tasks.py::build_dependency_graph_action``，SQL 在
+# ``server/repositories/task_repo.py::build_dependency_graph``）
+# ⇒ legacy 单体 **不再** 持有这条路由（单一路由提供者）。
+#
+# 响应形状保持逐字段等价：``{"nodes": [...], "edges": [...]}``；
+# 节点字段 ``id`` / ``name`` / ``is_unlocked`` / ``completed``，
+# 边字段 ``from``（前置） / ``to``（依赖者）；单行 ``prerequisite_ids``
+# 解析失败时 **跳过** 该行的边（不中断整体）。
 
 # ========== API: 系统导出 ==========
-@app.route('/api/export', methods=['GET'])
-def api_export_system_state():
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        export = {'exported_at': datetime.now().isoformat()}
-        for table in ['tasks', 'tags', 'task_tags', 'task_dependencies', 'user_schedule', 'daily_schedules', 'daily_user_state', 'gacha_records', 'task_rejection_log', 'task_completion_feedback']:
-            cur.execute(f'SELECT * FROM {table}')
-            export[table] = [dict(r) for r in cur.fetchall()]
-        return jsonify(export)
-    finally:
-        conn.close()
+# AR03-ROUTE-G03（#59-b）：``GET /api/export`` 已迁到
+# ``server/blueprints/config_bp.py``（导出表清单在
+# ``server/services/export.py``，SQL 在 ``server/repositories/export_repo.py``）
+# ⇒ legacy 单体 **不再** 持有这条路由（单一路由提供者）。
 
 def migrate_dependency_data():
     """启动时同步: 将现有 prerequisite_ids JSON数据迁移到 task_dependencies 表"""
@@ -2407,437 +2250,18 @@ def api_gacha_free_card_suggestion():
     return jsonify(payload), status
 
 # ========== AI Agent 系统 ==========
-
-PROMPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'src', 'notes', 'prompts')
-RAW_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'src', 'notes', '未分类')
-CLASSIFIED_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'src', 'notes', '已分类')
-
-# 科目名映射：旧缩写 → vault目录名
-SUBJECT_MAP = {'高数': '高等数学', '大物': '大学物理', '线代': '线性代数', '英语': '英语四级', '英语四级': '英语四级', '计算机': '计算机', '电子技术': '电子技术'}
-
-AGENT_CONFIG = {
-    'note_organizer': {
-        'name': '笔记整理师', 'desc': '读取原始录音转写文件，重构为结构化Markdown笔记',
-        'icon': 'fa-file-pen', 'prompt_file': '笔记整理师',
-        'input_type': 'raw_file',  # 从未分类/ 目录选文件
-        'actions': ['save_note'],
-    },
-    'knowledge_extractor': {
-        'name': '知识点整理师', 'desc': '从已有笔记提取核心知识点，生成标准知识点文件',
-        'icon': 'fa-lightbulb', 'prompt_file': '知识点整理师',
-        'input_type': 'vault_note',  # 从 vault/ 选笔记
-        'actions': ['save_knowledge'],
-    },
-    'structure_reviewer': {
-        'name': '结构审查师', 'desc': '检查笔记格式、链接、Mermaid/Callout语法',
-        'icon': 'fa-check-double', 'prompt_file': '结构审查师',
-        'input_type': 'vault_note',
-        'actions': [],
-    },
-    'content_reviewer': {
-        'name': '内容审查师', 'desc': '检查事实准确性、逻辑一致性、可读性',
-        'icon': 'fa-magnifying-glass', 'prompt_file': '内容审查师',
-        'input_type': 'vault_note',
-        'actions': [],
-    },
-    'task_publisher': {
-        'name': 'AI任务发布', 'desc': '用自然语言批量创建学习任务',
-        'icon': 'fa-wand-magic-sparkles', 'prompt_file': 'AI_assistant_prompt.md',
-        'input_type': 'text',
-        'actions': ['import_tasks'],
-    },
-}
-
-def load_prompt(agent_id):
-    cfg = AGENT_CONFIG.get(agent_id)
-    if not cfg:
-        return None
-    prompt_path = os.path.join(PROMPTS_DIR, cfg['prompt_file'])
-    if os.path.exists(prompt_path):
-        with open(prompt_path, 'r', encoding='utf-8') as f:
-            return f.read()
-    return None
-
-def call_llm(system_prompt, user_message):
-    api_key = CONFIG['api'].get('openai_api_key') or CONFIG['api'].get('claude_api_key', '')
-    if not api_key:
-        raise ValueError('API密钥未配置，请在设置页面填入OpenAI或Claude密钥')
-    api_base = CONFIG['api'].get('api_base', 'https://api.openai.com/v1').rstrip('/')
-    model = CONFIG['api'].get('model', 'gpt-4o-mini')
-    payload = json.dumps({
-        'model': model, 'messages': [
-            {'role': 'system', 'content': system_prompt},
-            {'role': 'user', 'content': user_message},
-        ], 'temperature': 0.7, 'max_tokens': 4096,
-    }).encode('utf-8')
-    req = __import__('urllib').request.Request(
-        f'{api_base}/chat/completions', data=payload,
-        headers={'Content-Type': 'application/json', 'Authorization': f'Bearer {api_key}'})
-    with __import__('urllib').request.urlopen(req, timeout=120) as resp:
-        return json.loads(resp.read())['choices'][0]['message']['content']
-
-def _build_task_context():
-    """构建现有任务上下文，供AI任务发布Agent参考（含名称、ID、依赖关系）"""
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT id, name, prerequisite_ids, is_unlocked, completed, repeat_type FROM tasks WHERE completed=0 ORDER BY id")
-        tasks = [dict(r) for r in cur.fetchall()]
-        if not tasks:
-            return None
-        lines = ['=== 现有任务列表（供参考，不要重复创建） ===']
-        for t in tasks:
-            try:
-                prereqs = json.loads(t['prerequisite_ids'] or '[]')
-            except:
-                prereqs = []
-            dep_str = f', 前置依赖: {prereqs}' if prereqs else ''
-            status = '已锁定' if not t.get('is_unlocked') else '可用'
-            lines.append(f'ID={t["id"]} [{status}] {t["name"]}{dep_str}')
-        return '\n'.join(lines)
-    finally:
-        conn.close()
-
-@app.route('/api/agent/agents', methods=['GET'])
-def api_list_agents():
-    return jsonify([
-        {'id': k, 'name': v['name'], 'desc': v['desc'], 'icon': v['icon'],
-         'input_type': v['input_type'], 'input_type_label': INPUT_TYPE_LABELS.get(v['input_type'], v['input_type']),
-         'actions': v.get('actions', []),
-         'action_labels': [ACTION_LABELS.get(a, a) for a in v.get('actions', [])],
-         'prompt_file': v.get('prompt_file', '')}
-        for k, v in AGENT_CONFIG.items()
-    ])
-
-@app.route('/api/agent/files/raw', methods=['GET'])
-def api_list_raw_files():
-    """列出 未分类/ 目录中的 txt 文件，以及 已分类/ 子目录"""
-    subdir = request.args.get('subdir', '')
-    if subdir.startswith('已分类'):
-        rel = subdir[3:].lstrip('/')
-        base = os.path.join(CLASSIFIED_DIR, rel) if rel else CLASSIFIED_DIR
-    elif subdir:
-        base = os.path.join(RAW_DIR, subdir)
-    else:
-        base = RAW_DIR
-    
-    if not os.path.exists(base):
-        return jsonify({'subdirs': [], 'files': []})
-    
-    items = sorted(os.listdir(base))
-    subdirs = []
-    files = []
-    for item in items:
-        item_path = os.path.join(base, item)
-        if os.path.isdir(item_path):
-            txt_count = len([f for f in os.listdir(item_path) if f.endswith('.txt')])
-            if txt_count > 0:
-                subdirs.append({'name': item, 'file_count': txt_count})
-        elif item.endswith('.txt'):
-            stat = os.stat(item_path)
-            files.append({
-                'name': item, 'path': (subdir + '/' + item) if subdir else item,
-                'size': stat.st_size, 'mtime': datetime.fromtimestamp(stat.st_mtime).isoformat(),
-            })
-    
-    # 根级别：额外显示 已分类 目录入口
-    if not subdir and os.path.exists(CLASSIFIED_DIR):
-        classified_count = 0
-        for d in os.listdir(CLASSIFIED_DIR):
-            dp = os.path.join(CLASSIFIED_DIR, d)
-            if os.path.isdir(dp):
-                classified_count += len([f for f in os.listdir(dp) if f.endswith('.txt')])
-        if classified_count > 0:
-            subdirs.append({'name': '已分类', 'file_count': classified_count})
-    
-    return jsonify({'subdirs': subdirs, 'files': files, 'current': subdir})
-
-@app.route('/api/agent/files/vault', methods=['GET'])
-def api_list_vault_files():
-    """列出 vault 中可供审查/处理的笔记文件"""
-    subject = request.args.get('subject', '')
-    base = os.path.join(NOTES_DIR, subject) if subject else NOTES_DIR
-    
-    if not os.path.exists(base) or not os.path.isdir(base):
-        return jsonify({'dirs': [], 'files': []})
-    
-    items = sorted(os.listdir(base))
-    dirs = []
-    files = []
-    for item in items:
-        item_path = os.path.join(base, item)
-        if os.path.isdir(item_path) and not item.startswith('.'):
-            md_count = len([f for f in os.listdir(item_path) if f.endswith('.md')])
-            if md_count > 0:
-                dirs.append({'name': item, 'file_count': md_count})
-        elif item.endswith('.md'):
-            stat = os.stat(item_path)
-            files.append({
-                'name': item, 'path': (subject + '/' + item) if subject else item,
-                'size': stat.st_size,
-            })
-    return jsonify({'dirs': dirs, 'files': files, 'current': subject or ''})
-
-INPUT_TYPE_LABELS = {
-    'raw_file': '从未分类/已分类目录选择 txt 文件',
-    'vault_note': '从 Vault 选择 Markdown 笔记',
-    'text': '纯文本输入（自然语言）',
-}
-ACTION_LABELS = {
-    'save_note': '保存笔记到 Vault（写操作，本模式不可用）',
-    'save_knowledge': '保存知识点到 Vault（写操作，本模式不可用）',
-    'import_tasks': '导入任务（写操作，本模式不可用）',
-}
-
-def _resolve_agent_prompt_path(prompt_file):
-    if not prompt_file:
-        return None
-    base = os.path.join(PROMPTS_DIR, prompt_file)
-    if os.path.isfile(base):
-        return base
-    if not prompt_file.endswith('.md'):
-        alt = base + '.md'
-        if os.path.isfile(alt):
-            return alt
-    return None
-
-def _safe_agent_raw_path(rel):
-    if not rel or not isinstance(rel, str):
-        return None
-    raw = rel.strip().replace('\\', '/').lstrip('/')
-    if '..' in raw or raw.startswith('..'):
-        return None
-    if raw.startswith('已分类/'):
-        base = CLASSIFIED_DIR
-        inner = raw[4:]
-    elif raw.startswith('已分类'):
-        base = CLASSIFIED_DIR
-        inner = raw[3:].lstrip('/')
-    else:
-        base = RAW_DIR
-        inner = raw
-    fpath = os.path.abspath(os.path.join(base, inner))
-    base_abs = os.path.abspath(base)
-    if not fpath.startswith(base_abs + os.sep) and fpath != base_abs:
-        return None
-    if not fpath.endswith('.txt') or not os.path.isfile(fpath):
-        return None
-    return fpath
-
-def _safe_agent_vault_path(rel):
-    if not rel or not isinstance(rel, str):
-        return None
-    raw = rel.strip().replace('\\', '/').lstrip('/')
-    if '..' in raw:
-        return None
-    fpath = os.path.abspath(os.path.join(NOTES_DIR, raw))
-    notes_abs = os.path.abspath(NOTES_DIR)
-    if not fpath.startswith(notes_abs + os.sep):
-        return None
-    if not fpath.endswith('.md'):
-        fpath_md = fpath + '.md'
-        if os.path.isfile(fpath_md):
-            fpath = fpath_md
-        elif not os.path.isfile(fpath):
-            return None
-    elif not os.path.isfile(fpath):
-        return None
-    return fpath
-
-@app.route('/api/agent/agents/<agent_id>/prompt', methods=['GET'])
-def api_get_agent_prompt(agent_id):
-    if agent_id not in AGENT_CONFIG:
-        return jsonify({'error': '无效的Agent'}), 404
-    cfg = AGENT_CONFIG[agent_id]
-    prompt_path = _resolve_agent_prompt_path(cfg['prompt_file'])
-    if not prompt_path:
-        return jsonify({
-            'agent_id': agent_id,
-            'prompt_file': cfg['prompt_file'],
-            'exists': False,
-            'content': '',
-            'size': 0,
-        })
-    stat = os.stat(prompt_path)
-    with open(prompt_path, 'r', encoding='utf-8') as f:
-        content = f.read()
-    return jsonify({
-        'agent_id': agent_id,
-        'prompt_file': os.path.basename(prompt_path),
-        'exists': True,
-        'size': stat.st_size,
-        'content': content,
-    })
-
-@app.route('/api/agent/files/raw/content', methods=['GET'])
-def api_get_raw_file_content():
-    rel = request.args.get('path', '')
-    fpath = _safe_agent_raw_path(rel)
-    if not fpath:
-        return jsonify({'error': '非法路径或文件不存在'}), 400
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as f:
-        content = f.read()
-    return jsonify({'path': rel, 'size': os.path.getsize(fpath), 'content': content})
-
-@app.route('/api/agent/files/vault/content', methods=['GET'])
-def api_get_vault_file_content():
-    rel = request.args.get('path', '')
-    fpath = _safe_agent_vault_path(rel)
-    if not fpath:
-        return jsonify({'error': '非法路径或文件不存在'}), 400
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as f:
-        content = f.read()
-    rel_out = os.path.relpath(fpath, NOTES_DIR).replace('\\', '/')
-    return jsonify({'path': rel_out, 'size': os.path.getsize(fpath), 'content': content})
-
-@app.route('/api/agent/process', methods=['POST'])
-def api_agent_process():
-    """执行Agent: 读取指定文件 + 提示词 → 调用LLM → 返回结果"""
-    data = request.json
-    agent_id = data.get('agent')
-    file_paths = data.get('file_paths') or []  # raw或vault中的文件路径列表
-    user_text = data.get('text', '')  # 额外的文本输入（任务发布用）
-    
-    if not agent_id or agent_id not in AGENT_CONFIG:
-        return jsonify({'error': '无效的Agent'}), 400
-    
-    cfg = AGENT_CONFIG[agent_id]
-    
-    # 构建用户消息：包含文件内容 + 文件路径上下文
-    user_message_parts = []
-    
-    if cfg['input_type'] == 'raw_file' and file_paths:
-        # 笔记整理师：读取 未分类/ 或 已分类/ 中的 txt 文件
-        for fp in file_paths:
-            full_path = os.path.join(RAW_DIR, fp.replace('\\', '/').strip('/'))
-            if not os.path.exists(full_path):
-                full_path = os.path.join(CLASSIFIED_DIR, fp.replace('\\', '/').strip('/'))
-            if os.path.exists(full_path):
-                with open(full_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                # 尝试从路径推断科目
-                subject = None
-                for abbr, full in SUBJECT_MAP.items():
-                    if abbr in fp:
-                        subject = full
-                        break
-                subject_str = f'\n科目: {subject}' if subject else ''
-                user_message_parts.append(f'=== 文件: {fp} ==={subject_str}\n\n{content}')
-            else:
-                return jsonify({'error': f'文件不存在: {fp}'}), 404
-        if not user_message_parts:
-            return jsonify({'error': '未找到有效文件'}), 400
-    
-    elif cfg['input_type'] == 'vault_note' and file_paths:
-        # 知识点整理师/审查师：读取 vault 中的 md 文件
-        for fp in file_paths:
-            full_path = os.path.join(NOTES_DIR, fp.replace('\\', '/').strip('/'))
-            if os.path.exists(full_path):
-                with open(full_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                user_message_parts.append(f'=== 笔记文件: {fp} ===\n\n{content}')
-            else:
-                return jsonify({'error': f'笔记不存在: {fp}'}), 404
-        if not user_message_parts:
-            return jsonify({'error': '未找到有效笔记'}), 400
-    
-    elif cfg['input_type'] == 'text':
-        user_message_parts.append(user_text if user_text else '')
-        if not user_text:
-            return jsonify({'error': '请输入任务描述'}), 400
-        # 为任务发布Agent注入现有任务上下文（含依赖关系）
-        if agent_id == 'task_publisher':
-            ctx = _build_task_context()
-            if ctx:
-                user_message_parts.append(ctx)
-    
-    else:
-        user_message_parts.append(user_text if user_text else '')
-    
-    user_input = '\n\n---\n\n'.join(user_message_parts)
-    
-    # 加载提示词
-    prompt = load_prompt(agent_id)
-    if not prompt:
-        return jsonify({'error': 'Agent提示词未找到'}), 404
-    
-    # 任务发布追加自然语言模板
-    if agent_id == 'task_publisher':
-        template_path = os.path.join(PROMPTS_DIR, 'AI_自然语言模板.md')
-        if os.path.exists(template_path):
-            with open(template_path, 'r', encoding='utf-8') as f:
-                prompt += '\n\n' + f.read()
-        prompt += '\n\n请严格输出JSON格式，放在```json代码块中。不要输出任何其他文字。'
-    
-    try:
-        response_text = call_llm(prompt, user_input)
-        return jsonify({
-            'agent': agent_id,
-            'output': response_text,
-            'files_processed': file_paths,
-        })
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
-
-@app.route('/api/agent/save-note', methods=['POST'])
-def api_agent_save_note():
-    """将Agent输出保存为笔记/知识点文件到vault"""
-    data = request.json
-    content = data.get('content', '')
-    filename = data.get('filename', 'note').strip()
-    subdir = data.get('subdir', '')  # e.g. 高等数学 or 知识点
-    
-    if not content:
-        return jsonify({'error': '内容为空'}), 400
-    if not filename.endswith('.md'):
-        filename += '.md'
-    
-    target_dir = os.path.join(NOTES_DIR, subdir) if subdir else NOTES_DIR
-    os.makedirs(target_dir, exist_ok=True)
-    safe_name = filename.replace('/', '_').replace('\\', '_')
-    filepath = os.path.join(target_dir, safe_name)
-    
-    with open(filepath, 'w', encoding='utf-8') as f:
-        f.write(content)
-    
-    return jsonify({'saved': True, 'path': filepath, 'relative': os.path.join(subdir, safe_name) if subdir else safe_name})
-
-@app.route('/api/agent/import-tasks', methods=['POST'])
-def api_agent_import_tasks():
-    """从Agent输出解析任务JSON并导入"""
-    data = request.json
-    raw_output = data.get('output', '')
-    import re
-    json_match = re.search(r'```(?:json)?\s*\n?(.*?)\n?```', raw_output, re.DOTALL)
-    raw_json = json_match.group(1) if json_match else raw_output
-    try:
-        task_data = json.loads(raw_json)
-    except json.JSONDecodeError:
-        return jsonify({'error': '无法解析JSON，请确认输出格式'}), 400
-    
-    tasks = task_data.get('tasks', []) or ([task_data.get('task')] if task_data.get('task') else [])
-    if not tasks:
-        return jsonify({'error': '未找到可导入的任务'}), 400
-    
-    imported, errors = [], []
-    for t in tasks:
-        if not t.get('name'): continue
-        try:
-            task = Task(
-                name=t.get('name', '未命名'), category=t.get('category', 'study'),
-                estimated_time=t.get('estimated_time', 30), deadline=t.get('deadline'),
-                resistance={'低': 'low', '中': 'medium', '高': 'high'}.get(str(t.get('difficulty', t.get('resistance', '中'))), 'medium'),
-                energy_required={'低': 'low', '中': 'medium', '高': 'high'}.get(str(t.get('energy_required', t.get('energy', '中'))), 'medium'),
-                priority=t.get('priority', 5), repeat_type=t.get('repeat_type', 'none'),
-                tags=t.get('tags', []), prerequisite_ids=t.get('prerequisite_ids', []),
-                task_profile=t.get('task_profile', 'deadline_flexible'),
-            )
-            tid = add_task(task)
-            imported.append({'id': tid, 'name': t.get('name')})
-        except Exception as e:
-            errors.append({'name': t.get('name', '?'), 'error': str(e)})
-    return jsonify({'imported': len(imported), 'tasks': imported, 'errors': errors})
-
+#
+# AR03-ROUTE-G03（#59-b，批次 B-b-3）：Agent 域的 9 条路由已迁到
+# `server/blueprints/agent_bp.py`（业务逻辑在 `server/services/agent.py`，
+# 文件 IO 在 `server/repositories/vault_repo.py` / `prompt_repo.py`，
+# LLM 调用在 `server/ai/llm_client.py`）⇒ legacy 单体 **不再** 持有
+# 这 9 条路由，也 **不再** 持有 `AGENT_CONFIG` / `load_prompt` /
+# `call_llm` / `_build_task_context` 等实现（单一路由提供者 +
+# 单一事实源）。
+#
+# ⚠️ `/api/agent/save-note` 的 403 禁令（「AI 不得写 Obsidian 笔记」）
+# 现已 **内建** 在 `agent_bp` 里 —— 不再依赖兼容桥注入的视图函数 ⇒
+# 兼容桥退役后禁令依然成立。
 # ========== 计时器系统 ==========
 @app.route('/api/timer/start', methods=['POST'])
 def api_timer_start():
@@ -2968,166 +2392,12 @@ def api_timer_resume():
         conn.close()
 
 # ========== 提示词编辑器 ==========
-PROMPTS_BACKUP_DIR = os.path.join(PROMPTS_DIR, '.backups')
-
-def _safe_prompt_basename(name):
-    """仅允许 prompts 根目录下的 .md 文件名，防路径穿越。"""
-    if not name or not isinstance(name, str):
-        return None
-    raw = name.strip().replace('\\', '/')
-    if '..' in raw or raw.startswith('/') or ':' in raw:
-        return None
-    base = os.path.basename(raw)
-    if base != raw or base.startswith('.'):
-        return None
-    if not base.endswith('.md'):
-        return None
-    if '.backups' in base:
-        return None
-    return base
-
-def _prompt_file_path(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return None
-    fpath = os.path.abspath(os.path.join(PROMPTS_DIR, safe))
-    prompts_abs = os.path.abspath(PROMPTS_DIR)
-    if not fpath.startswith(prompts_abs + os.sep) and fpath != prompts_abs:
-        return None
-    return fpath
-
-def _create_prompt_backup_file(fpath, basename, kind='save'):
-    os.makedirs(PROMPTS_BACKUP_DIR, exist_ok=True)
-    ts = datetime.now().strftime('%Y%m%d-%H%M%S')
-    bak_name = f'{basename}.{ts}.{kind}.bak.md'
-    bak_path = os.path.join(PROMPTS_BACKUP_DIR, bak_name)
-    with open(fpath, 'r', encoding='utf-8') as src:
-        content = src.read()
-    with open(bak_path, 'w', encoding='utf-8') as dst:
-        dst.write(content)
-    return bak_name
-
-def _latest_prompt_backup_name(basename, kind='save'):
-    if not os.path.isdir(PROMPTS_BACKUP_DIR):
-        return None
-    prefix = f'{basename}.'
-    suffix = f'.{kind}.bak.md'
-    files = [
-        f for f in os.listdir(PROMPTS_BACKUP_DIR)
-        if f.startswith(prefix) and f.endswith(suffix)
-        and os.path.isfile(os.path.join(PROMPTS_BACKUP_DIR, f))
-    ]
-    if not files:
-        # 兼容旧格式 *.bak.md（无 save/restore 标记）
-        legacy = [
-            f for f in os.listdir(PROMPTS_BACKUP_DIR)
-            if f.startswith(prefix) and f.endswith('.bak.md') and '.save.bak.md' not in f and '.restore.bak.md' not in f
-            and os.path.isfile(os.path.join(PROMPTS_BACKUP_DIR, f))
-        ]
-        if not legacy:
-            return None
-        return max(legacy, key=lambda f: os.path.getmtime(os.path.join(PROMPTS_BACKUP_DIR, f)))
-    return max(files, key=lambda f: os.path.getmtime(os.path.join(PROMPTS_BACKUP_DIR, f)))
-
-@app.route('/api/prompts', methods=['GET'])
-def api_list_prompts():
-    files = []
-    if not os.path.isdir(PROMPTS_DIR):
-        return jsonify(files)
-    for fname in sorted(os.listdir(PROMPTS_DIR)):
-        if fname.startswith('.') or not fname.endswith('.md'):
-            continue
-        fpath = os.path.join(PROMPTS_DIR, fname)
-        if not os.path.isfile(fpath):
-            continue
-        stat = os.stat(fpath)
-        files.append({
-            'name': fname,
-            'size': stat.st_size,
-            'mtime': datetime.fromtimestamp(stat.st_mtime).isoformat(),
-        })
-    return jsonify(files)
-
-@app.route('/api/prompts/<path:name>/backup/latest', methods=['GET'])
-def api_prompt_backup_latest(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    latest = _latest_prompt_backup_name(safe, kind='save')
-    if not latest:
-        return jsonify({'exists': False, 'name': safe})
-    bak_path = os.path.join(PROMPTS_BACKUP_DIR, latest)
-    stat = os.stat(bak_path)
-    return jsonify({
-        'exists': True,
-        'name': safe,
-        'backup_name': latest,
-        'size': stat.st_size,
-        'mtime': datetime.fromtimestamp(stat.st_mtime).isoformat(),
-    })
-
-@app.route('/api/prompts/<path:name>/restore-latest', methods=['POST'])
-def api_prompt_restore_latest(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    latest = _latest_prompt_backup_name(safe, kind='save')
-    if not latest:
-        return jsonify({'error': '无可用备份'}), 404
-    bak_path = os.path.join(PROMPTS_BACKUP_DIR, latest)
-    try:
-        with open(bak_path, 'r', encoding='utf-8') as f:
-            backup_content = f.read()
-        if os.path.isfile(fpath):
-            _create_prompt_backup_file(fpath, safe, kind='restore')
-        with open(fpath, 'w', encoding='utf-8') as f:
-            f.write(backup_content)
-        return jsonify({'restored': True, 'name': safe, 'backup_used': latest})
-    except OSError as e:
-        return jsonify({'error': '恢复失败: ' + str(e)}), 500
-
-@app.route('/api/prompts/<path:name>', methods=['GET'])
-def api_get_prompt(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    with open(fpath, 'r', encoding='utf-8') as f:
-        return jsonify({'name': safe, 'content': f.read()})
-
-@app.route('/api/prompts/<path:name>', methods=['PUT'])
-def api_save_prompt(name):
-    safe = _safe_prompt_basename(name)
-    if not safe:
-        return jsonify({'error': '非法文件名'}), 400
-    fpath = _prompt_file_path(safe)
-    if not fpath or not os.path.isfile(fpath):
-        return jsonify({'error': '文件不存在'}), 404
-    data = request.json or {}
-    content = data.get('content', '')
-    try:
-        backup_name = _create_prompt_backup_file(fpath, safe)
-        tmp_path = fpath + '.tmp'
-        with open(tmp_path, 'w', encoding='utf-8') as f:
-            f.write(content)
-        os.replace(tmp_path, fpath)
-        return jsonify({'saved': True, 'name': safe, 'backup': backup_name})
-    except OSError as e:
-        tmp_path = fpath + '.tmp'
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        return jsonify({'error': '保存失败: ' + str(e)}), 500
+# AR03-ROUTE-G03（#59-b）：5 条提示词路由已迁到
+# ``server/blueprints/prompts_bp.py``；文件名合法性判定、备份决策、
+# 文件 IO 分别在 ``server/services/prompts.py`` 与
+# ``server/repositories/prompt_repo.py``。
+# ⇒ legacy 单体 **不再** 持有这些路由与它们的私有辅助函数
+# （单一路由提供者）。
 
 # ========== 状态评估系统 ==========
 

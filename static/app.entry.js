@@ -25,6 +25,7 @@
 //   addTagChip('tf') / saveTask() / deleteCurrentTask()）必须立即可用。
 
 import { createTaskEditorOwner } from './modules/tasks/editor.js';
+import { createTaskLifecycleOwner } from './modules/tasks/lifecycle.js';
 
 const bus = (window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
 const router = (window.SAL && window.SAL.core && window.SAL.core.router) || null;
@@ -58,6 +59,45 @@ function createEditorOwnerFromClassic() {
 }
 
 const taskEditorOwner = createEditorOwnerFromClassic();
+
+// ---------------------------------------------------------------------------
+// 任务生命周期 owner（AR03-G15-G05 / W22 / G15.4）
+// ---------------------------------------------------------------------------
+// 依赖全部从 classic 层**读取并注入**（不新建 API client / Store / 事件总线）：
+//   api / toast                              —— classic 层唯一实现；
+//   playCardAnim / loadTasks / refreshGachaStats / updateDiscardPileVisual
+//                                          —— classic 层唯一既有行为，owner 只调用；
+//   renderDiscardPileLoading / renderDiscardPileEmpty /
+//   renderDiscardPileItems / renderDiscardPileError
+//                                          —— classic 层 DOM 渲染适配器；
+//   confirmDiscardRestore / getDiscardPileMessage
+//                                          —— classic 层确认交互与提示文案来源。
+// 弃牌 / 恢复的**业务编排**（端点、动画类名、提示文案、刷新序列）由 owner
+// **唯一持有**；classic 层只保留最薄的全局 facade。
+function createLifecycleOwnerFromClassic() {
+  return createTaskLifecycleOwner({
+    api: window.api,
+    toast: window.toast,
+    playCardAnim: window.playCardAnim,
+    loadTasks: window.loadTasks,
+    refreshGachaStats: window.refreshGachaStats,
+    updateDiscardPileVisual: window.updateDiscardPileVisual,
+    renderDiscardPileLoading: window.renderDiscardPileLoading,
+    renderDiscardPileEmpty: window.renderDiscardPileEmpty,
+    renderDiscardPileItems: window.renderDiscardPileItems,
+    renderDiscardPileError: window.renderDiscardPileError,
+    confirmDiscardRestore: window.confirmDiscardRestore,
+    getDiscardPileMessage: window.getDiscardPileMessage
+  });
+}
+
+const taskLifecycleOwner = createLifecycleOwnerFromClassic();
+
+// 只读 getter：暴露 owner 供 classic 层的薄 facade 委托（不得被重新赋值）。
+Object.defineProperty(window, '__taskLifecycleOwner', {
+  get: function () { return taskLifecycleOwner; },
+  configurable: true
+});
 
 // 同步绑定既有入口名（src/index.html 的 inline handler 依赖这些全局）。
 window.openTaskEdit = function (id) { return taskEditorOwner.openTaskEdit(id); };

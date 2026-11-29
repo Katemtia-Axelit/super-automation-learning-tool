@@ -457,36 +457,57 @@ function checkModulesHaveNoWritableGlobalState() {
 
 const APP_JS_GLOBAL_WHITELIST = {
   // --- 内联 handler 依赖的既有入口名（src/index.html 的 onclick=…）---
+  // ⚠️ 这三条是 **顶层函数声明**（classic script 语义 ⇒ 也是全局）。
   'resetReplaceChain': '换卡链入口（classic 层既有全局名）',
   'showReplaceReason': '换卡理由弹窗入口（classic 层既有全局名）',
   'readAllowRepeatReplaced': '换卡允许重复读取（classic 层既有全局名）',
   'doReplace': '换卡执行入口（classic 层既有全局名）',
-  'renderDrawnCardResult': '抽卡结果渲染入口（classic 层既有全局名）',
   'onerror': '全局错误兜底（window.onerror）',
 
-  // --- 装配接口：app.entry.js 需要它们来注入 owner ---
-  '__setFreeCardOwner': '装配接口：注入自由卡 owner',
-  '__createFreeCardOwner': '装配接口：创建自由卡 owner（依赖清单单一权威）',
-  '__setTasksOwner': '装配接口：注入任务 owner',
-  '__createTasksOwner': '装配接口：创建任务 owner（依赖清单单一权威）',
-  '__setAllTasks': '装配接口：注入任务列表（窄 setter，owner 权威）',
-  '__setAllTags': '装配接口：注入标签列表（窄 setter，owner 权威）',
-  '__setTimerOwner': '装配接口：注入应用级计时 owner',
-  '__createTimerOwner': '装配接口：创建应用级计时 owner（依赖清单单一权威）',
-  '__getTimerOwnerSync': '装配接口：同步读取计时 owner（装配根判重用，避免重复创建）',
-  '__getTasksOwnerSync': '装配接口：同步读取任务 owner（装配根判重用，避免重复创建）',
-  '__getFreeCardOwnerSync': '装配接口：同步读取自由卡 owner（装配根判重用，避免重复创建）',
+  // --- AR03-FE-G04（批次 C-3）：清理 **17** 条真失效白名单条目 ---
+  //
+  // 清理前的逐条验证（全仓库 grep，排除本白名单自身）：
+  //   __createFreeCardOwner / __createTasksOwner / __setAllTags /
+  //   __setAllTasks / __setFreeCardOwner / __setTasksOwner /
+  //   _getCurrentDrawnTask / _getMultiDrawResults /
+  //   _setCurrentDrawnTask / _setMultiDrawResults  → **0 命中**
+  //   __createTimerOwner / __setTimerOwner / __getTimerOwnerSync /
+  //   __getTasksOwnerSync / __getFreeCardOwnerSync    → 仅命中 **过时的测试断言**
+  //   renderDrawnCardResult                          → 仅命中 **注入形参**
+  //                                                    （modules/tasks/lifecycle.js 的 dep(...)）
+  //   __tasksOwner                                   → 仅命中 **一处只读探针**
+  //                                                    （modules/tasks/index.js:318，
+  //                                                     且 `window.__tasksOwner`
+  //                                                     **从未被写** ⇒ 恒为 null）
+  //
+  // ⇒ 它们都 **不是** app.js 的可写全局 ⇒ 登记它们只会让白名单腐化
+  //    （门禁的「条目已不存在」告警正是为此设计）。
 
-  // --- 诊断 / 兼容别名（只读快照或纯转发）---
-  '_setMultiDrawResults': '装配接口：写入抽卡多抽结果（owner 权威）',
-  '_getMultiDrawResults': '诊断只读 getter',
-  '_setCurrentDrawnTask': '装配接口：写入当前抽中的任务（owner 权威）',
-  '_getCurrentDrawnTask': '诊断只读 getter',
-  '__tasksOwner': '诊断：暴露唯一 owner 实例（只读用途）'
+  // --- AR03-FE-G04（批次 C-4）：登记 3 条 **确实存在** 的可写全局 ---
+  //
+  // 这三条是 **真实存在** 的可写全局（不是「门禁误报」），此前未登记。
+  '_renderLock': '渲染调度状态：renderTasks() 的重入锁（防重入 + 折叠重绘）',
+  '_renderPending': '渲染调度状态：重入期间挂起的「需要再渲染一次」标记',
+  'unifiedGachaEventDelivery': '抽卡事件投递统计（sent/failed/pending/lastError）—— 诊断快照'
 };
 
 //: 白名单里的全局必须是 **纯 facade / 窄 setter / 只读 getter**，
 //: 不允许在 app.js 里直接挂一整段业务实现。
+//
+// AR03-FE-G04（批次 C · C-关键）—— **口径修正**：
+//
+// 原实现只用 ``window.X =`` 形态收集 ``seen``，但 classic script 里
+// **顶层函数声明**（``function X() {}``）同样是全局（``window.X``）——
+// ``src/index.html`` 的 inline ``onclick="X()"` 依赖的正是这种形态。
+//
+// ⇒ 原口径会把 **活的** inline-handler 入口误报成「白名单条目已不存在」。
+//
+// 修正（方案 α，**最小且不放松**）：
+//   * 新增一条正则收集 **顶层** 函数声明的名字；
+//   * 这些名字 **只** 用于「白名单条目是否还存在」的判断；
+//   * **未登记全局** 的检测 **仍然只看** ``window.X =`` 形态
+//     （即：一条裸的顶层函数声明 **不会** 被当成「未登记的可写全局」）
+//     ⇒ 检测范围 **没有** 被扩大，**没有** 放松。
 function checkAppJsGlobalWhitelist() {
   if (!fs.existsSync(APP_JS)) return;
   const source = read(APP_JS);
@@ -505,9 +526,18 @@ function checkAppJsGlobalWhitelist() {
       );
     }
   }
+
+  // --- C-关键：顶层函数声明同样是全局（classic script 语义）---
+  // 只用于「白名单条目是否还存在」的判断；**不** 参与上面的未登记检测。
+  const declared = new Set();
+  const declRe = /(?:^|\n)[ \t]*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+  while ((m = declRe.exec(source)) !== null) {
+    declared.add(m[1]);
+  }
+
   // 白名单里的条目不得全部消失（说明入口被删，whitelist 已腐化）。
   for (const name of Object.keys(APP_JS_GLOBAL_WHITELIST)) {
-    if (!seen.has(name)) {
+    if (!seen.has(name) && !declared.has(name)) {
       fail(
         'app-global-whitelist',
         'static/app.js',

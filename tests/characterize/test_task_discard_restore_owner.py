@@ -97,18 +97,38 @@ function makeOwner(cfg) {
     };
   }
   if (!cfg.omitRenderAdapters) {
-    deps.renderDiscardPileLoading = function () {
-      rec('renderDiscardPileLoading', []);
-      return cfg.loadingResult === false ? false : true;
-    };
-    deps.renderDiscardPileEmpty = function () { rec('renderDiscardPileEmpty', []); };
-    deps.renderDiscardPileItems = function (items) {
-      rec('renderDiscardPileItems', [items]);
-    };
-    deps.renderDiscardPileError = function () { rec('renderDiscardPileError', []); };
+    // AR03-G15-G05（W23 / G15.4）：支持**逐项**缺失 ——
+    // cfg.omitAdapter = 'renderDiscardPileLoading' | 'renderDiscardPileEmpty'
+    //                | 'renderDiscardPileItems'  | 'renderDiscardPileError'
+    // 缺一个时其余三个**照常注入**（这才��「逐项表征」）。
+    const omitted = cfg.omitAdapter || null;
+    if (omitted !== 'renderDiscardPileLoading') {
+      deps.renderDiscardPileLoading = function () {
+        rec('renderDiscardPileLoading', []);
+        return cfg.loadingResult === false ? false : true;
+      };
+    }
+    if (omitted !== 'renderDiscardPileEmpty') {
+      deps.renderDiscardPileEmpty = function () { rec('renderDiscardPileEmpty', []); };
+    }
+    if (omitted !== 'renderDiscardPileItems') {
+      deps.renderDiscardPileItems = function (items) {
+        rec('renderDiscardPileItems', [items]);
+      };
+    }
+    if (omitted !== 'renderDiscardPileError') {
+      deps.renderDiscardPileError = function () { rec('renderDiscardPileError', []); };
+    }
   }
   const owner = createTaskLifecycleOwner(deps);
-  return { owner: owner, calls: calls };
+  // AR03-G15-G05：记录**实际注入**了哪些适配器 —— 逐项表征测试据此
+  // 证明「零 GET」不是因为「四个都没注入」。
+  const injected = {};
+  ['renderDiscardPileLoading', 'renderDiscardPileEmpty',
+   'renderDiscardPileItems', 'renderDiscardPileError'].forEach(function (n) {
+    injected[n] = typeof deps[n] === 'function';
+  });
+  return { owner: owner, calls: calls, injected: injected };
 }
 
 function names(calls) { return calls.map(function (c) { return c.name; }); }
@@ -208,6 +228,34 @@ async function main() {
     out.scenarios.list_no_render_adapters = summarize(h.calls);
   }
 
+  // --- 2b. 弃牌列表：**逐项**适配器缺失（AR03-G15-G05 / W23）-------------
+  // 每个场景只缺 **一个** 适配器，其余三个照常注入。
+  // 期望：预检失败 → 零 GET（fail closed）。
+  {
+    const h = makeOwner({ omitAdapter: 'renderDiscardPileLoading' });
+    await h.owner.loadDiscardPileList();
+    out.scenarios.list_missing_loading_adapter = summarize(h.calls);
+    out.scenarios.list_missing_loading_adapter.injected = h.injected;
+  }
+  {
+    const h = makeOwner({ omitAdapter: 'renderDiscardPileEmpty' });
+    await h.owner.loadDiscardPileList();
+    out.scenarios.list_missing_empty_adapter = summarize(h.calls);
+    out.scenarios.list_missing_empty_adapter.injected = h.injected;
+  }
+  {
+    const h = makeOwner({ omitAdapter: 'renderDiscardPileItems' });
+    await h.owner.loadDiscardPileList();
+    out.scenarios.list_missing_items_adapter = summarize(h.calls);
+    out.scenarios.list_missing_items_adapter.injected = h.injected;
+  }
+  {
+    const h = makeOwner({ omitAdapter: 'renderDiscardPileError' });
+    await h.owner.loadDiscardPileList();
+    out.scenarios.list_missing_error_adapter = summarize(h.calls);
+    out.scenarios.list_missing_error_adapter.injected = h.injected;
+  }
+
   // --- 3. 手动恢复 -------------------------------------------------------
   {
     const h = makeOwner({});
@@ -248,9 +296,18 @@ async function main() {
   }
 
   function extractFunction(src, name) {
+    // AR03-G15-G05：必须连同 ``async`` 前缀一起抽出 ——
+    // 否则 ``async function moveToDiscard(...)`` 会从 ``function `` 处
+    // 被切开，抽出体丢�� ``async``，``await`` 落到非 async 函数里
+    // ⇒ vm 编译报 SyntaxError ⇒ harness 整体失败。
     const marker = 'function ' + name + '(';
     const idx = src.indexOf(marker);
     if (idx < 0) return null;
+    // 回溯可能的 ``async `` 前缀（前面必须是非标识符字符）。
+    let start = idx;
+    const before = src.slice(0, idx);
+    const asyncMatch = before.match(/(?:^|[^\w$.])async\s+$/);
+    if (asyncMatch) start = idx - asyncMatch[0].length + (asyncMatch[0].indexOf('async') >= 0 ? asyncMatch[0].indexOf('async') : 0);
     const braceIdx = src.indexOf('{', idx);
     if (braceIdx < 0) return null;
     let depth = 0;
@@ -273,7 +330,7 @@ async function main() {
       if (ch === '{') depth += 1;
       else if (ch === '}') {
         depth -= 1;
-        if (depth === 0) return src.slice(idx, i + 1);
+        if (depth === 0) return src.slice(start, i + 1);
       }
     }
     return null;
@@ -479,9 +536,49 @@ class DiscardRestoreOwnerTest(unittest.TestCase):
         self.assertEqual(0, s["itemsCount"])
 
     def test_list_missing_render_adapters_never_requests(self):
+        """全部四个渲染适配器一起缺失 → 零 GET（fail closed）。"""
         s = self.scenarios()["list_no_render_adapters"]
         self.assertEqual(0, s["apiCount"],
                          "渲染适配器缺失时不得发起任何请求（fail closed）")
+
+    # -- 2b. 逐项适配器缺失（AR03-G15-G05 / W23 / G15.4）------------------
+    # 既有测试只覆盖「四个一起缺失」。下面 4 条**逐项**表征：
+    # 每个场景只缺 **一个** 适配器，其余三个照常注入。
+    def _assert_single_adapter_missing_never_requests(self, scenario_key,
+                                                      missing_name):
+        s = self.scenarios()[scenario_key]
+        self.assertEqual(0, s["apiCount"],
+                         "缺少 %s 时不得发起任何请求（fail closed）" % missing_name)
+        # 证明「零 GET」不是因为「四个都没注入」：其余三个必须确实在位。
+        injected = s.get("injected") or {}
+        self.assertFalse(injected.get(missing_name, False),
+                         "%s 必须确实缺失" % missing_name)
+        for other in ("renderDiscardPileLoading", "renderDiscardPileEmpty",
+                      "renderDiscardPileItems", "renderDiscardPileError"):
+            if other == missing_name:
+                continue
+            self.assertTrue(injected.get(other, False),
+                            "逐项表征要求其余适配器 %s 仍然注入" % other)
+
+    def test_list_missing_loading_adapter_never_requests(self):
+        """缺 renderDiscardPileLoading → 零 GET。"""
+        self._assert_single_adapter_missing_never_requests(
+            "list_missing_loading_adapter", "renderDiscardPileLoading")
+
+    def test_list_missing_empty_adapter_never_requests(self):
+        """缺 renderDiscardPileEmpty → 零 GET（此前会 GET 却无空态可渲染）。"""
+        self._assert_single_adapter_missing_never_requests(
+            "list_missing_empty_adapter", "renderDiscardPileEmpty")
+
+    def test_list_missing_items_adapter_never_requests(self):
+        """缺 renderDiscardPileItems → 零 GET（此前会 GET 却渲染不出列表）。"""
+        self._assert_single_adapter_missing_never_requests(
+            "list_missing_items_adapter", "renderDiscardPileItems")
+
+    def test_list_missing_error_adapter_never_requests(self):
+        """缺 renderDiscardPileError → 零 GET（此前会 GET 却渲染不出错误态）。"""
+        self._assert_single_adapter_missing_never_requests(
+            "list_missing_error_adapter", "renderDiscardPileError")
 
     # -- 3. 手动恢复 -------------------------------------------------------
     def test_restore_ok_order_and_body(self):

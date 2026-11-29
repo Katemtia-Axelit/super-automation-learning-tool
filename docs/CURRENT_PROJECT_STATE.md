@@ -1,5 +1,165 @@
 # Current Project State
 
+## 2026-11-28 — AR03 缺口闭合：**批次结论汇总**（A → B-a → B-b-1..4 → C / D / E / F）
+
+> 本节是本轮 13 条 `[缺口]` Issue 的**最终交付汇总**（计划 §8「最终交付」）。
+> 每条 Issue 的判定只有三值：**修好了** / **未修（明确延期）** / **如实登记**。
+> **关闭动作一律未执行** —— 生成/验证分离，由独立验证 Agent 在 CI 全绿后执行。
+
+### 汇总表
+
+| Issue | 主题 | 判定 | 证据（PR / 证书） |
+|---|---|---|---|
+| **#58** | `server/schema` 未导出 `REQUIRED_TABLES` | ✅ **修好了** | PR #83（已合并 `e38e20d`）· `AR03-SCHEMA-G01` |
+| **#62** | `backend_api.py` 仍持 DDL/DML/路由注册 | ✅ **修好了** | PR #83（已合并 `e38e20d`）· `AR03-SCHEMA-G01` |
+| **#59-a** | `app_factory` 只注册 8/15 个 BP | ✅ **修好了** | PR #84（已合并 `77b7fb4`）· `AR03-ROUTE-G02` |
+| **#59-b-1** | `config` / `prompts` stub → 真 BP | ✅ **修好了** | PR #85 · `AR03-ROUTE-G03-1` |
+| **#59-b-2** | `discard` stub → 真 BP | ✅ **修好了** | PR #86 · `AR03-ROUTE-G03-2` |
+| **#59-b-3** | `agent` stub → 真 BP（**含 save-note 403 禁令**） | ✅ **修好了** | PR #87 · `AR03-ROUTE-G03-3` |
+| **#59-b-4** | 摘 `legacy_compat`（22 method+path） | ✅ **修好了** | PR #88 · `AR03-ROUTE-G03-4` |
+| **#61** | `static/app.js` 全局白名单过期 | ✅ **修好了**（部分遗留见下） | PR #89（`d8e7e6c`）· `AR03-FE-G04` |
+| **#64** | G15.4 discard-restore 缺陷未修 | ✅ **修好了** | PR #90（`4a9036b`）· `AR03-G15-G05` |
+| **#63** | `/api/tasks/21` 一次 HTTP 500 | ⚠️ **如实登记**（**未修**） | PR #91（`f28ddf0`）· `AR03-DIAG-G06` |
+| **#65** | P1 会签未完成 / P2 越门禁启动 | 📋 **如实登记**（会签裁决**未闭合**） | PR #92 · `AR03-DOC-G07` |
+| **#69** | §10 指向不存在的证书模板 | ✅ **修好了**（补模板） | PR #92 · `AR03-DOC-G07` |
+| **#70** | `docs/_local/` 归档去向未定 | 📋 **如实登记**（清单已登记，**实际处置待带外**） | PR #92 · `AR03-DOC-G07` |
+| **#67** | M02-S03-G02 的 G02 W04 DEFERRED | ⏸️ **明确延期**（本轮未派发批次） | 计划 §6 未列入本轮范围 |
+| **#68** | M05 / MS-AGENT 冻结后未恢复授权 | ⏸️ **明确延期**（用户裁决「本轮不启动」） | 计划 §6「M05 产品开发 —— 本轮不启动」 |
+
+### 本轮明确**不做**的（用户已裁决）
+
+| 项 | 状态 |
+|---|---|
+| **#60**（`src/index.html` 接入 CSS 六层） | **不做** —— 标为「已知欠债 · 下一批次」。批次 C 只**加载** `core/theme-init.js`，**不改** CSS 门禁，`css-architecture` **3 条基线失败保持不变** |
+| **#66**（AR04/AR05 未以 AR 名义验收） | **不做** —— 属「AR04/AR05 裁决」域 |
+| **#71 / #72**（LICENSE / 公开 fork） | **不做** |
+| **AR05 验收**（Issue #17） | **不授权** |
+| **`POST /api/gacha/multi-draw`** | **不实现** —— 产品语义未给定（Q2 建议 (b) 前端降级提示） |
+| **`time_currency` 表** | **不迁移** —— 已废弃（实库无此表 + `server/` 内 0 引用） |
+| **`free_task_bp` 注册** | **不注册** —— 工厂型 + fail-closed 安全契约 |
+| **`docs/_local/` 入库** | **不入库** —— 只登记清单与去向 |
+| **全量 E2E 自跑** | **不做** —— 生成/验证分离，CI 绿灯由 GitHub Actions 独立执行 |
+
+### 棘轮总账（只收紧，不放松）
+
+| 门禁 | 计划基线（47 条合计） | 本轮结束 | 方向 |
+|---|---|---|---|
+| `module-imports` | 33 | **0** | 收紧 −33 |
+| `css-architecture` | 3 | **3** | 不变（#60 本轮不做） |
+| `schema-consistency` | 1 | **0** | 收紧 −1 |
+| `p0-cleanup` | 8 | **0** | 收紧 −8 |
+| `pytest-collection` | 2 | **1** | 收紧 −1 |
+| `layout-utility-conflicts` | 0 | **0** | 不变 |
+| `gacha-golden` | 0 | **0** | 不变 |
+| **合计** | **47** | **4** | **收紧 −43** |
+
+> `node scripts/ci/gate_ratchet.js --check` → **exit 0，无回归**。
+> **未**用 `--update` 重写基线来「消掉」欠债 —— 只有真实修复才收紧。
+
+### 全部 8 个 PR 的 CI 实测
+
+| PR | 证书 | 分支 | `mechanical gates` | `redline scan` | 状态 |
+|---|---|---|---|---|---|
+| #83 | `AR03-SCHEMA-G01` | `feature/a-schema-single-writer` | pass | pass | **MERGED** |
+| #84 | `AR03-ROUTE-G02` | `feature/b-a-register-blueprints` | pass | pass | **MERGED** |
+| #85 | `AR03-ROUTE-G03-1` | `feature/b-b-1-config-prompts` | pass | pass | OPEN |
+| #86 | `AR03-ROUTE-G03-2` | `feature/b-b-2-discard` | pass | pass | OPEN |
+| #87 | `AR03-ROUTE-G03-3` | `feature/b-b-3-agent` | pass | pass | OPEN |
+| #88 | `AR03-ROUTE-G03-4` | `feature/b-b-4-retire-bridge` | pass | pass | OPEN |
+| #89 | `AR03-FE-G04` | `feature/c-frontend` | pass | pass | OPEN |
+| #90 | `AR03-G15-G05` | `feature/d-discard` | pass | pass | OPEN |
+| #91 | `AR03-DIAG-G06` | `feature/e-diag` | pass | pass | OPEN |
+| #92 | `AR03-DOC-G07` | `feature/f-docs` | pass | pass | OPEN |
+
+### 本轮如实登记的未闭合项（总账）
+
+| 项 | 状态 |
+|---|---|
+| **Issue #63** 的历史 500 **请求方法** | **仍未确定**（Playwright 监听器不记录 method） |
+| **Issue #63** 的历史 500 **根因** | **仍未证明**（FK 是成立的候选成因，但无当时快照） |
+| **新缺陷**：`DELETE /api/tasks/<id>` 在 task 被 `timer_sessions` / `task_feedback_events` 引用时**必然 500** | **未修** —— 超出诊断批次写作用域，**归后续批次** |
+| **P1 独立验收会签** | **未完成** —— 需独立验收方作出；执行方**未**自行勾选任何会签框、**未**写 `ACCEPTED` |
+| 5 条 `MODULE_CONTRACTS` 相关失败 | **基线既有** —— `MODULE_CONTRACTS` 常量实测不存在，`static/` 下 0 处调用 `SAL.core.registry.register(...)` |
+| `test_free_task_factory_optin.py` 收集错误 | **基线既有** |
+| `docs/_local/` **36 个文件**的实际归档处置 | **仅登记**，**未移动** —— 由用户带外处置 |
+| **Issue #65 / #69 / #70 的关闭动作** | **未执行** —— 生成/验证分离 |
+| 全量 E2E | **未跑** —— 计划 §2「不做」清单 |
+
+---
+
+## 2026-11-28 — AR03 缺口闭合批次 F（`AR03-DOC-G07`）：#65 / #69 / #70 补登记
+
+> 本节**只登记既成事实**，不替任何验收方做会签判定。
+> 详见 `docs/external-write-log.md` §18。
+
+### F-1 · #69 —— 里程碑证书模板（**补模板**，已闭合）
+
+`docs/ROUNDTABLE_PROTOCOL.md` §10 L237 明文写「模板保存在
+`docs/templates/MILESTONE_CERTIFICATE.md`」，但该路径**实测不存在**
+⇒ 协议指向失效。
+
+**处置**：**新增** `docs/templates/MILESTONE_CERTIFICATE.md`
+（含 `docs/templates/` 目录），使协议指向恢复有效。
+模板含：证书标识（`MNN-SNN-GNN`）、一句话目标、验收判据与实测结果
+（【事实】/【文档主张】/【UNKNOWN】分类）、改动点、棘轮变化、
+红线自检、**如实登记的未闭合项**、结案状态与签署表。
+
+**验收**：`Test-Path docs/templates/MILESTONE_CERTIFICATE.md` → **True**；
+协议文本未改，指向与实际路径一致。
+
+### F-2 · #70 —— `docs/_local/` 带外归档登记（**实测 36 个文件**）
+
+**用户裁决**：保持 `.gitignore` 覆盖 ⇒ **不入库**。本节只登记清单与去向。
+
+| 项 | 实测值（2026-11-28） |
+|---|---|
+| 文件总数 | **36** |
+| `docs/_local/` 根 | 31 |
+| `docs/_local/AR03_WORKTREE_UNTRACKED/` 子树 | 5 |
+| 总体积 | 685,185 B（≈ 669 KB） |
+| 已入库文件数 | **0**（`git ls-files docs/_local` → 空） |
+
+**⚠️ 与计划 §F-2 / Issue #70 的「34」差 2**：那两处只数了**源文件**，
+**漏数** `tests/characterize/__pycache__/` 下的 **2 个 `.pyc`**
+（5,997 B + 37,519 B）。⇒ 真实数 **36**。
+
+**扩展名分布（实测，36 = 根 31 + 子树 5）**：`.py` 13（根 11 + 子树 2）、
+`.txt` 7、`.json` 4、`.patch` 3、`.ps1` 2、`.sh` 2、`.pyc` 2、
+`.bak` 1、`.js` 1、`.md` 1。
+
+> 计划 §F-2 的类别行（`*.ps1`/`*.sh` 3 个、`*.txt` 5 个）与实测（各 4 个、
+> 各 7 个）同样差 1–2 —— **同一根因**（只数了根目录那一层）。实测数优先。
+
+**去向**：保留在用户工作区；本仓库**零入库**
+（`.gitignore:82:docs/_local/` + CI `redline-scan` 双层保证）。
+
+> **红线**：本登记**只记文件名 / 扩展名分布 / 体积 / 去向** ——
+> **不复制任何 patch 内容**，**不记录 vault 路径细节**。
+
+### F-3 · #65 —— P2 在无 P1 独立验收会签的情况下启动（**既成事实登记**）
+
+**如实登记为历史事实**：P2 在 P1 独立验收会签**未完成**的情况下启动。
+
+| 项 | 状态 |
+|---|---|
+| P1 独立验收会签 | **未完成** —— 需**独立验收方**作出，非执行方权限 |
+| §7.2 结论三值勾选 | **未动** —— 执行方不得自行勾选会签框 |
+| §7.3 签署表四行 | **未动** —— 执行方不得自行写 `ACCEPTED` |
+| `docs/P1_INDEPENDENT_ACCEPTANCE_EVIDENCE_20261121.md` §7.2/§7.3/§8 | **未改动** |
+
+**结案状态**：#65 的「事实登记」部分完成；**会签裁决本身仍未闭合**，
+待独立验收方处置。
+
+### F-4 · 本批次如实登记的未闭合项
+
+| 项 | 状态 |
+|---|---|
+| P1 独立验收会签 | **未完成** |
+| `docs/_local/` 36 个文件的**实际归档处置** | **仅登记**，未移动（用户带外处置） |
+| Issue #65 / #69 / #70 的**关闭动作** | **未执行**（生成/验证分离，CI 全绿后由独立验证 Agent 执行） |
+
+---
+
 ## 2026-11-28 — 红线泄露修复（S4.1）：CI 抓到了方案未覆盖的真实泄露
 
 > **本节是当前唯一权威现状。** 下方的 2026-11-27 与 2026-11-23 条目保留为
@@ -374,6 +534,19 @@ node .cursor/infra-tests/redline-guard/consistency_probe.js -> PASSED（0 分歧
 > 「14 BP / 82 路由 / 1738 passed」在**当前工作树**未能复现
 > （实际 8 BP / 79 路由，且 characterization 有 2 个 collection error）。
 > 详见本文档顶部 2026-11-27 节的「实测现状」与「机械门禁实测结果」。
+
+#### 2026-11-28 诊断增量（AR03-DIAG-G06 / Issue #63）—— **方法候选集已收窄，机制已定位；历史事件仍不结案**
+
+| 项 | 结论 |
+|---|---|
+| **方法候选集** | 由「{GET, DELETE}」（计划 §E-1 的推测）**修正**为 **{GET, PUT, DELETE}** —— `PUT /tasks/<int:task_id>` 同样匹配裸 id URL 形状。**证据**：`server/blueprints/tasks_bp.py` 的路由表（`GET`/`PUT`/`DELETE` 三条同形状；`/complete` `/skip` `/refuse` `/dependents` 等带后缀，`POST /tasks` 是集合 URL）。 |
+| **GET / PUT 在「FK 引用」成因面下被排除** | `get_task()` 只有 `SELECT`；`update_task()` 只 `UPDATE tasks` 本表 ⇒ 二者**都不触发 FK 约束**。**证据**：合成环境 HTTP 级实测 —— 同一个被引用的 task，`GET` 返回 **200**、`PUT` **非 500**、`DELETE` 返回 **500**。 |
+| **DELETE 的 500 机制已定位并可复现** | `DELETE /api/tasks/<id>` 在该 task **被** `timer_sessions` / `task_feedback_events` 引用时返回 **500**（`sqlite3.IntegrityError: FOREIGN KEY constraint failed` ⇒ 未捕获异常 ⇒ Flask 500）。**证据**：合成环境（`sandbox_env`，`%TEMP%` 合成根，**零生产触碰**）HTTP 级复现 + 静态断言（`server/schema/timer.py`、`server/schema/feedback.py` 的 FK **无** `ON DELETE CASCADE`；`delete_task()` 只清 `task_dependencies` 与 `task_tags`；全仓库 **0 处** `DELETE FROM timer_sessions` / `task_feedback_events`）。 |
+| **历史事件是否同因** | **仍未证明，但前提已核实**。历史那次（2026-11-21）跑的是 **合成 Factory**（日志 L2–3：`启动合成 Factory（随机端口，%TEMP% 合成根）… BASE_URL = http://127.0.0.1:64237`），**不是** legacy 单体。合成 Factory 的任务 BP 用 `make_request_conn()` ⇒ **`PRAGMA foreign_keys=ON` 当时已生效**（实测 `05e29db:server/blueprints/tasks_bp.py` L28/L47）。且当时的 `delete_task()` 与当前**逐字相同**（同样只清 `task_dependencies` 与 `task_tags`）。⇒ **FK 约束在历史那次的运行配置下确实生效，「FK 引用」是一个成立的候选成因**；但**仍未证明历史那次就是这个成因**（缺当时的任务 id=21 的引用状态证据）。历史 500 的方法与根因**依然未确定**。 |
+| **表述纪律** | 本节仍写「`/api/tasks/21` 出现 1 次 HTTP 500（请求方法未确定）」。**不写**「`GET /api/tasks/21`」；**不**称由 CSS 迁移引入；**不**结案为并发竞态（P2 的并发删除/读取竞态结论**仅对另一次事件成立**）。 |
+| **结案状态** | **不结案**。本节登记的是「机制已定位 + 候选集已收窄 + 一个**当前**仍存在的确定性缺陷（FK 清理不全）」，**不是**「历史那次 500 已解释」。历史事件仍按「不可复现的历史单次事件」对待。 |
+| **新增缺陷（本批登记，未修）** | `DELETE /api/tasks/<id>` 在 task 曾被计时或被反馈过时**必然 500** —— `delete_task()` 不清理 `timer_sessions` / `task_feedback_events`，而这两张表的 FK 无 CASCADE。**修复需要改 schema 或改 handler**，超出本诊断批次（计划 §E 的写作用域）⇒ **归后续批次**。 |
+| **回归断言** | 新增 `tests/characterize/test_task_delete_500_diagnostic.py`（**11 用例**）：方法候选集穷举 + GET/PUT 排除 + DELETE 的 500 复现 + 未引用 task 的 200 对照 + FK 形状静态断言。 |
 
 ---
 

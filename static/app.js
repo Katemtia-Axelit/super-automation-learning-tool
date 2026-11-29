@@ -8,38 +8,39 @@ window.onerror = function (m, s, l) {
 };
 
 // ============ API CLIENT ============
+// AR03-FE-G04（批次 C-2）：``api`` 的 **唯一权威** 是
+// ``static/core/api.js``（``SAL.core.api``）。本文件只保留 **纯委托** 的
+// 全局名 —— classic 层、``src/index.html`` 的 inline handler 与
+// ``static/modules/*`` 都依赖这个全局名。
+//
+// 委托 **不得** 改变可观察行为：``core/api.js`` 的实现与迁移前逐字等价
+// （同样的 headers、同样的 JSON 解析容错、同样的错误消息优先级）。
 const API = '';
 async function api(url, opts) {
-  opts = opts || {};
-  var r = await fetch(API + url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts
-  });
-  var data = {};
-  try {
-    data = await r.json();
-  } catch (e) {
-    data = {};
-  }
-  if (!r.ok) {
-    var msg = data.error || data.message || ('请求失败 (' + r.status + ')');
-    throw new Error(msg);
-  }
-  return data;
+  return SAL.core.api(API + url, opts);
 }
 
 // ============ UI HELPERS ============
+// AR03-FE-G04（批次 C-2）：4 个 UI helper 的 **唯一权威** 在 ``static/core/ui/*``：
+//   * ``toast``      → ``SAL.core.ui.toast``（``core/ui/toast.js``）
+//   * ``showModal``  → ``SAL.core.ui.modal.show``（``core/ui/modal.js``）
+//   * ``closeModal`` → ``SAL.core.ui.modal.close``（``core/ui/modal.js``）
+//
+// 本文件只保留 **纯委托** 的全局名（**不** 再持有第二份实现）——
+// 双份实现 = 双源漂移的温床（转义与 DOM 细节都必须只有一个事实源）。
+//
+// ⚠️ 语义差异（**更安全**，不是回归）：权威实现在容器 / 元素缺失时
+// **静默返回**（``if (!c) return;`` / ``if (el)``），而迁移前的 classic
+// 实现在缺失时会 **抛 TypeError**。委托后异常 ⇒ 静默，属 **容错增强**。
 function toast(msg, type) {
-  type = type || 'inf';
-  var c = document.getElementById('toastContainer');
-  var d = document.createElement('div');
-  d.className = 'toast ' + type;
-  d.textContent = msg;
-  c.appendChild(d);
-  setTimeout(function () { d.remove(); }, 3500);
+  return SAL.core.ui.toast.show(msg, type);
 }
-function showModal(id) { document.getElementById(id).classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+function showModal(id) {
+  return SAL.core.ui.modal.show(id);
+}
+function closeModal(id) {
+  return SAL.core.ui.modal.close(id);
+}
 
 // ============ 温情文案库 ============
 var WARM_MESSAGES = {
@@ -2956,16 +2957,17 @@ async function taskRefuse(id) {
   }
 }
 
+// AR03-G15-G05（W22 / G15.4）：手动弃牌的全局 facade ——
+// 业务编排的**唯一权威**是 Task Lifecycle Owner
+// （static/modules/tasks/lifecycle.js）。
+// 本文件**不再**持有弃牌的端点、动画类名、提示文案或刷新序列。
 async function moveToDiscard(id) {
-  try {
-    await api('/api/tasks/' + id + '/move-to-discard', { method: 'POST' });
-    await playCardAnim(id, 'is-discarding');
-    toast(WARM_MESSAGES.discarded, 'inf');
-    loadTasks();
-    updateDiscardPileVisual();
-  } catch (e) {
-    toast(e.message || '操作失败', 'err');
+  var owner = window.__taskLifecycleOwner;
+  if (!owner) {
+    toast('任务模块未就绪，请稍后重试', 'err');
+    return;
   }
+  return owner.moveToDiscard(id);
 }
 
 var REPEAT_LABELS = { none: '单次', daily: '每日', weekly: '每周', accumulation: '积累' };
@@ -2993,55 +2995,91 @@ async function openDiscardPileModal() {
   loadDiscardPileList();
 }
 
-async function loadDiscardPileList() {
+// AR03-G15-G05（W22 / G15.4）：弃牌列表的 **DOM 渲染适配器** ——
+// owner 只负责「取数据 + 判空 + 处理错误」，DOM 一律经这四个适配器呈现。
+// 四个适配器都是 **必要依赖**：任一缺失 → owner 在 GET **之前** fail closed
+// （零 GET、零渲染）。
+
+// 加载态：返回 false 表示容器不存在 → owner 同样不发请求。
+function renderDiscardPileLoading() {
   var wrap = document.getElementById('discardPileList');
-  if (!wrap) return;
+  if (!wrap) return false;
   wrap.innerHTML = '<p style="color:var(--text-muted);font-size:.85rem">加载中...</p>';
-  try {
-    var items = await api('/api/discard-pile');
-    if (!items || !items.length) {
-      wrap.innerHTML = '<div class="empty-state" style="padding:16px"><i class="fa-solid fa-inbox"></i><p>暂无弃牌任务</p></div>';
-      return;
-    }
-    wrap.innerHTML = items.map(function (t) {
-      var tags = (t.tags || []).map(function (x) {
-        return '<span class="badge bg-gold">' + String(x).replace(/</g, '&lt;') + '</span>';
-      }).join(' ');
-      var repeat = REPEAT_LABELS[t.repeat_type] || t.repeat_type || '-';
-      var safeName = String(t.name || '').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-      return '<div class="activity-row discard-row" data-id="' + t.id + '">' +
-        '<div style="flex:1;min-width:0">' +
-        '<div><strong>#' + t.id + '</strong> ' + safeName +
-        ' <span class="badge bg-red" style="font-size:.75rem">' + discardTaskStatus(t) + '</span></div>' +
-        '<div style="color:var(--text-muted);font-size:.8rem;margin-top:4px">' +
-        repeat + ' · ' + formatDiscardTime(t.last_completed_at || t.updated_at) + '</div>' +
-        (tags ? '<div class="flex gap8 wrap mt4">' + tags + '</div>' : '') +
-        '</div>' +
-        '<button type="button" class="btn pri sm discard-restore-btn" data-id="' + t.id + '" data-name="' + safeName + '">' +
-        '<i class="fa-solid fa-rotate-left"></i> 恢复</button></div>';
-    }).join('');
-    wrap.querySelectorAll('.discard-restore-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        restoreFromDiscard(parseInt(btn.getAttribute('data-id'), 10), btn.getAttribute('data-name'));
-      });
-    });
-  } catch (e) {
-    wrap.innerHTML = '<p style="color:var(--text-muted)">弃牌堆加载失败</p>';
-    toast(e.message || '弃牌堆加载失败', 'err');
-  }
+  return true;
 }
 
-function restoreFromDiscard(id, name) {
-  if (!confirm('确定将「' + (name || ('#' + id)) + '」从弃牌堆恢复？')) return;
-  api('/api/discard-pile/' + id + '/restore', { method: 'POST', body: JSON.stringify({}) }).then(function () {
-    toast('已恢复任务', 'suc');
-    loadDiscardPileList();
-    loadTasks();
-    refreshGachaStats();
-    updateDiscardPileVisual();
-  }).catch(function (e) {
-    toast(e.message || '恢复失败', 'err');
+// 空态。
+function renderDiscardPileEmpty() {
+  var wrap = document.getElementById('discardPileList');
+  if (!wrap) return;
+  wrap.innerHTML = '<div class="empty-state" style="padding:16px"><i class="fa-solid fa-inbox"></i><p>暂无弃牌任务</p></div>';
+}
+
+// 列表态。
+function renderDiscardPileItems(items) {
+  var wrap = document.getElementById('discardPileList');
+  if (!wrap) return;
+  wrap.innerHTML = items.map(function (t) {
+    var tags = (t.tags || []).map(function (x) {
+      return '<span class="badge bg-gold">' + String(x).replace(/</g, '&lt;') + '</span>';
+    }).join(' ');
+    var repeat = REPEAT_LABELS[t.repeat_type] || t.repeat_type || '-';
+    var safeName = String(t.name || '').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+    return '<div class="activity-row discard-row" data-id="' + t.id + '">' +
+      '<div style="flex:1;min-width:0">' +
+      '<div><strong>#' + t.id + '</strong> ' + safeName +
+      ' <span class="badge bg-red" style="font-size:.75rem">' + discardTaskStatus(t) + '</span></div>' +
+      '<div style="color:var(--text-muted);font-size:.8rem;margin-top:4px">' +
+      repeat + ' · ' + formatDiscardTime(t.last_completed_at || t.updated_at) + '</div>' +
+      (tags ? '<div class="flex gap8 wrap mt4">' + tags + '</div>' : '') +
+      '</div>' +
+      '<button type="button" class="btn pri sm discard-restore-btn" data-id="' + t.id + '" data-name="' + safeName + '">' +
+      '<i class="fa-solid fa-rotate-left"></i> 恢复</button></div>';
+  }).join('');
+  wrap.querySelectorAll('.discard-restore-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      restoreFromDiscard(parseInt(btn.getAttribute('data-id'), 10), btn.getAttribute('data-name'));
+    });
   });
+}
+
+// 错误态。
+function renderDiscardPileError() {
+  var wrap = document.getElementById('discardPileList');
+  if (!wrap) return;
+  wrap.innerHTML = '<p style="color:var(--text-muted)">弃牌堆加载失败</p>';
+}
+
+// 恢复确认适配器：classic 层持有确认框文案与 confirm 交互。
+function confirmDiscardRestore(id, name) {
+  return confirm('确定将「' + (name || ('#' + id)) + '」从弃牌堆恢复？');
+}
+
+// 弃牌提示文案（WARM_MESSAGES.discarded 的唯一来源）。
+function getDiscardPileMessage() {
+  return WARM_MESSAGES.discarded;
+}
+
+// AR03-G15-G05（W22 / G15.4）：弃牌列表的全局 facade ——
+// 业务编排的**唯一权威**是 Task Lifecycle Owner。
+async function loadDiscardPileList() {
+  var owner = window.__taskLifecycleOwner;
+  if (!owner) {
+    toast('任务模块未就绪，请稍后重试', 'err');
+    return;
+  }
+  return owner.loadDiscardPileList();
+}
+
+// AR03-G15-G05（W22 / G15.4）：手动恢复的全局 facade ——
+// 业务编排的**唯一权威**是 Task Lifecycle Owner。
+async function restoreFromDiscard(id, name) {
+  var owner = window.__taskLifecycleOwner;
+  if (!owner) {
+    toast('任务模块未就绪，请稍后重试', 'err');
+    return;
+  }
+  return owner.restoreFromDiscard(id, name);
 }
 
 function closeDiscardPileModal() {
@@ -3506,13 +3544,12 @@ async function refreshPromptBackupStatus() { await _promptsCall('refreshPromptBa
 function copyPromptContent() { _promptsCall('copyPromptContent'); }
 
 // 共享的严格 HTML 转义（app.js 其它模块与 ESM owner 共用同一实现）。
+// AR03-FE-G04（批次 C-2）：**唯一权威** 是
+// ``static/core/ui/xss.js``（``SAL.core.ui.escapeHtml``）——
+// 转义属于 **安全边界**，必须有且只有一个实现点。
+// 本文件只保留 **纯委托** 的全局名。
 function escapeHtml(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return SAL.core.ui.escapeHtml(s);
 }
 // ============ SLEEP TRACKING ============
 function todayDateStr() {

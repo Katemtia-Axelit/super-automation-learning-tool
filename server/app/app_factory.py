@@ -5,7 +5,8 @@
 - Phase 1 范围：注册 3 个 BP（tasks_bp / gacha_bp / tags_bp）+ 7 个 ensure_* schema
 - Phase 2 已注册：state/schedule/feedback/timer/knowledge（5 个）
 - AR03-ROUTE-G02（Issue #59-a）已注册：index_bp / agent_policy_bp
-- 仍未接线的 stub BP（config/prompts/agent/discard）保留在 backend_api.py
+- AR03-ROUTE-G03（Issue #59-b）已注册：config_bp / prompts_bp
+- 仍未接线的 stub BP（agent/discard）保留在 backend_api.py
 - 入口仍可用 `python server/backend_api.py`（legacy 兼容，36/36 E2E 不受影响）
 - 本工厂是**可选**入口；测试/Phase 2 可用 `create_app()` 装配新实例
 """
@@ -15,6 +16,7 @@ from flask_cors import CORS
 
 from server.app.config import load_config
 from server.app.extensions import get_db_connection, configure_sqlite
+from server.extensions import init_extensions
 from server.schema import ensure_all as ensure_all_schema
 from server.blueprints.tasks_bp import tasks_bp
 from server.blueprints.gacha_bp import gacha_bp
@@ -30,6 +32,16 @@ from server.blueprints.feedback_bp import feedback_bp  # Phase 2 / Todo 3
 # 自由卡的「帮我选」端点挂在 gacha_bp 上（`/api/gacha/free-card/suggestion`）。
 from server.blueprints.index_bp import index_bp
 from server.blueprints.agent_policy_bp import agent_policy_bp
+# AR03-ROUTE-G03 / Issue #59-b（批次 B-b-1）：2 个 stub → 真 Blueprint。
+# * config_bp —— 配置读写 + 系统导出（3 条路由）。
+# * prompts_bp —— 提示词编辑器（5 条路由）。
+from server.blueprints.config_bp import config_bp
+from server.blueprints.prompts_bp import prompts_bp
+# AR03-ROUTE-G03 / Issue #59-b（批次 B-b-2）：discard_bp —— 弃牌域（3 条路由）。
+from server.blueprints.discard_bp import discard_bp
+# AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）：agent_bp —— Agent 域（9 条路由）。
+# 含 **内建** 的「AI 不得写 Obsidian」403 禁令（不再依赖兼容桥注入）。
+from server.blueprints.agent_bp import agent_bp
 
 
 #: 本工厂注册的 **全部** Blueprint（顺序即注册顺序）。
@@ -47,6 +59,10 @@ REGISTERED_BLUEPRINTS = (
     feedback_bp,
     index_bp,
     agent_policy_bp,
+    config_bp,
+    prompts_bp,
+    discard_bp,
+    agent_bp,
 )
 
 
@@ -72,10 +88,37 @@ def create_app(config=None):
     app.config["_db_path"] = cfg["_db_path"]
     app.config["_notes_dir"] = cfg["_notes_dir"]
     app.config["_project_root"] = cfg["_project_root"]
+    # AR03-ROUTE-G03（#59-b）：把配置 **子对象** 也注入 app.config，
+    # 让 ``GET /api/config`` **不必** 再去读 ``config/config.json``
+    # （合成环境下那会碰到真实配置文件 ⇒ 红线）。
+    for _section in ("server", "obsidian", "api", "database"):
+        _value = cfg.get(_section)
+        if isinstance(_value, dict):
+            app.config[_section] = dict(_value)
+    # 配置 / 提示词的写入路径可被 cfg 覆盖
+    # （合成环境注入自己的路径 ⇒ 绝不写真实项目的文件）。
+    # 缺省时不写这个键 ⇒ 各服务自行回落到项目根下的默认位置。
+    if cfg.get("_config_path"):
+        app.config["_config_path"] = cfg["_config_path"]
+    if cfg.get("_prompts_dir"):
+        app.config["_prompts_dir"] = cfg["_prompts_dir"]
     # AR03-ROUTE-G02：Agent 策略目录可被 cfg 覆盖（测试注入合成目录）。
     # 缺省时各 Blueprint 自行回退到 ``<project_root>/data/agent-policy``。
     if cfg.get("_agent_policy_dir"):
         app.config["_agent_policy_dir"] = cfg["_agent_policy_dir"]
+    # AR03-ROUTE-G03（#59-b）：raw / 已分类 目录可被 cfg 覆盖。
+    # legacy 的 ``RAW_DIR`` / ``CLASSIFIED_DIR`` 挂在 ``src/notes/`` 下，
+    # **不**在 vault 里 ⇒ 必须独立解析（否则 Agent 域读错目录）。
+    if cfg.get("_raw_dir"):
+        app.config["_raw_dir"] = cfg["_raw_dir"]
+    if cfg.get("_classified_dir"):
+        app.config["_classified_dir"] = cfg["_classified_dir"]
+
+    # AR03-ROUTE-G03（#59-b）：扩展层必须 **先于** schema 初始化装配 ——
+    # ``init_extensions`` 把 DB 路径记录到 app 对象上，此后
+    # ``get_db_path()`` 才可用（Service 层的 ``service_transaction``
+    # 依赖它，例如 ``GET /api/export``）。
+    init_extensions(app, cfg["_db_path"])
 
     conn = get_db_connection(cfg)
     try:
@@ -100,11 +143,18 @@ def create_app(config=None):
     # AR03-ROUTE-G02 / Issue #59-a：此前未接线的真 Blueprint。
     app.register_blueprint(index_bp)               # GET /
     app.register_blueprint(agent_policy_bp)        # GET /api/agent-policy/status
+    # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-1）：2 个 stub → 真 Blueprint。
+    app.register_blueprint(config_bp)              # GET/POST config + GET export
+    app.register_blueprint(prompts_bp)             # 5 条提示词编辑路由
+    # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-2）：弃牌域 3 条路由。
+    app.register_blueprint(discard_bp)             # GET pile / POST restore / POST move-to-discard
+    # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）：Agent 域 9 条路由。
+    # ⚠️ ``/api/agent/save-note`` 的 403 禁令 **内建** 在 agent_bp 里。
+    app.register_blueprint(agent_bp)              # agents / prompt / raw / vault / process / save-note / import-tasks
 
-    # M4: preserve remaining legacy-only HTTP routes during Factory cutover.
-    # These adapters can be removed one module at a time after independent migration.
-    from server.app.legacy_compat import register_legacy_compat
-    register_legacy_compat(app, cfg)
+    # AR03-ROUTE-G03（#59-b）B-b-4：兼容桥 **已退役**（墓碑文件，
+    # ``server/app/legacy_compat.py``）。装配流程 **不再** import 它。
+    # 全部 14 个域都已迁成真 Blueprint ⇒ 单一路由提供者成立。
 
     @app.route("/api/health")
     def _health():

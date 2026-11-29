@@ -31,7 +31,9 @@
 
 import { renderTaskGrid } from './presentation.js';
 
-var meta = {
+// AR03-FE-G04（批次 C-5 · 方案 α）：改名 ``pageMeta`` ——
+// 本模块是 owner 工厂，**不** 实现 registry 契约（meta/mount/unmount）。
+var pageMeta = {
   name: 'tasks',
   version: '1.0.0-p3b',
   deps: ['timer']
@@ -303,16 +305,32 @@ export function createTasksOwner(deps) {
 }
 
 // ---------------------------------------------------------------------------
-// registry Feature 契约（meta / mount / unmount）
+// 页面生命周期钩子（**不是** registry Feature 契约）
 // ---------------------------------------------------------------------------
 //
-// 本模块是 **页面级** Feature：任务页可见时 mount，���开时 unmount。
+// AR03-FE-G04（批次 C-5 · 方案 α）：本模块是 **owner 工厂**
+// （``createTasksOwner(deps)``），**没有** 被注册进
+// ``static/app.entry.js`` 的 ``MODULE_CONTRACTS``（该常量目前不存在）。
+//
+// ⇒ 它 **不得** 实现 registry 契约（``meta`` / ``mount`` / ``unmount``）——
+// 实现了却没人注册 = 「契约孤儿」：看起来有契约，实际永远不会被挂载。
+//
+// 本模块因此把生命周期钩子改名为 **非契约名**
+// （``pageMeta`` / ``onPageMount`` / ``onPageUnmount``）：
+//   * 行为 **完全不变**（仍可被未来的装配根调用）；
+//   * 但 **不再** 冒充 registry 契约 ⇒ 门禁不再误判。
+//
+// 下面的 ``onPageMount`` 里的 ``window.__tasksOwner`` 探针：
+// 该全局 **从未被写**（全仓库 0 处写入）⇒ 恒为 ``null`` ⇒
+// 「读不到 owner 就跳过刷新」是这条路径的既有行为，**本批不改**。
+//
+// 本模块的 mount 语义：任务页可见时挂载，离开时卸载。
 // unmount 只释放 **本模块自己的** 监听 / 待补渲染标记，
 // **绝不** 清空权威数据（任务数据在下次 load 时刷新）。
 
 var _mounted = false;
 
-function mount(rootEl, ctx) {
+function onPageMount(rootEl, ctx) {
   if (_mounted) return;
   _mounted = true;
   var owner = (typeof window !== 'undefined' && window.__tasksOwner) ? window.__tasksOwner : null;
@@ -323,15 +341,19 @@ function mount(rootEl, ctx) {
     } catch (e) { console.error('[tasks] mount', e); }
   }
   var bus = (typeof window !== 'undefined' && window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
-  if (bus) bus.emit('module:mounted', { name: meta.name });
+  if (bus) bus.emit('module:mounted', { name: pageMeta.name });
 }
 
-function unmount(rootEl) {
+function onPageUnmount(rootEl) {
   if (!_mounted) return;
   _mounted = false;
   var bus = (typeof window !== 'undefined' && window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
-  if (bus) bus.emit('module:unmounted', { name: meta.name });
+  if (bus) bus.emit('module:unmounted', { name: pageMeta.name });
 }
 
-export { meta, mount, unmount };
-export default { meta: meta, mount: mount, unmount: unmount };
+export { pageMeta, onPageMount, onPageUnmount };
+export default {
+  pageMeta: pageMeta,
+  onPageMount: onPageMount,
+  onPageUnmount: onPageUnmount
+};
