@@ -398,3 +398,19 @@
 | Issue #59 的关闭 | **未执行**。按计划 §7「生成/验证分离」，Issue 关闭与证书会签由**独立验证 Agent** 在 CI 全绿后执行。Agent **不**自行勾选会签框。 |
 
 ---
+
+## 11. 2026-11-29 — 全仓代码静态审计缺陷与缺口 Issue 分类登记（#94–#100）
+
+> **本节的范围**：基于 `origin/main` @ `77b7fb4` 并交叉核对在途分支（PR #85–#92）去重后，将尚未被既有台账（#58–#72）覆盖的代码级缺陷、脚本防线对齐项及测试/文档缺口按类别登记为 7 条 GitHub Issues（#94–#100）。
+> **公开披露与红线自检**：全部 Issue 正文遵守 `.github/SECURITY.md`，不含任何凭据、Cookie、私钥、攻击载荷或受保护路径数据；仓库侧仅追加本审计台账文件 `docs/external-write-log.md`。
+
+| 时间 | 操作 | 目标 | 理由 | 执行者 | 幂等键 | 关联 Issue |
+|---|---|---|---|---|---|---|
+| 2026-11-29T18:35:00+08:00 | `gh issue create` | `super-automation-learning-tool#94` | 登记前端首屏顶层同步崩溃与模块断链缺陷（`app.js` L941/L3790 + `gacha` ESM 导出缺失） | 协作者 (`weng-zhihao070721`) | - | #94 |
+| 2026-11-29T18:35:05+08:00 | `gh issue create` | `super-automation-learning-tool#95` | 登记 `DELETE /api/tasks/<id>` 外键约束 500 未修复及漏清下游 `prerequisite_ids` 致死锁缺陷 | 协作者 (`weng-zhihao070721`) | - | #95 |
+| 2026-11-29T18:35:10+08:00 | `gh issue create` | `super-automation-learning-tool#96` | 登记抽卡池分界条件不一致（`<=` vs `<`）与前端连抽/换牌/弃牌恢复状态错位 | 协作者 (`weng-zhihao070721`) | - | #96 |
+| 2026-11-29T18:35:15+08:00 | `gh issue create` | `super-automation-learning-tool#97` | 登记计时器恢复漏算 `paused_seconds`、面板完成漏联动任务完成及自由卡刷新死锁 | 协作者 (`weng-zhihao070721`) | - | #97 |
+| 2026-11-29T18:35:25+08:00 | `gh issue create` | `super-automation-learning-tool#98` | 登记备份与停服脚本对齐红线三层防线、SQLite WAL 在线热备及端口精确匹配治理项 | 协作者 (`weng-zhihao070721`) | - | #98 |
+| 2026-11-29T18:35:35+08:00 | `gh issue create` | `super-automation-learning-tool#99` | 登记本地监听默认值、知识库路径安全封装复用、前端 HTML 转义委托与离线资源本地化缺口 | 协作者 (`weng-zhihao070721`) | - | #99 |
+| 2026-11-29T18:35:45+08:00 | `gh issue create` | `super-automation-learning-tool#100` | 登记 CI 行为测试执行、棘轮签名去重盲区、E2E 异常退出码及启动链三方文档冲突缺口 | 协作者 (`weng-zhihao070721`) | - | #100 |
+| 2026-11-29T18:36:30+08:00 | `git push -u origin docs/audit-issues-ledger-20261129` + `gh pr create` | `refs/heads/docs/audit-issues-ledger-20261129` | 按分支保护与外部写审计规范提交 #94–#100 外部写操作台账 PR（仅修改 `docs/external-write-log.md`） | 协作者 (`weng-zhihao070721`) | - | #94-#100 |
