@@ -8,6 +8,53 @@
 
 ---
 
+## ⚠️ 修正记录（2026-11-30）
+
+> **本节由独立复核会话追加，保留全部原表述痕迹，未删改任何原章节的结论性文字。**
+> **复核基线**：同为 `origin/main` = `488de8fa20940556f33eb6a260f64894f6c1b95e`。
+> **取证方法**：`git cat-file blob <ref>:<path>` + Python 行解析（**不使用** PowerShell 的 `Get-Content | Measure-Object -Line`，它会丢空行）；行数三口径定义见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.0。
+> **配套文档**：`docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md`（重构方向与路线图）。
+
+### 0.C 修正摘要（8 项）
+
+| # | 修正对象 | 原表述 | 修正后 | 详见 |
+|---|---|---|---|---|
+| **C-1** | §3.1 / §3.3 / §8.2 / §8.4 E3 的「数字不存在」指控 | 「P3 的 3482 → 2935、P5 的 2685 在 git 全量历史中不存在，是捏造数字」 | **数字真实存在，是「计数口径不同」**。`92c92fa` = 总行 3801 / 非空行 3482 / 非空非注释行 2934；`179deeb` = 总行 2685 | §3.3 / §3.4 |
+| **C-2** | §9.1 D-1（`renderDrawnCard` / `playCardFlyAnimation` 可删） | 「DOM id 命中 0 ⇒ 死代码可删」 | **撤回**。二者被区间外活代码调用：`renderDrawnCard` @ L914/L1179/L2196/L2440/L2706；`playCardFlyAnimation` @ L920/L2711 | §9.1 |
+| **C-3** | §9.1 D-5 / §9.3 R-2 / §9.4 G-5（`replaceReasonBar` / `rr_allow_repeat` / `rr_hide_today` 可删；白名单三条已腐化） | 「DOM id 命中 0 ⇒ 死代码可删」；「白名单三条已腐化」 | **撤回**。三者由 `showReplaceReason()` @ L2359–L2375 **运行时 `createElement` / `innerHTML` 生成**；换卡链是活链路。白名单**符号存在且被调用**，腐化的是**理由措辞**，不是符号 | §9.1 / §9.3 / §9.4 |
+| **C-4** | §8.3「模块化完成度 18% / 加上部分达成 40%」 | 精确百分比 | **伪精确，撤回**。行数加权法把「owner 未接线」记为 app.js 的 0 行贡献，权重无依据。改为**可数表** | §8.3 |
+| **C-5** | §7.2 / §8.2 判据 12 与 §8.4 F3（P2 的「290/230 行薄别名」） | 「❌ 证伪：2586 行 / 50 路由 / 37 处 execute」 | **该条成立，本报告正确**。补口径：`.execute(` 共 **76** 处（其中 `cursor.execute` 37），另有 **10 个转发壳** | §7.2 / §8.2 |
+| **C-6** | §0.2 权威行数表 | 未标口径 | 补口径：总行 / 非空行 / 非空非注释行 | §0.2 |
+| **C-7** | §5.1 owner 裁定表（11 个 owner） | 目录粒度 | 补**文件粒度**：`gacha/presentation.js` / `timer/presentation.js` / `tasks/presentation.js` 另有引用方；`sleep/index.js` 在 `origin/main` 上零引用 | §5.1 |
+| **C-8** | §9.1 D-6（`free-card/index.js` 988 行）/ §9.1 D-10 | 行数未标口径 | 订正为 **961 总行 / 776 非空非注释行**；`static/free-task.js` 961 + `static/bootstrap-first-card.js` 577 = **1538 总行** | §9.1 |
+
+### 0.D 修正后的取证命令（可原样复现）
+
+```powershell
+# 行数三口径（勿用 Get-Content | Measure-Object -Line —— 它会丢空行）
+$tmp = "$env:TEMP\blob.bin"
+git cat-file blob '488de8fa:static/app.js' > $tmp
+$lines = [System.IO.File]::ReadAllLines($tmp)
+$lines.Count                                                        # 总行
+($lines | ? { $_.Trim().Length -gt 0 }).Count                        # 非空行
+($lines | ? { $t=$_.Trim(); $t.Length -gt 0 -and -not $t.StartsWith('//') }).Count   # 非空非注释行
+```
+
+```powershell
+# D-1 的反证：两个函数被区间外活代码调用
+git grep -n "renderDrawnCard" 488de8fa -- static/app.js
+git grep -n "playCardFlyAnimation" 488de8fa -- static/app.js
+```
+
+```powershell
+# D-5 / G-5 的反证：运行时生成的 DOM
+git grep -n "replaceReasonBar\|rr_allow_repeat\|rr_hide_today\|doReplace" 488de8fa -- static/app.js
+```
+
+---
+
+---
+
 ## 0. 事实基线（每条带证据指针）
 
 ### 0.1 仓库与基线
@@ -37,6 +84,16 @@
 | `server/backend_api.py` | **2586** | 99,047 | `git show origin/main:server/backend_api.py` |
 | `src/index.html` | **970** | 67,692 | 同上 |
 
+> ⚠️ **2026-11-30 口径补充（修正 C-6，保留原表述）**：上表的「行数」一律是 **总行**口径（`split('\n').length - 1`，与 `wc -l` 一致）。
+> 为避免与 P1–P5 交付报告中的「非空行 / 非空非注释行」读数混淆，2026-11-30 复核补齐**三口径**实测（基线同为 `488de8fa`）：
+>
+> | 文件 | 总行 | 非空行 | 非空非注释行 |
+> |---|---|---|---|
+> | `static/app.js` | **3838** | **3512** | **2924** |
+> | `server/backend_api.py` | **2586** | **2310** | **2169** |
+>
+> 取证命令见 §0.D。**后续引用本报告数字时必须标注口径。**
+>
 > ⚠️ **主控提示词 §2.2 给出的 `app.js` = 153.6 KB / 3658 行、`app.entry.js` = 230 行与本基线不符。**
 > 实测：`origin/main` 的 `app.js` 为 **162,385 字节 / 3838 行**。
 > 153.6 KB / 3658 行对应的是 **另一份工作区状态**（`stash@{0}` / `24d84958` 的 157,135 字节 / 3658 行），
@@ -298,29 +355,42 @@ git diff --numstat 92c92fa^ 92c92fa -- static/app.js
 3658, 3659, 3786, 3801, 3812, 3838, 3856
 ```
 
-> ### 3.3 §2.3(d) 行数轨迹的核实结论 —— **被证伪**
+> ### 3.3 §2.3(d) 行数轨迹的核实结论 —— **原结论已按修正 C-1 订正**
 >
-> | 主张 | 来源 | 核实结果 |
-> |---|---|---|
-> | `app.js` = 2711 行（2026-08） | `docs/P5_DIRECTORY_AND_SCRIPTS_CLEANUP_20261122.md:93` | ✅ **成立**（`2b29386` = 2711 行） |
-> | `app.js` = 2685 行（P5 声称收尾后） | `docs/P5_FINAL_DELIVERY_REPORT_20261122.md:263` | ❌ **证伪**。2685 行是 **2026-06-05 `179deeb`「完整视觉升级」**的版本，比 P1–P5 早 **近 6 个月**。P5 声称的「2711 → 2685」是一次**跨 4 个月的回溯比对**，不是 P5 自身的改动。 |
-> | `app.js` = 2935 行（P3 声称收尾后） | `docs/P3_FRONTEND_MODULARIZATION_DELIVERY_20261121.md` | ❌ **证伪**。2935 行在任何 ref、任何 stash、任何游离 commit 中**都不存在**（`git fsck --unreachable` 全量扫描 130 个含 `app.js` 的游离 commit，行数集合无 2935）。 |
-> | `app.js` = 3482 行（P3 声称迁移前） | 同上 | ❌ **证伪**。3482 同样不存在。 |
-> | `app.js` = 3658 行（今天） | 主控提示词 §2.2 | ❌ **与 `origin/main` 不符**。`origin/main` = **3838** 行 / 162,385 字节。3658 行是**在飞批次** `2d4dc94` 的中间产物。 |
+> ⚠️ **2026-11-30 修正（C-1，保留原表述）**：本节原文把 P3 的「3482 / 2935」与 P5 的「2685」判为「**在任何 ref 中都不存在**、是捏造数字」。
+> **该判断错误。** 2026-11-30 复核以 `git cat-file blob <ref>:<path>` + Python 行解析重新取证（命令见 §0.D），
+> 发现这三个数字**真实存在**，**只是计数口径与本报告不同**。原表逐条订正如下（原表述保留在「原表述」列）：
+>
+> | 主张 | 来源 | 原表述（本报告 2026-11-29 的判断） | **修正后（2026-11-30 实测）** |
+> |---|---|---|---|
+> | `app.js` = 2711 行（2026-08） | `docs/P5_DIRECTORY_AND_SCRIPTS_CLEANUP_20261122.md:93` | ✅ **成立**（`2b29386` = 2711 行） | ✅ **维持成立**。口径 = **总行**（`2b29386` 实测总行 2711） |
+> | `app.js` = 2685 行（P5 声称收尾后） | `docs/P5_FINAL_DELIVERY_REPORT_20261122.md:263` | ❌ **证伪**（原表述：「2685 行是 2026-06-05 `179deeb` 的版本，比 P1–P5 早近 6 个月」） | ⚠️ **原表述前半正确、后半结论错误**。**2685 确实 = `179deeb`（2026-06-05）的总行数**（实测：总行 2685 / 非空行 2500 / 非空非注释行 2475）—— **数字真实存在，不是捏造**。**但「P5 交付当天 = 2685」这一读法仍不成立**：P5 交付 commit `05e29db` 的 `app.js` 实测 **总行 3801 / 非空行 3482 / 非空非注释行 2934**。⇒ 「P5 的这条数据跨 4 个月回溯」这一**实质判断依然成立**，只是「数字不存在」的措辞须改为「**数字存在但口径为另一时间点的总行数**」 |
+> | `app.js` = 2935 行（P3 声称收尾后） | `docs/P3_FRONTEND_MODULARIZATION_DELIVERY_20261121.md` | ❌ **证伪**（原表述：「2935 行在任何 ref、任何 stash、任何游离 commit 中都不存在」） | ❌ **该判断错误**。实测 `92c92fa`（P3 交付 commit）的 `static/app.js` = **总行 3801 / 非空行 3482 / 非空非注释行 2934**。**2935 ≈ 2934 = 非空非注释行口径**（差 1 行为计数取整）。⇒ **数字真实存在**，是**口径差异** |
+> | `app.js` = 3482 行（P3 声称迁移前） | 同上 | ❌ **证伪**（原表述：「3482 同样不存在」） | ❌ **该判断错误**。**3482 = `92c92fa` 的非空行**（实测：总行 3801 / 非空行 3482 / 非空非注释行 2934）。⇒ **数字真实存在**，是**口径差异** |
+> | `app.js` = 3658 行（今天） | 主控提示词 §2.2 | ❌ **与 `origin/main` 不符** | ✅ **维持成立**。`origin/main` = **3838 总行** / 162,385 字节；3658 是**在飞批次** `2d4dc94` 的中间产物 |
+>
+> **「548 / 547 之差」是什么（原报告未解释，2026-11-30 补齐）**：
+> `92c92fa` 的 `app.js` 三口径为 **3801 总行 / 3482 非空行 / 2934 非空非注释行**。
+> ⇒ **3801 − 3482 = 319**（空行）；**3482 − 2934 = 548**（`//` 注释行）。
+> P3 报告写的「3482 → 2935（−547）」，**两个数字分别来自两种不同口径**（非空行 → 非空非注释行），
+> 其差值 **548 ≈ 547** 实际是**注释行数**，**不是被删除的代码行数**。
 >
 > **口径推断（对 P5 的 2685 最有解释力的一种）**：
 > P5 §10 与 `README.md` 变更记录写「`app.js` 行数 2711 → 2685」。2711 = `2b29386`（2026-08-04），
 > 而 2685 = `179deeb`（2026-06-05）。**这两个数字来自两个相差 2 个月的 commit**，
 > 且 2685 **小于** 2711 —— 方向上是"变小"，但**不是同一时间轴上的移动**。
 > 唯一自洽的解释：P5 记录时**读了工作区里一份未提交的历史快照**（可能是 2026-06 的某个 stash
-> 或备份），并把它当作"当前"写入报告。**P5 报告的这条数据在入库的 git 历史中无对应事实。**
+> 或备份），并把它当作"当前"写入报告。
+> ⚠️ **2026-11-30 修正**：原表述末句「**P5 报告的这条数据在入库的 git 历史中无对应事实**」**须撤回** ——
+> 该数字**在 git 历史中有确切对应事实**（`179deeb` 的总行数）。**须改为**：「P5 报告的这条数据**所描述的时点**与 git 历史中的对应 commit **不一致**」。
+> **实质判断（P5 未使 `app.js` 变短）不受影响。**
 >
 > ### 3.4 真正的行数轨迹（按 git 事实重建）
 >
 > ```
-> 2026-06-05  179deeb   2685   ← 文档里那个 "2685" 的真身
+> 2026-06-05  179deeb   2685   ← 文档里那个 "2685" 的真身（**总行**口径）
 >     ...
-> 2026-08-04  2b29386   2711   ← 文档里那个 "2711" 的真身
+> 2026-08-04  2b29386   2711   ← 文档里那个 "2711" 的真身（**总行**口径）
 >     ...
 > 2026-11-12  1e5b80a   3801   ← +911（+33%），一次性
 > 2026-11-27  92c92fa   3801   ← P3 交付，0 改动
@@ -332,6 +402,11 @@ git diff --numstat 92c92fa^ 92c92fa -- static/app.js
 > **结论**：P1–P5 期间 `app.js` **从未被瘦身**。它在 P3 交付那天就是 3801 行，
 > 交付报告却写「3482 → 2935（−547）」。P5 交付那天仍是 3801 行，
 > 交付报告却写「2685 行」。
+>
+> ⚠️ **2026-11-30 修正（C-1）**：上述结论**完全成立，不受影响** —— P1–P5 期间 `app.js` 净 +0 行是 git 事实。
+> 需要订正的只是**「交付报告写的数字」的性质**：3482 / 2935 / 2685 **不是捏造数字**，而是
+> ① **口径不同**（非空行 / 非空非注释行）＋ ② **时点不同**（`179deeb` 是 2026-06-05 的版本）。
+> ⇒ 精确表述应为：「**P1–P5 期间 `app.js` 未被瘦身（净 +0 行，git 事实）；交付报告引用的行数数字采用了与本报告不同的计数口径与时点，因而不能读作「本批次使 `app.js` 变短」。**」
 
 ### 3.5 `1e5b80a`（2026-11-12）的性质 —— 巨型文件的真实来源
 
@@ -663,6 +738,31 @@ oninput="clearTimeout(window._st); ... renderTasks(,300)" → renderTasks
 > **口径说明**：owner 目录共 11 个（`agent-readonly`/`config`/`free-card`/`gacha`/`knowledge`/`prompts`/`schedule`/`sleep`/`state-assessment`/`tasks`/`timer`）。
 > 上表第 11 行展开为 11a–11d（`gacha`/`free-card`/`tasks`/`sleep` 四个目录的 **owner 主体**无人调用），
 > 加第 2/3 行的 `tasks/editor`/`tasks/lifecycle` 子模块。
+>
+> ⚠️ **2026-11-30 补充（C-7）：本表的「无人调用」是目录粒度，须按文件粒度读。**
+> 2026-11-30 复核以路径感知的检索（对每个 owner 文件检索其 `modules/<owner>/<file>` 导入形态）实测：
+>
+> | owner 文件 | `origin/main` 总行 | **运行时接入方**（实测） | 本表对应行 |
+> |---|---|---|---|
+> | `tasks/editor.js` | 387 | `app.entry.js` L27 **静态 import** | 第 1 行 |
+> | `tasks/lifecycle.js` | 731 | `app.entry.js` L28 **静态 import** | 第 2 行 |
+> | `tasks/index.js` | 360 | **无** | 11c |
+> | `tasks/presentation.js` | 143 | 仅被 `tasks/index.js` 静态 import ⇒ **随 11c 一同不可达** | 11e |
+> | `gacha/index.js` | 793 | **无** | 11a |
+> | `gacha/presentation.js` | 43 | `app.js` L2811/L2819 **动态 import** ⇒ **可达** | 第 4 行 |
+> | `free-card/index.js` | 961 | **无** | 11b |
+> | `sleep/index.js` | 167 | `origin/main` 上 **无**（工作区 `2d4dc94` 已在 `app.entry.js` 接线） | 11d |
+> | `timer/index.js` | 380 | `app.js` L619 **动态 import** | 第 3 行 |
+> | `timer/presentation.js` | 169 | `app.js`（动态）+ `timer/index.js`（静态） | 11f |
+> | `schedule/index.js` | 243 | `app.js` L3182 动态 | 第 5 行 |
+> | `knowledge/index.js` | 234 | `app.js` L3246 动态 | 第 6 行 |
+> | `config/index.js` | 123 | `app.js` L3341 动态 | 第 7 行 |
+> | `prompts/index.js` | 372 | `app.js` L3478 动态 | 第 9 行 |
+> | `agent-readonly/index.js` | 374 | `app.js` L3390 动态 | 第 8 行 |
+> | `state-assessment/index.js` | 220 | `app.js` L3592 动态 | 第 10 行 |
+>
+> ⇒ **精确表述**：「**4 个 owner 目录的 `index.js` 无人 import**」（本表 11a–11d），**不是**「4 个 owner 目录整体无引用」。
+> **同目录的 `presentation.js` 另有引用方**（`gacha/presentation.js` ← `app.js` L2811/L2819；`timer/presentation.js` ← `app.js` + `timer/index.js`；`tasks/presentation.js` ← 仅 `tasks/index.js`，因而随 11c 一同不可达）。
 
 ### 5.2 facade vs 独立实现的判别依据
 
@@ -964,6 +1064,49 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 >
 > **不达成的那 60% 与 §4 的 B+C 区（1671 行 = 43.6%）高度重合**，
 > 差额来自 A 区中"owner 已存在但 classic 侧未删"的过渡态（灰色区 G1/G2/G3）。
+>
+> ⚠️ **2026-11-30 修正（C-4）：撤回上述两个百分比，改为可数表。**
+>
+> **撤回理由**：行数加权法把「**owner 未接线**」记为 `app.js` 的 **0 行贡献** ——
+> 即「owner 有 793 行完整实现但运行时不可达」在加权中被当作「`app.js` 没有这 793 行」，
+> 而这恰恰是本报告要论证的核心问题本身。**用有问题的现象给有问题的结论定权重，会产生循环论证。**
+> 此外「18.2% / 22.1% / 59.6%」三位小数级的精度**没有可复核的权重依据**
+> （如「A 区 2164 行中约 1600 行仍是 classic 业务」中的「约 1600」无判定规则）。
+>
+> **替代口径（三张可机械复核的表）**：
+>
+> **表 A —— 11 个 owner 逐个的三状态裁定**（判定规则：`app.entry.js` 静态 import ⇒ 已装配；`app.js` 动态 import ⇒ 被动装配；两者皆无 ⇒ 未接线）：
+>
+> | 状态 | 数量 | owner | 运行时可达性 |
+> |---|---|---|---|
+> | **已装配（静态）** | **2** | `tasks/editor`、`tasks/lifecycle` | 可达（同步） |
+> | **被动装配（动态）** | **7** | `timer`、`gacha/presentation`、`schedule`、`knowledge`、`config`、`prompts`、`agent-readonly`、`state-assessment`（其中 `gacha/presentation` 仅 2 个函数） | 可达（异步） |
+> | **未接线** | **2** | `gacha/index`（793 总行）、`free-card/index`（961 总行）、`tasks/index`（360 总行）、`sleep/index`（167 总行）—— **合计 2281 总行 owner 代码运行时不可达** | **不可达** |
+>
+> **表 B —— `app.js` 中按域的残留行数**（可由 §4.2 分区表逐段相加复核）：
+>
+> | 域 | `app.js` 残留总行 | 归属 owner | 状态 |
+> |---|---|---|---|
+> | 抽卡 | 约 700 | `gacha/` | 双轨（owner 未接线） |
+> | 自由卡 | **684** | `free-card/` | 双轨（owner 未接线） |
+> | 任务 | 约 325 | `tasks/` | 三块不同状态（editor/lifecycle 已唯一实现；index 双轨） |
+> | 计时 | 约 547 | `timer/` | 半双轨（owner 管状态，classic 管编排） |
+> | 其余 6 域 | 约 473 | 各域 owner | 真 facade（classic 侧可删） |
+> | 非业务（胶水 / 前言 / 启动） | 约 179 | — | — |
+>
+> **表 C —— 门禁覆盖缺口**：
+>
+> | 缺口 | 实测 |
+> |---|---|
+> | 涉及文件体量的门禁 | **0 个**（`ci/gate-baseline.json` 的 7 个门禁无一涉及） |
+> | 能看见顶层 `function` 声明的门禁 | **0 个**（规则⑦只检测 `window.X =`；脚本 L530–L536 自述「不参与未登记检测」）；`app.js` 顶层函数声明 **174** 个 |
+> | 「同一职责只能有一份实现」的机械判据 | **不存在** |
+> | 装配根权威声明 | `MODULE_CONTRACTS` / `APP_SCOPED_MODULES` **均不存在** |
+>
+> ⇒ **结论（不含伪精确百分比）**：
+> **11 个 owner 中仅 2 个真正接管了运行时；7 个是被动装配的薄壳；2 个（合计 2281 总行 owner 代码）运行时完全不可达。**
+> **「模块化迁移完成度」这一表述本身不成立** —— 因为**没有任何一批次把业务实现从 `app.js` 中迁出**，
+> 迁移量 = **0**。可用**唯一**的无歧义指标是：**`app.js` 在 P1–P5 期间净 +0 行**（§3.1 E1，git 事实）。
 
 ### 8.4 结论性判断（明确表态）
 
@@ -989,6 +1132,17 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 | **E1** | `git diff --numstat 92c92fa^ 92c92fa -- static/app.js` → **空**。P1/P2/P3/P4/P5 五个 commit **全部**未触及 `static/app.js` | git 事实 |
 | **E2** | `git show --stat 594f0e4 -- server/` → **25 个新增文件，0 修改 `backend_api.py`**；而 P2 报告声称 backend_api.py 已成「230 行薄别名」 | git 事实 vs 文档 |
 | **E3** | P3 声称的「3482 → 2935」、P5 声称的「2685」、P2 声称的「290 行薄别名」—— **这三个数字在 git 全量历史（含 130 个游离 commit + 4 个 stash + 全部 refs）中均不存在** | git 全量考古 |
+
+> ⚠️ **2026-11-30 修正（C-1 / C-5）：E3 与 F1 的「数字不存在」表述须撤回；F3 维持成立。**
+>
+> | # | 条目 | 原表述 | **修正后** |
+> |---|---|---|---|
+> | **E3** | 「3482 / 2935 / 2685 在 git 全量历史中均不存在」 | 「数字不存在」 | ⚠️ **P3 的 3482 / 2935 与 P5 的 2685 数字真实存在**，但**口径不同**：`92c92fa` = 总行 3801 / **非空行 3482** / **非空非注释行 2934**（≈2935）；`179deeb` = **总行 2685**。**P2 的「290 行薄别名」这一条仍然成立**（实测 `origin/main` = 2586 总行 / 50 路由 / 76 处 `.execute(`，其中 `cursor.execute` 37） |
+> | **F1** | 「P3 声称 app.js 瘦身 547 行；2935 与 3482 **在任何版本中都不存在**」 | 「数字不存在 + 失实」 | ⚠️ **数字存在（口径差异）**，但**实质判断不变**：该 commit 对 `app.js` 的 numstat = **0** ⇒ P3 **确实没有**使 `app.js` 变短一行。「−547」实为**注释行数**（3482 非空行 − 2934 非空非注释行 = 548），**不是被删的代码行数** |
+> | **F2** | 「P5 声称 app.js = 2685 行；2685 = `179deeb`，比 P5 早 6 个月；P5 当天实际 = 3801」 | — | ✅ **维持成立**（数字真实，但**时点**是 2026-06-05）。仅须把「P5 报告的这条数据在 git 历史中无对应事实」改为「**所描述的时点与 git 历史对应 commit 不一致**」 |
+> | **F3** | 「P2 声称 backend_api.py = 290/230 行薄别名、零路由零 SQL；实测 2586 行 / 50 路由 / 37 处 `cursor.execute`」 | — | ✅ **维持成立**，并补口径：`.execute(` 共 **76** 处（`cursor.execute` 37 + `cur.execute`/`conn.execute` 39）；另有 **10 个转发壳**（8 个 `ensure_*` + `insert_task_feedback_event` + `migrate_legacy_schedule_tables`）；`CREATE TABLE`/`CREATE INDEX`/`ALTER TABLE` 命中 **0**（DDL 唯一写者已成立） |
+>
+> ⇒ **修正后的 E3 表述**：「P3 / P5 交付报告引用的行数数字**采用了与本报告不同的计数口径与时点**（P3 = 非空行 / 非空非注释行；P5 = 2026-06-05 的总行数），**因此不能读作「该批次使 `app.js` 变短」**；git 事实是 P1–P5 五个 commit 对 `app.js` 的 numstat **全为 0**。P2 的「290 行薄别名」则**确实不成立**（实测 2586 总行 / 50 路由 / 76 处 `.execute(`）。」
 
 > **「重构未真正生效」在交付报告上的具体失实点**（按严重度排序）：
 >
@@ -1044,18 +1198,32 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 判据：① 代码绑定到 `origin/main:src/index.html` 中不存在的元素，或 ② 调用全文无声明的函数，
 或 ③ 位于 L942 之后因而永不可达，**且** ④ 没有任何 owner 依赖它。
 
+> ⚠️ **2026-11-30 修正（C-2 / C-3 / C-8）：本节判据①本身不充分，撤回 D-1 与 D-5 两条，并订正三处行数。**
+>
+> **判据①的缺陷（这是 D-1 / D-5 的共同根因）**：
+> 「代码绑定到 `index.html` 中不存在的元素」**只对「静态写死的 DOM 绑定」成立**，
+> 对以下两类**无效**：
+> ① **不绑定 DOM、而是被区间外活代码调用的函数**（⇒ D-1）；
+> ② **DOM 由运行时 `createElement` / `innerHTML` 生成**的代码（⇒ D-5）。
+>
+> **修正后的判据集合（可机械复核，六步全过才算「可删」）** —— 与 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §3.2 一致：
+> **S1** 全仓裸标识符引用数 = 0（不含自身声明）｜**S2** 不在 `src/index.html` 的 inline handler 中被调用｜
+> **S3** 不被任何运行时 `createElement` / `innerHTML` 生成的 id / `onclick` 路径引用｜
+> **S4** 不被任何 owner 经 `deps` 注入消费｜**S5** owner 侧存在等价实现 **且** 该 owner 能通过 ESM 链接期 **且** 有运行时接入方｜
+> **S6** 「位于 L942 之后」只推出**不可达**，不推出**死代码** —— 若其绑定目标 DOM 确实存在，它是「**从未执行的活代码**」，处置是**修崩溃让它执行**。
+
 | # | 对象 | 行数 | 判据（可复现） |
 |---|---|---|---|
-| **D-1** | `static/app.js` **L937–L1343**（多抽连抽全段：`drawGachaMulti` / `renderMultiResults` / `appendSummaryChip` / `activateMultiCard` / `playCardFlyAnimation` / `renderDrawnCard` / 多抽结果渲染） | 407 | `git grep -c "gachaMultiBtn\|gachaMultiCount\|gachaMultiResult\|gachaMultiSummary\|gachaMultiList" origin/main -- src/index.html` → 全部 **0**；`.gacha-multi-item` class 命中 **0** |
+| **D-1** | `static/app.js` **L937–L1343**（多抽连抽全段：`drawGachaMulti` / `renderMultiResults` / `appendSummaryChip` / `activateMultiCard` / `playCardFlyAnimation` / `renderDrawnCard` / 多抽结果渲染） | 407 | `git grep -c "gachaMultiBtn\|gachaMultiCount\|gachaMultiResult\|gachaMultiSummary\|gachaMultiList" origin/main -- src/index.html` → 全部 **0**；`.gacha-multi-item` class 命中 **0**<br>❌ **2026-11-30 撤回本条（修正 C-2）**：本条把整段 407 行判为可删，**错误**。<br>**实测反证**：`renderDrawnCard` 被 **L914 / L1179 / L2196 / L2440 / L2706** 调用；`playCardFlyAnimation` 被 **L920 / L2711** 调用 ⇒ 二者**被区间外活代码调用**，违反 S1，**不是死代码**。<br>⇒ **本条须拆分为**：`static/app.js` **L937–L1191**（255 行：多抽段前半 —— `drawGachaMulti` / `renderMultiResults` / `appendSummaryChip` / `activateMultiCard`，其调用点全在被删段内，且绑定的 5 个 id 在 `index.html` 命中 0）**可删**；**L1192–L1343**（152 行：`playCardFlyAnimation` + `renderDrawnCard`）**必须保留**。<br>⚠️ 旁证：在飞批次 `2d4dc94` 实际删除 265 行、净 −179，量级与「只删多抽段前半 + 不删抽卡主流程」吻合 ⇒ **正确判据 = 「是否被区间外活代码调用」，不是「DOM id 是否在 `index.html` 命中」** |
 | **D-2** | `static/app.js` **L3554–L3573**（睡眠面板：`todayDateStr` / `validateBedTime` / `loadSleepPanel`） | 20 | `loadSleepInfo`/`loadWeeklyEnergyTable`/`saveSleep` 在 app.js 内**无声明**；`modules/sleep/index.js` 是唯一实现且**零调用方** ⇒ 该段是**纯悬空引用**，删除即消除 3 个未定义引用 |
 | **D-3** | `static/app.js` **L3791–L3828** 的 32 条 `addEventListener` 绑定 + **L3829–L3838** 的 9 个启动调用 | 48 | **全部位于 L942 之后**，在 `origin/main` 上**从未执行**（Node `vm.runInContext` 探针实测 `allTasks === undefined`）。⚠️ **注意**：这些绑定对应**真实存在**的 DOM 元素 ⇒ 删除它们会**移除功能**，不是删除死代码。**正确处置不是「删」，而是「把 L942 的崩溃修掉、让它们真正执行」** —— 见 §9.4 的 G-2。**故本条撤销为 D-3'** |
 | **D-4** | `static/app.js` L583–596（`.energy-btn` / `.pool-btn` 绑定）+ `gachaState.energy` / `.pool` 的 UI 分支 | ~14 | `git grep -c "energy-btn\|pool-btn" origin/main -- src/index.html` → **0**（`.cursor` 注释自称「隐藏 UI 但逻辑可用」—— 但**没有 UI 就等于没有入口**，`gachaState.energy` 恒为 `'medium'`、`pool` 恒为 `'fragment'`，与 `docs/RUNTIME_ACCEPTANCE_REPORT_20261129.md` §观察项 1 实测一致） |
-| **D-5** | `static/app.js` L2359–L2406（换卡理由弹窗 `showReplaceReason` / `readAllowRepeatReplaced` / `doReplace`） | ~48 | `replaceReasonBar` / `rr_allow_repeat` / `rr_hide_today` 在 index.html **命中数 = 0**。⚠️ **但这 4 个函数名在 `check_module_imports.js` 的 `APP_JS_GLOBAL_WHITELIST` 里被登记为「classic 层既有全局名」** ⇒ 删函数必须同步删白名单条目（否则门禁规则 ⑧ 的「条目已不存在」判定会红）。**这是一个真实的两难：白名单登记的是「inline handler 依赖」，但 `src/index.html` 里根本没有引用它们的 inline handler** ⇒ 白名单条目本身已腐化 |
-| **D-6** | `static/modules/free-card/index.js`（988 行） | 988 | `git grep -c "modules/free-card" origin/main -- static/ src/` → **0 命中**（仅自身注释）；`createFreeCardOwner` **零调用方**。⚠️ **但 `tests/characterize/test_frontend_module_contract.py` L168 断言 `import('/static/modules/free-card/index.js')` 出现在代码里** ⇒ 删除会破坏测试。**处置方向：该测试本身在断言一个从未存在的接线**，应改为断言「owner 已接线」或标记为历史 |
-| **D-7** | `static/modules/tasks/index.js`（338 行）+ `static/modules/tasks/presentation.js`（143 行） | 481 | `createTasksOwner` **零调用方**；`window.__tasksOwner` **从未被写**（`check_module_imports.js` 注释自认「恒为 null」）⇒ `onPageMount` 里的 owner 分支是**永远不执行的死分支** |
-| **D-8** | `static/modules/gacha/index.js`（742 行） | 742 | 零调用方（§3.8）；**且其 `import { renderMultiResults, playCardFlyAnimation } from './presentation.js'` 在 ESM 链接期即失败**（两者在 presentation.js 中无导出）⇒ 该模块**当前状态下根本无法被实例化** |
-| **D-9** | `static/modules/sleep/index.js`（157 行） | 157 | 零调用方；其 3 个导出函数的**真实消费者**（app.js L3570/L3571/L3827）**引用的是不存在的全局** |
-| **D-10** | `static/free-task.js`（988 行）+ `static/bootstrap-first-card.js`（577 行） | 1565 | `git show origin/main:src/index.html \| grep -E "free-task\|bootstrap-first-card"` → **空**。P3 §8 对 `free-task.js` 的「有意保持不动」是**「不修改」**的决策，不是「该加载它」的决策。⚠️ `free-task.js` 被 `check_module_imports.js` 的规则 ④ 列为「classic 层」之一，需同步核对 |
+| **D-5** | `static/app.js` L2359–L2406（换卡理由弹窗 `showReplaceReason` / `readAllowRepeatReplaced` / `doReplace`） | ~48 | `replaceReasonBar` / `rr_allow_repeat` / `rr_hide_today` 在 index.html **命中数 = 0**。⚠️ **但这 4 个函数名在 `check_module_imports.js` 的 `APP_JS_GLOBAL_WHITELIST` 里被登记为「classic 层既有全局名」** ⇒ 删函数必须同步删白名单条目（否则门禁规则 ⑧ 的「条目已不存在」判定会红）。**这是一个真实的两难：白名单登记的是「inline handler 依赖」，但 `src/index.html` 里根本没有引用它们的 inline handler** ⇒ 白名单条目本身已腐化<br>❌ **2026-11-30 撤回本条（修正 C-3）**：本条把 L2359–L2406 整段判为可删，**错误**。<br>**实测反证**：这三个 id **由 `showReplaceReason()` 在运行时生成** —— `showReplaceReason` 定义于 **L2359**；L2361 `getElementById('replaceReasonBar')` + **L2364 `bar.id = 'replaceReasonBar'`**（`createElement` 后赋 id）；**L2373** 的 `innerHTML` 字符串生成 `id="rr_allow_repeat"`、**L2374** 生成 `id="rr_hide_today"`；**L2375** 的 `innerHTML` 生成 `onclick="doReplace()"`。<br>⇒ `doReplace` 由**运行时生成的 inline handler** 调用；`readAllowRepeatReplaced`（L2389）被 L2405 调用。**换卡链是活链路，违反 S3，不可删。**<br>⇒ **关于白名单**：原表述「白名单条目本身已腐化」**须撤回**。三个符号**确实存在且确实被运行时路径调用** —— **腐化的是「登记理由的措辞」**（写「classic 层既有全局名」，实为「运行时 `createElement` 生成的换卡链入口」），**不是符号本身**。<br>⇒ **正确处置**：**改白名单理由**，**不删符号、不删条目**。见 §9.4 G-5 的修正。 |
+| **D-6** | `static/modules/free-card/index.js`（988 行） | 988 | `git grep -c "modules/free-card" origin/main -- static/ src/` → **0 命中**（仅自身注释）；`createFreeCardOwner` **零调用方**。⚠️ **但 `tests/characterize/test_frontend_module_contract.py` L168 断言 `import('/static/modules/free-card/index.js')` 出现在代码里** ⇒ 删除会破坏测试。**处置方向：该测试本身在断言一个从未存在的接线**，应改为断言「owner 已接线」或标记为历史<br>⚠️ **2026-11-30 行数订正（修正 C-8）**：实测 **961 总行 / 776 非空非注释行**（原写 988，口径未标）。**另注**：776 非空非注释行**已超过**建议的 owner 单文件上限 500 ⇒ 迁出 `app.js` 的 684 行后它会成为**新巨型文件**，必须拆分（拆分方案见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §7.3 的 D-B 裁决项） |
+| **D-7** | `static/modules/tasks/index.js`（338 行）+ `static/modules/tasks/presentation.js`（143 行） | 481 | `createTasksOwner` **零调用方**；`window.__tasksOwner` **从未被写**（`check_module_imports.js` 注释自认「恒为 null」）⇒ `onPageMount` 里的 owner 分支是**永远不执行的死分支**<br>⚠️ **2026-11-30 行数订正（修正 C-8）**：`tasks/index.js` 实测 **360 总行**（原写 338，口径未标）；`tasks/presentation.js` 实测 **143 总行**（一致） |
+| **D-8** | `static/modules/gacha/index.js`（742 行） | 742 | 零调用方（§3.8）；**且其 `import { renderMultiResults, playCardFlyAnimation } from './presentation.js'` 在 ESM 链接期即失败**（两者在 presentation.js 中无导出）⇒ 该模块**当前状态下根本无法被实例化**<br>⚠️ **2026-11-30 行数订正（修正 C-8）**：实测 **793 总行**（原写 742，口径未标） |
+| **D-9** | `static/modules/sleep/index.js`（157 行） | 157 | 零调用方；其 3 个导出函数的**真实消费者**（app.js L3570/L3571/L3827）**引用的是不存在的全局**<br>⚠️ **2026-11-30 行数订正（修正 C-8）**：实测 **167 总行**（原写 157，口径未标）。**另注**：`app.entry.js` L100 处的注释称本模块「792 行」是**错误的** —— 792 是 `gacha/index.js` 在 `origin/main` 上的总行数 |
+| **D-10** | `static/free-task.js`（988 行）+ `static/bootstrap-first-card.js`（577 行） | 1565 | `git show origin/main:src/index.html \| grep -E "free-task\|bootstrap-first-card"` → **空**。P3 §8 对 `free-task.js` 的「有意保持不动」是**「不修改」**的决策，不是「该加载它」的决策。⚠️ `free-task.js` 被 `check_module_imports.js` 的规则 ④ 列为「classic 层」之一，需同步核对<br>⚠️ **2026-11-30 行数订正（修正 C-8）**：实测 `static/free-task.js` = **961 总行**（原写 988）；`static/bootstrap-first-card.js` = **577 总行**（一致）⇒ 合计 **1538 总行**（原写 1565）。二者均为**孤儿文件**（`index.html` 未加载、全仓 0 运行时引用；仅 `scripts/check_*.js` 的路径清单里出现） |
 
 > **D-3' 的修正说明**：审阅中我最初把 INIT/启动加载（L3791–L3838，48 行）列为「可立即删除」，
 > 复核后发现**它们绑定的 DOM 元素全部真实存在**（`#promptRefreshBtn`/`#stateAssessmentOpenBtn`/`#discardPileOpenBtn`/
@@ -1084,10 +1252,10 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 | # | 对象 | 判据 |
 |---|---|---|
 | **R-1** | `static/app.js` L10–L44（`api`/`toast`/`showModal`/`closeModal`/`escapeHtml` 5 个委托 facade） | P1 §2.4 明文规定「classic 层允许形态 = 薄 facade」；P1 §4 退役条件表明文「**不退役**（inline handler 依赖这些全局名）」。**这是合同层面唯一被点名保留的部分。** 保留，且**必须**保持纯委托形态 |
-| **R-2** | `static/app.js` 的 `window.X =` 5 条白名单（`resetReplaceChain`/`showReplaceReason`/`readAllowRepeatReplaced`/`doReplace`/`onerror`） | `resetReplaceChain` 与 `onerror` 是真实存在且被使用的。**但 `showReplaceReason`/`readAllowRepeatReplaced`/`doReplace` 三条对应的 DOM 已不存在（D-5）** ⇒ 这三条白名单条目**已腐化**，保留它们等于保留一份不成立的登记 |
-| **R-3** | `static/app.entry.js`（161 行，ESM 装配根） | P1 §2.3 / P3-F 承诺的装配根形态，方向正确（已装配 2 个 owner）。**保留并应扩展**，不应废弃 |
-| **R-4** | `static/core/**`（14 文件）+ `static/shared/**`（3 文件） | P1 §2.1 要求的微内核。**保留**。但其中 `registry.js`/`router.js`/`state.js`/`constants.js` 当前**零使用** ⇒ 保留它们不是问题，**问题是它们从未被用**（见 §9.4 G-3） |
-| **R-5** | `server/app/app_factory.py` + 17 个 `server/blueprints/*_bp.py` + `server/services/**` + `server/repositories/**` + `server/schema/**` | P1/P2 合同的分层骨架，**真实存在且部分在跑**。**保留** |
+| **R-2** | `static/app.js` 的 `window.X =` 5 条白名单（`resetReplaceChain`/`showReplaceReason`/`readAllowRepeatReplaced`/`doReplace`/`onerror`） | `resetReplaceChain` 与 `onerror` 是真实存在且被使用的。**但 `showReplaceReason`/`readAllowRepeatReplaced`/`doReplace` 三条对应的 DOM 已不存在（D-5）** ⇒ 这三条白名单条目**已腐化**，保留它们等于保留一份不成立的登记<br>⚠️ **2026-11-30 修正（C-3）**：原表述「这三条白名单条目**已腐化**」**须撤回**。<br>**实测**：三个符号**确实存在且确实被运行时路径调用** —— `showReplaceReason` 定义于 L2359，由 L1268 的运行时 `onclick="showReplaceReason(...)"` 调用；其 DOM 由 L2361–L2375 **运行时 `createElement` / `innerHTML` 生成**（`replaceReasonBar`@L2364、`rr_allow_repeat`@L2373、`rr_hide_today`@L2374、`onclick="doReplace()"`@L2375）；`readAllowRepeatReplaced` 定义于 L2389，被 L2405 调用。<br>⇒ **腐化的是「登记理由的措辞」，不是符号本身**。**正确处置：改理由，不删条目、不删符号。**（与 D-5 的撤回一致） |
+| **R-3** | `static/app.entry.js`（161 行，ESM 装配根） | P1 §2.3 / P3-F 承诺的装配根形态，方向正确（已装配 2 个 owner）。**保留并应扩展**，不应废弃<br>⚠️ **2026-11-30 附注**：`app.entry.js` L100 处的注释称 `sleep/index.js` 是「792 行」owner —— 实为 **167 总行**；792 是 `gacha/index.js` 在 `origin/main` 上的总行数。**该注释失真，应在后续批次修正** |
+| **R-4** | `static/core/**`（14 文件）+ `static/shared/**`（3 文件） | P1 §2.1 要求的微内核。**保留**。但其中 `registry.js`/`router.js`/`state.js`/`constants.js` 当前**零使用** ⇒ 保留它们不是问题，**问题是它们从未被用**（见 §9.4 G-3）<br>⚠️ **2026-11-30 补充**：实测 `static/core/` 共 **14 个文件**（9 顶层 + `ui/` 下 5 个），**全部**被 `src/index.html` 加载 —— 历史记录中「10 个 core 文件从未被加载」的表述**不成立**；真正的问题是「**已加载却零使用**」。零使用清单实测：`registry.js`（`registry.register` 0 命中）/ `router.js`（仅 `reportBoot()` 打印）/ `state.js`（`createDerivedMap` 定义在 L154，业务侧 0 调用）/ `constants.js`（仅存在性打印）/ `event-bus.js`（`emit('page:change')` 但监听者只 `console.debug`） |
+| **R-5** | `server/app/app_factory.py` + 17 个 `server/blueprints/*_bp.py` + `server/services/**` + `server/repositories/**` + `server/schema/**` | P1/P2 合同的分层骨架，**真实存在且部分在跑**。**保留**<br>⚠️ **2026-11-30 口径补充**：`server/blueprints/` 实测 **17 个文件**（15 个 `*_bp.py` + `_common.py` + `__init__.py`）；`app_factory.py` 实测注册 **14** 个 Blueprint（`agent`/`agent_policy`/`config`/`discard`/`feedback`/`gacha`/`index`/`knowledge`/`prompts`/`schedule`/`state`/`tags`/`tasks`/`timer`），**未注册的只有 `free_task_bp.py`**（工厂函数形态，docstring 明文「不得自动接线」⇒ **刻意隔离**，非缺口）。⇒ 既有 Issue #59 的「只注册 8/15」口径**已过时** |
 
 ### 9.4 门禁 / 契约需要调整的方向（仅方向，不写实现）
 
@@ -1096,9 +1264,9 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 | **G-1** | **引入「旧实现已删除」型验收判据** | 现行 P1–P5 判据全是「新能力是否存在」型 ⇒ 增量即计完成，删除从未被要求（§8.4 F1–F5）。判据方向应是：*每声明一个 owner 接管某职责，就必须在同一批次内证明 `app.js` / `backend_api.py` 中该职责的实现已消失*。这不规定删多少行，只规定**「接管」必须伴随「移除」** |
 | **G-2** | **把「首屏零未捕获异常」变成门禁** | L942 的 `gachaMultiBtn` 空引用使 **L942–L3838 的 75 条顶层语句从未执行**（§4.4 证据 2，Node vm 探针实测）。这不是"未来风险"，是**当前生产事实**。判据方向：*对 `origin/main:src/index.html` 的 id 做一次静态引用对账，任何 `getElementById(X).addEventListener` 形态中 X 不在 HTML 里 ⇒ 门禁失败*。⚠️ 该对账**今天就会红**（本次审计实测 8 个 id + 6 个 class 缺失）⇒ 它必须与 §9.1 的删除同批落地，否则门禁一上线即阻断 CI |
 | **G-3** | **补齐装配根的客观判据** | `MODULE_CONTRACTS` 不存在、`APP_SCOPED_MODULES` 不存在、`__kernelBootReport` 不存在、`registry.register` 0 调用 ⇒ **「模块化完成」没有任何客观判据**，P1–P5 的验收只能靠文档自述（§3.6/§5.3）。判据方向：*装配根必须声明被装配的 owner 全集 + 运行时自检对象；门禁读该声明* |
-| **G-4** | **门禁必须覆盖"体量/职责落点"，而非只覆盖"全局写入"** | 175 个顶层 `function` 声明不在规则 ⑧ 视野内（§6.2 门禁自述）；`ci/gate-baseline.json` 7 个门禁无一体量项（§6.1）⇒ `app.js` 可无限增长。判据方向：*「某职责的实现只能出现在一处」的机械判据（同名函数不得同时出现在 `app.js` 与某个 owner）* |
-| **G-5** | **修正 `app.js` 全局白名单的腐化条目** | `showReplaceReason`/`readAllowRepeatReplaced`/`doReplace` 三条的理由写的是「classic 层既有全局名（换卡理由弹窗入口）」，但其 DOM（`replaceReasonBar`/`rr_allow_repeat`/`rr_hide_today`）在 index.html **命中数 = 0** ⇒ 理由已不成立。规则 ⑧ 的「条目已不存在」检查只查**函数名**存在性，不查**DOM 依赖**存在性 ⇒ 门禁无法发现这种腐化 |
-| **G-6** | **交付报告的数值必须可由 git 复现** | P3 的「3482 → 2935」、P5 的「2685」、P2 的「290 行薄别名」三个数字**在 git 全量历史中均不存在**（§3.4/§7.2）。判据方向：*凡在交付报告中引用的行数/体量，必须附该 commit 的 `git show <sha>:<path>` 取证方式* |
+| **G-4** | **门禁必须覆盖"体量/职责落点"，而非只覆盖"全局写入"** | 175 个顶层 `function` 声明不在规则 ⑧ 视野内（§6.2 门禁自述）；`ci/gate-baseline.json` 7 个门禁无一体量项（§6.1）⇒ `app.js` 可无限增长。判据方向：*「某职责的实现只能出现在一处」的机械判据（同名函数不得同时出现在 `app.js` 与某个 owner）*<br>⚠️ **2026-11-30 数字订正**：顶层 `function` 声明实测为 **174** 个（原写 175）。且准确表述是「**不在规则 ⑦ 的『未登记可写全局』检测视野**」 —— 规则 ⑧ 会用声明集判断「白名单条目是否还存在」，但**不**参与未登记检测（脚本 L530–L536 自述） |
+| **G-5** | **修正 `app.js` 全局白名单的腐化条目** | `showReplaceReason`/`readAllowRepeatReplaced`/`doReplace` 三条的理由写的是「classic 层既有全局名（换卡理由弹窗入口）」，但其 DOM（`replaceReasonBar`/`rr_allow_repeat`/`rr_hide_today`）在 index.html **命中数 = 0** ⇒ 理由已不成立。规则 ⑧ 的「条目已不存在」检查只查**函数名**存在性，不查**DOM 依赖**存在性 ⇒ 门禁无法发现这种腐化<br>⚠️ **2026-11-30 修正（C-3）**：原表述中「**理由已不成立**」这一判断**成立且保留**（理由确实是按「DOM 命中」写的，而其 DOM 是运行时生成的）；但**须补正归因**：<br>① **不是**「符号不存在」，而是「**符号存在且被运行时路径调用，登记理由的措辞与事实不符**」⇒ **处置是改理由，不是删条目**。<br>② 「规则 ⑧ 不查 DOM 依赖」这一**能力缺口成立** —— 但更精确的表述是：规则 ⑧ 的判据是**函数名存在性**，而正确判据应是「**该符号是否被任何路径引用（含运行时生成路径）**」。<br>③ 补充一条本方向**遗漏**的门禁缺口：**顶层 `function` 声明完全不在规则 ⑦/⑧ 的检测视野**（`scripts/check_module_imports.js` L514 只匹配 `window.X =`；L530–L536 自述「只用于『白名单条目是否还存在』的判断；**不**参与上面的未登记检测」）⇒ `app.js` 的 **174** 个顶层函数声明**可无限增长而不被拦**。 |
+| **G-6** | **交付报告的数值必须可由 git 复现** | P3 的「3482 → 2935」、P5 的「2685」、P2 的「290 行薄别名」三个数字**在 git 全量历史中均不存在**（§3.4/§7.2）。判据方向：*凡在交付报告中引用的行数/体量，必须附该 commit 的 `git show <sha>:<path>` 取证方式*<br>⚠️ **2026-11-30 修正（C-1）**：「三个数字**在 git 全量历史中均不存在**」**须撤回** —— P3 的 **3482 / 2935** 与 P5 的 **2685** **真实存在**（口径分别为「非空行」「非空非注释行」「2026-06-05 的总行数」）。**「290 行薄别名」这一条仍然不成立**（实测 2586 总行 / 50 路由 / 76 处 `.execute(`）。<br>⇒ 判据方向**加强为**：*凡在交付报告中引用的行数/体量，必须同时附 ① 该 commit 的 `git show <sha>:<path>` 取证方式 **② 计数口径（总行 / 非空行 / 非空非注释行）** ③ 该数字对应的时点。缺任一项即视为口径失真。* |
 
 ---
 
@@ -1106,7 +1274,7 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 
 | # | 项 | 为什么不可判定 | 已尝试的取证路径 |
 |---|---|---|---|
-| **U-A** | **P3/P5 报告里的「3482 / 2935 / 2685」究竟对应哪份文件** | 它们**不匹配任何 git 版本**。最可能是某个未提交的工作区快照或 `_archive/` 里的备份，但仓库中无法定位 | ① `git log --format=%H --all -- static/app.js` 全量逐版取行数；② `git fsck --unreachable` 全量 130 个游离 commit 逐版取行数；③ 4 个 stash 逐版取行数；④ 全部 refs（含 12 个 tag `ar03-p1-architecture`…`ar03-p5-convergence`）逐版取行数 —— 集合 = {3658,3659,3786,3801,3812,3838,3856}，**无一命中** |
+| **U-A** | **P3/P5 报告里的「3482 / 2935 / 2685」究竟对应哪份文件** | 它们**不匹配任何 git 版本**。最可能是某个未提交的工作区快照或 `_archive/` 里的备份，但仓库中无法定位 | ① `git log --format=%H --all -- static/app.js` 全量逐版取行数；② `git fsck --unreachable` 全量 130 个游离 commit 逐版取行数；③ 4 个 stash 逐版取行数；④ 全部 refs（含 12 个 tag `ar03-p1-architecture`…`ar03-p5-convergence`）逐版取行数 —— 集合 = {3658,3659,3786,3801,3812,3838,3856}，**无一命中**<br>✅ **2026-11-30 已解答（修正 C-1）**：**已定位，无需再猜** ——<br>· **3482** = `92c92fa`（P3 交付 commit）的 **非空行**（总行 3801 / 非空行 3482 / 非空非注释行 2934）<br>· **2935 ≈ 2934** = 同 commit 的 **非空非注释行**<br>· **2685** = `179deeb`（2026-06-05）的 **总行**（非空行 2500 / 非空非注释行 2475）<br>⇒ 原句「不匹配任何 git 版本」**错误** —— **它们匹配 git 版本，只是本报告当时只统计了「总行」一种口径**。取证命令见 §0.D |
 | **U-B** | **`_archive/` 中是否存在 app.js 的历史副本** | `_archive/` 在本轮被排除于「巨型文件候选清单」之外（体量统计口径），但它可能含 `app.js` 的旧版 | 未逐文件遍历 `_archive/`（该目录 348 files 的归档批次产物，逐一核对不在本轮只读审计的合理范围内）→ **下一轮追加取证：`git ls-tree -r origin/main _archive/ \| grep app.js`** |
 | **U-C** | **`modules/gacha/index.js` 的 ESM 链接期失败在真实浏览器中是否真的阻断整个模块** | 静态可确定 `renderMultiResults`/`playCardFlyAnimation` 无导出 ⇒ 链接期必然失败；但**是否导致 `app.js` 侧的 `import('/static/modules/gacha/presentation.js')` 失败**需运行期确认（两者是不同文件） | ① 读 `presentation.js` 全文确认导出集；② 读 `gacha/index.js` L25 确认导入集 —— **两条已做完，结论确定**；③ 真实浏览器加载 `gacha/index.js` 的行为**未验证**（D4 禁止启服务） |
 | **U-D** | **`app.js` L844–936 与 `modules/gacha/index.js` 的 `drawGacha` 行为是否等价** | 两侧各有完整实现，**逐行比对需要抽出函数体做语义 diff**，本轮只做了「同名函数并存」的定性确认 | ① 已确认两边各有一份 `drawGacha`；② **未做**逐行 diff（需约 200 行的函数体抽取与对照）→ **下一轮最小追加取证**：抽取两处 `drawGacha` 函数体到临时文件做 diff，判据 = diff 为空 / 仅注释差异 / 存在语义差异 |
@@ -1152,7 +1320,7 @@ e4c46a4 (2026-11-29)  2586   ← 摘 legacy 桥 + 任务域归 tasks_bp
 | **A-1** | ✅ §0–§11 全部有实质内容 | 全文 |
 | **A-2** | ✅ §4.2 逐段行号区间 + §4.3 三类占比（A 2164 / B 475 / C 1196 = 3835，残差 3 行已说明）；灰色区单列 §4.5 | §4.2–§4.5 |
 | **A-3** | ✅ 每条 B 判定都有可复现的 `git grep` 证据（8 个 id + 6 个 class + 3 个未声明函数 + vm 探针输出） | §4.4 |
-| **A-4** | ✅ **被明确证伪**并给出核实方法与数据来源（2711 ✅ 成立 / 2685 ❌ 属 2026-06-05 / 2935 与 3482 ❌ 不存在 / 3658 ❌ 非 `origin/main`）；另给出真实轨迹 | §3.3、§3.4 |
+| **A-4** | ✅ **被明确证伪**并给出核实方法与数据来源（2711 ✅ 成立 / 2685 ❌ 属 2026-06-05 / 2935 与 3482 ❌ 不存在 / 3658 ❌ 非 `origin/main`）；另给出真实轨迹 | §3.3、§3.4<br>⚠️ **2026-11-30 修正（C-1）**：自评中「2935 与 3482 ❌ 不存在」**错误** —— 二者**真实存在**（`92c92fa` 的非空行 / 非空非注释行）。**「2685 ❌ 属 2026-06-05」这一条正确**（数字真实、时点不符）。**「2711 ✅ 成立」正确**。「3658 ❌ 非 `origin/main`」正确。<br>⇒ A-4 的**实质目标（核实并给出口径）已达成**，但**原表述把「口径差异」误判为「不存在」**。已由 §0.C / §3.3 / §3.4 / §8.4 修正 |
 | **A-5** | ✅ 11 个 owner 目录**逐一**裁定（已装配 2 / 被动装配 7 / 无人调用 4，另展开 3 个 presentation 子文件） | §5.1 |
 | **A-6** | ✅ 4 个契约文件逐一裁定，并回答「是否存在针对巨型文件体积的约束」= **否** | §6.1、§6.3 |
 | **A-7** | ✅ **明确结论**：「重构未真正生效」（排除「尾巴」与「有意过渡」两分支，各给 5 条判据） | §8.4 |
