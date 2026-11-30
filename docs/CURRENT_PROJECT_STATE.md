@@ -1,5 +1,29 @@
 # Current Project State
 
+## 2026-11-30 — AR03 彻底重构：**方向已定，尚未开工**
+
+> **状态指针**：**重构方向已确定并落档，但任何批次都尚未开工。** 本节登记方向产物与 GitHub 台账。
+> **方向文档**：`docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md`（新建，§0–§10）
+> **产出方**：Worker 会话（定方向 + 建里程碑与 Issue + 修正出错统计）· **日期**：2026-11-30
+
+| 项 | 值 |
+|---|---|
+| **最高工程思想** | 「高内聚低耦合、可维护可扩展」十二字 |
+| **范围** | 前端 `static/` 全域 + 后端 `server/` 全域 |
+| **基线 ref** | `origin/main` = `488de8fa20940556f33eb6a260f64894f6c1b95e`（行数一律标注口径） |
+| **GitHub Milestone** | **AR03 前端+后端彻底重构（高内聚低耦合）** —— 独立 Milestone，**不**挂进 #1 / #2 |
+| **GitHub Issue** | **#105 – #125 共 21 条**（全部挂 Milestone #5，正文六段式）：前端 FE-0 #105 · FE-1 #106/#107 · FE-2 #108 · FE-3 #109 · FE-4 #110 · FE-5 #123 · FE-6 #124 · FE-7 #125 · FE-8 #111；后端 BE-1 #112 · BE-2 #113 · BE-3 #114 · BE-4 #115 · BE-5 #116 · BE-6 #117 · BE-7 #118 · BE-8 #119；治理 #120（worktree 隔离）· #121（行为特征测试基线）· #122（需用户裁决的 4 个取舍点） |
+| **既有 Issue 链接** | 在 **#62**（后端拆分总括）· **#61**（白名单过期）· **#94**（首屏崩溃）· **#100**（CI 不跑行为测试体）**留了链接评论**，指向 Milestone #5；**均未关闭**。#58 / #59 的口径已过时 ⇒ **只链接不新建重复条目** |
+| **批次** | FE-0…FE-8（前端 9 批）+ BE-1…BE-8（后端 8 批）；依赖图与每批 write_scope 见方向文档 §4 |
+| **目标体量（推荐，待用户拍板）** | `static/app.js` 非空非注释行 ≤ 300（总行 ≤ 400）；`server/backend_api.py` 非空非注释行 ≤ 170（总行 ≤ 200） |
+| **现状体量** | `static/app.js` = 3838 总行 / 3512 非空行 / **2924 非空非注释行**；`server/backend_api.py` = 2586 / 2310 / **2169** |
+| **核心判据** | ① owner 目录是业务逻辑的**唯一实现**，`app.js` 中对应实现**整体迁出并删除**，**不留 facade 转发层**；② 体量棘轮**只许降不许升**；③ 「死代码」判定用 S1–S6 六步判据，**不用**「DOM id 是否在 `index.html` 命中」 |
+| **本轮已修正的文档** | `docs/AR03_GIANT_FILE_AUDIT_20261129.md`（PR #103 分支，§0/§3/§5/§8/§9/§10/§11）· `docs/P3_FRONTEND_MODULARIZATION_DELIVERY_20261121.md` · `docs/P5_FINAL_DELIVERY_REPORT_20261122.md` · 本文件（L456 与 P3 节） |
+| **⚠️ 授权状态** | **本轮未改任何实现代码，重构尚未开工。** Milestone 的登记 **≠ 授权开工**；**每个批次开工前需单独授权** |
+| **待用户裁决** | 方向文档 §7.3 的 D-A…D-I 共 9 项（门禁引入期红灯取舍 / `free-card/` 拆分导致的 9 文件超限 / `backend_api.py` 是否保留兼容壳 / 孤儿静态文件处置 / free_task DML 边界 / `/api/health` 归属 / registry dispatch 是否顺带实现 / 行为基线达标线 / base ref） |
+
+---
+
 ## 2026-11-29 — 实机验收（AR03-RT-ACC）：**通过**
 
 > 计划：`PLAN_AR03_RUNTIME_ACCEPTANCE` · 报告：`docs/RUNTIME_ACCEPTANCE_REPORT_20261129.md`
@@ -453,7 +477,7 @@ node .cursor/infra-tests/redline-guard/consistency_probe.js -> PASSED（0 分歧
 | Repository 模块 | **13** | 一致 |
 | CSS 层 | **6**（theme→layout→components→features→cards→responsive） | 一致 |
 | 集中式表（`ensure_all()` 拥有） | 门禁**无法核验**（`REQUIRED_TABLES` 未导出） | — |
-| `static/app.js` 行数 | **3482** | — |
+| `static/app.js` 行数 | **3482** | ⚠️ **2026-11-30 口径修正（保留原表述）**：此处的 **3482** 是 **非空行**口径，**不是**总行数。实测（基线 ref `origin/main` = `488de8fa`）：`static/app.js` = **总行 3838** / **非空行 3512** / **非空非注释行 2924**。**3482** 对应的是 **2026-11-27 的 commit `92c92fa`**（P3 交付）时点的**非空行**（该 commit：总行 3801 / 非空行 3482 / 非空非注释行 2934）。取证与口径定义见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.0 / §0.7 / §9.3 |
 
 ### 机械门禁实测结果（2026-11-27）
 
@@ -749,7 +773,7 @@ P5 补齐：新增隔离 Playwright 测试，真实启用 `prefers-reduced-motio
 - **生命周期分级**：`APP_SCOPED_MODULES = ['timer', 'gacha']`。应用级模块应用启动即创建、**页面切换永不 unmount**（否则 Dock 停摆 = 功能回归）；其余为页面级 `mount`/`unmount`。
 - **单一状态所有权**：任务状态（`allTasks` / `allTags` / `selectedTagFilter`）归 `createTasksOwner` 闭包；计时状态（`session` / `paused` / `pausedElapsedMs` / `tickHandle`）归 `createTimerOwner` 闭包；`window.*` 一律为 **只读实时 getter**（不是副本）。
 - **单一节拍**：`tickHandle`（主节拍）驱动 Dock + 任务面板；`inlineTickHandle` 为卡内局部显示，读同一 session。
-- **`app.js` 收敛**：3482 → 2935 行（−547）。剩余为纯 facade / DOM 适配器 / 既有全局入口。
+- **`app.js` 收敛**：3482 → 2935 行（−547）。剩余为纯 facade / DOM 适配器 / 既有全局入口。<br>⚠️ **2026-11-30 口径修正（保留原表述）**：「3482 → 2935（−547）」三数字**真实存在**，但**口径**为「非空行 → 非空非注释行」，**不是**总行数，也**不是**一次 diff。实测（基线 ref `origin/main` = `488de8fa`）：`92c92fa`（P3）时点 = **总行 3801 / 非空行 3482 / 非空非注释行 2934**；`origin/main` 时点 = **总行 3838 / 非空行 3512 / 非空非注释行 2924**。「548/547 之差」是 `//` **注释行数**，不是被删的代码行数。`git show --numstat --format='' 92c92fa -- static/app.js` 输出为**空** ⇒ P3 对 `app.js` 的**净改动为 0 行**。取证见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.0 / §0.7 / §9.3 |
 - **边界门禁**：`scripts/check_module_imports.js` 现有 9 类规则（循环依赖 / 唯一状态所有权 / `app.js` 全局白名单 / 生命周期分级等）+ `--json` 机读输出。
 
 ### ⚠️ 两条 **必须继承** 的不变式（验收期真实暴露的功能回归）

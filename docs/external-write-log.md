@@ -1181,3 +1181,79 @@ Issue #65 的一条**登记性评论**（评论本身是外部写操作 → 已�
 
 **最终棘轮**：exit 0，失败集合 = **4**（css-architecture 3 + pytest-collection 1）。
 **`git status` 干净**，本地分支与 `origin/` 同步于 `da5f8bf`。
+
+
+---
+
+## 20. AR03-REFACTOR-DIR —— 彻底重构定方向 + 建里程碑与 Issue（2026-11-30）
+
+> 本轮**只定方向、立台账、修文档**，**未改任何实现代码**。
+> 方向文档：`docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md`
+> 新建 Milestone：**#5**「AR03 前端+后端彻底重构（高内聚低耦合）」，due_on `2026-12-31`
+> 新建 Issue：**#105 – #125**（共 **21** 条，全部六段式正文，全部挂 Milestone #5）
+
+### 20.1 外部写操作登记
+
+| # | 操作 | 对象 | 时间（+08） | 结果 | 备注 |
+|---|---|---|---|---|---|
+| 1 | `gh api -X POST .../milestones` | **Milestone #5** | 2026-11-30 16:12 | ✅ CREATED | due_on `2026-12-31`；description 明文写入「登记 ≠ 授权开工」 |
+| 2 | `gh api -X POST .../issues` | Issue **#105**（FE-0） | 2026-11-30 16:34 | ✅ CREATED | 六段式；labels `enhancement` / `type:milestone-record` |
+| 3 | 同上 | Issue **#106**（FE-1 体量棘轮 + 责任唯一性） | 2026-11-30 16:34 | ✅ CREATED | |
+| 4 | 同上 | Issue **#107**（FE-1 DOM id 完整性 + 装配根契约） | 2026-11-30 16:35 | ✅ CREATED | |
+| 5 | 同上 | Issue **#108**（FE-2 gacha 唯一实现） | 2026-11-30 16:35 | ✅ CREATED | |
+| 6 | 同上 | Issue **#109**（FE-3 free-card 唯一实现） | 2026-11-30 16:35 | ✅ CREATED | |
+| 7 | 同上 | Issue **#110**（FE-4 tasks/index 唯一实现） | 2026-11-30 16:35 | ✅ CREATED | |
+| 8 | `gh api -X POST .../issues`（**第 1 次失败**） | Issue FE-5 | 2026-11-30 16:35 | ⚠️ **FAILED** | `unexpected EOF`（传输层瞬时故障，非参数错误） |
+| 9 | 同上（**第 2 次失败**） | Issue FE-6 | 2026-11-30 16:36 | ⚠️ **FAILED** | `EOF` |
+| 10 | 同上（**第 3 次失败**） | Issue FE-7 | 2026-11-30 16:36 | ⚠️ **FAILED** | `EOF` |
+| 11 | `gh api -X POST .../issues` | Issue **#111**（FE-8 孤儿静态文件） | 2026-11-30 16:36 | ✅ CREATED | |
+| 12 | 同上 | Issue **#112**（BE-1 `/api/health` + gacha 路由组） | 2026-11-30 16:36 | ✅ CREATED | |
+| 13 | 同上 | Issue **#113**（BE-2 knowledge 域） | 2026-11-30 16:36 | ✅ CREATED | |
+| 14 | 同上 | Issue **#114**（BE-3 tags/schedule/state） | 2026-11-30 16:37 | ✅ CREATED | |
+| 15 | 同上 | Issue **#115**（BE-4 feedback/timer/assessment） | 2026-11-30 16:37 | ✅ CREATED | |
+| 16 | 同上 | Issue **#116**（BE-5 任务 CRUD 下沉） | 2026-11-30 16:37 | ✅ CREATED | |
+| 17 | 同上 | Issue **#117**（BE-6 模型类 + 启动装配下沉） | 2026-11-30 16:37 | ✅ CREATED | |
+| 18 | 同上 | Issue **#118**（BE-7 free_task DML 边界裁决） | 2026-11-30 16:37 | ✅ CREATED | |
+| 19 | 同上 | Issue **#119**（BE-8 legacy 兼容面退役） | 2026-11-30 16:37 | ✅ CREATED | |
+| 20 | 同上 | Issue **#120**（每会话独立 worktree 硬前置） | 2026-11-30 16:37 | ✅ CREATED | |
+| 21 | 同上 | Issue **#121**（前端行为特征测试基线缺失） | 2026-11-30 16:37 | ✅ CREATED | |
+| 22 | 同上 | Issue **#122**（**需用户裁决**：4 个取舍点） | 2026-11-30 16:38 | ✅ CREATED | labels 加 `needs:user-decision` |
+| 23 | 同上（**重试，第 1 次成功**） | Issue **#123**（FE-5 计时 Dock 归位） | 2026-11-30 16:38 | ✅ CREATED | 对应上表 #8 的失败项 |
+| 24 | 同上（重试成功） | Issue **#124**（FE-6 七个真 facade 收敛） | 2026-11-30 16:38 | ✅ CREATED | 对应上表 #9 的失败项 |
+| 25 | 同上（重试成功） | Issue **#125**（FE-7 `app.js` 收敛为装配胶水） | 2026-11-30 16:38 | ✅ CREATED | 对应上表 #10 的失败项 |
+| 26 | `gh api -X POST .../issues/#62/comments` | Issue **#62** 链接评论 | 2026-11-30 16:37 | ✅ POSTED | 指向 Milestone #5 + BE-1…BE-8 拆分表；**未关闭** #62 |
+| 27 | `gh api -X POST .../issues/#61/comments` | Issue **#61** 链接评论 | 2026-11-30 16:37 | ✅ POSTED | 指向 FE-0 / FE-1 / FE-6；**未关闭** #61 |
+| 28 | `gh api -X POST .../issues/#94/comments` | Issue **#94** 链接评论 | 2026-11-30 16:37 | ✅ POSTED | 指向 FE-0 / FE-1 / #121 回归防护；**未关闭** #94 |
+| 29 | `gh api -X POST .../issues/#100/comments` | Issue **#100** 链接评论 | 2026-11-30 16:37 | ✅ POSTED | 指向 #121；**未关闭** #100 |
+| 30 | `gh api -X PATCH .../milestones/5` | Milestone **#5** description 回填 | 2026-11-30 16:39 | ✅ UPDATED | 「相关 Issue」小节回填 #105–#125 编号与链接关系表 |
+| 31 | `gh api -X PATCH .../milestones/5` | Milestone **#5** due_on | 2026-11-30 16:40 | ✅ UPDATED | `2026-12-30` → `2026-12-31`（与 description 的建议值对齐） |
+
+**失败项与恢复过程（如实登记）**：
+
+- **#8–#10 的 3 次 `EOF`**：GitHub REST 传输层瞬时故障（`unexpected EOF` / `EOF`），**不是参数错误**。
+  参数错误的第一版（labels 传 JSON 字符串 / 数组字符串）返回的是 **HTTP 422**，已修正为 `-f "labels[]=..."` 重复参数形式
+  （实测 `gh api -X POST .../issues -f "labels[]=enhancement"` 返回 201）。
+- **探测残留 #104**：`gh api -X POST` 的一次性标签参数探测（`[TEST] label probe`）创建了 Issue **#104**。
+  GitHub REST **不提供 Issue 删除接口**（`DELETE .../issues/104` 返回 404），故按可撤销的最强手段处理：
+  **置为 `closed` + `state_reason=not_planned` + 标题与正文标注「已关闭的探测残留，非交付物」**，
+  并**移出 Milestone #5**（`milestone=null`）。⇒ **Milestone #5 下恰好 21 条 Issue**（open_issues=21）。
+- **重试策略**：仅对**幂等且未被确认创建**的项重试；每次重试前先核对远端 Issue 列表，避免重复创建。
+
+### 20.2 本轮**未**做的外部写操作（明确留白）
+
+| 对象 | 状态 | 原因 |
+|---|---|---|
+| Issue #58 / #59 | **未评论、未关闭、未新建重复条目** | 口径已过时（`server/schema` 已导出 `REQUIRED_TABLES`；`app_factory` 实测注册 14 个 blueprint）⇒ 链接既有 Issue 即可 |
+| Issue #60 / #63 / #64 / #65 / #66 / #67–#72 / #76 / #94–#100 | **未关闭** | 本轮只留链接评论；关闭动作属验证方/用户 |
+| PR #101 / #102 / #103 | **未评论、未合并、未关闭、未改标题正文** | 约束 C10；#103 仅在**其分支上追加修正文档的 commit** |
+| Milestone #1 / #2 | **未改动** | 约束 C11 / D8：新 Milestone 独立，不改旧 Milestone 归属 |
+| 任何既有 Issue 的 milestone 归属 | **未改动** | 约束 C11 |
+
+### 20.3 本轮红线自检
+
+- `data/**`、`config/config.json`、`src/notes/**`、任意 `*.db` / `*.zip` —— **零写**（本轮未触碰生产数据与配置）；
+- `docs/_local/**`、`_archive/**` —— **零写**；
+- **零实现代码改动**：`static/**`、`server/**`、`src/**`、`scripts/**`、`ci/**`、`tests/**` 的 diff **为空**；
+- 本轮 **未** `git add .`，只 add 白名单内的具体文档路径；
+- 本轮 commit / PR 正文 **不含** token、Cookie、私钥、config 原文；
+- 本轮 **未** 启动服务、**未** 占用端口 5000、**未** 写真实数据库、**未** 跑全量测试套件。
