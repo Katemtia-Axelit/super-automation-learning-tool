@@ -128,3 +128,23 @@ AI 笔记 + 任务抽卡学习系统：抽卡抽取学习任务、计时器、�
 - PS 5.1 中文模式串静默失配；.ps1 脚本含中文要 UTF-8 BOM 或全 ASCII
 - 服务启动用 `scripts/启动学习工具.bat`（自动建 venv + 装依赖）
 - playwright-core 用固定 chromium 路径；找不到浏览器时查 KB §8
+
+### 10. 重构批次的执行纪律（2026-11-30 新增，不修改既有条款）
+
+> 依据：`docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md`（方向文档）与 GitHub Milestone #5
+> 「AR03 前端+后端彻底重构（高内聚低耦合）」。以下规则**只约束后续重构批次**，不影响既有工作方式。
+
+- **每会话 / 每批次强制独立 git worktree**。路径必须在 `D:\tmp\` 或仓库同级，
+  **禁止**嵌套在仓库内；主工作区分支**永不切换**。
+  ⇒ 并行会话共用同一工作区会互相污染（2026-11-29 已发生：审计会话的 `git checkout`
+  与另一会话的 `git add -A` 互相污染，产物误入已推送的 commit `8376090`）。
+- **禁止** `git reset --hard` / `git clean` / `git checkout --` / `git stash` / `git restore`。
+- **Milestone #5 的登记 ≠ 授权开工**。每个批次开工前需单独授权；
+  一批 = 一分支 = 一 PR，PR 描述须写明 base sha。
+- **行数证据必须标注口径**：总行 / 非空行 / 非空非注释行。
+  **禁止**用 PowerShell 的 `(Get-Content | Measure-Object -Line).Count` 计数（**会丢空行**）。
+- **死代码判定不得**用「DOM id 是否在 `index.html` 命中」作唯一判据。
+  该判据已被实证导致两次误判（抽卡主流程 `renderDrawnCard` / `playCardFlyAnimation`，
+  换卡链 `replaceReasonBar` / `rr_allow_repeat` / `rr_hide_today`）。
+  ⇒ 用方向文档 §3.2 的 **S1–S6 六步判据**。
+- **删代码前先有保护网**：首屏冒烟 + 关键域行为特征测试必须先就位（方向文档 §5.2）。

@@ -198,7 +198,7 @@ null 来源不清空映射、显式选项被采纳、null 项被跳过）。
 
 | 文件 | 改动 |
 |---|---|
-| `static/app.js` | **3482 → 2935 行**（−547）。自由卡实现迁出；任务状态所有权迁出；计时 owner 工厂化（`_createTimerOwnerFromModule` / `_setTimerOwner`）；facade 全部 **return promise**；`window.allTasks/allTags/selectedTagFilter` 改为只读 getter；**验收期**补「唯一实例」三层防护（≈315 行含注释）。 |
+| `static/app.js` | **3482 → 2935 行**（−547）。自由卡实现迁出；任务状态所有权迁出；计时 owner 工厂化（`_createTimerOwnerFromModule` / `_setTimerOwner`）；facade 全部 **return promise**；`window.allTasks/allTags/selectedTagFilter` 改为只读 getter；**验收期**补「唯一实例」三层防护（≈315 行含注释）。<br>⚠️ **2026-11-30 口径修正（保留原表述）**：本行的「3482 / 2935 / −547」**三个数字均真实存在**，但其**口径**不是「总行数」。实测（基线 ref `origin/main` = `488de8fa`；取证：`git cat-file blob 92c92fa:static/app.js` + Python 行解析，见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.0 / §9.3）：<br>· `92c92fa`（P3 交付 commit）的 `static/app.js` = **总行 3801** / **非空行 3482** / **非空非注释行 2934**。<br>· 即：本行的 **3482 = 非空行**、**2935 ≈ 非空非注释行 2934**（差 1 行为计数取整）。<br>· **「−547」不是被删除的代码行数**：548/547 之差是 **`//` 注释行数**（3801 总行 − 3482 非空行 = 319 空行；3482 非空行 − 2934 非空非注释行 = 548 注释行）。<br>· **口径澄清**：本行描述的是**两个不同口径下的体量读数**，**不是**「本批次把 `app.js` 从 3482 行改到 2935 行」这一 diff 事实。`git show --numstat --format='' 92c92fa -- static/app.js` 输出为**空** ⇒ P3 commit 对 `app.js` 的**净改动为 0 行**。<br>· **结论不变的部分**：无论采用哪种口径，P3 交付 commit 都**没有**使 `app.js` 变短一行；「P3 未真正瘦身」这一判断**依然成立**（详见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.6 / §0.7）。 |
 | `static/app.entry.js` | 唯一装配根。静态 import `timerModule` / `gacha`；新增 `APP_SCOPED_MODULES`；`MODULE_CONTRACTS` 收敛为页面级模块；装配阶段同步创建并注入 timer / gacha / free-card / tasks owner。 |
 | `static/modules/timer/index.js` | **P3-C** 面板编排归位（`startTimerFromPanel` / `stopTimerFromPanel` / `handleTimerOutcome`）；单一 `tickHandle`（`startTick` / `stopTick` / `hasTick`）；`getActiveSession` → `getSession`。 |
 | `static/modules/timer/presentation.js` | `getActiveSession` → `getSession`（单一 session getter）。 |
@@ -227,6 +227,9 @@ null 来源不清空映射、显式选项被采纳、null 项被跳过）。
 ## 4. `static/app.js` 收敛现状（如实记录）
 
 迁移后 `app.js` **仍然保留** 2935 行。它们是：
+
+> ⚠️ **2026-11-30 口径修正（保留原表述）**：上句的 **2935 行** 指的是 **`92c92fa` 时点的「非空非注释行」**（实测 **2934**，差 1 行为计数取整）；该 commit 的 `app.js` **总行 = 3801**、**非空行 = 3482**。三种口径的实测值与取证方法见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.0 / §0.7 / §9.3。
+> 本节「仍然保留 2935 行」的**实质判断不变**：迁移之后 `app.js` 依然**完整保留了**下表四类内容，**业务实现没有从 `app.js` 中迁出**。
 
 | 类别 | 说明 |
 |---|---|
@@ -315,7 +318,7 @@ null 来源不清空映射、显式选项被采纳、null 项被跳过）。
 |---|---|---|
 | **P1 独立验收未会签** | 🟡 流程 | 技术侧全部结论由本轮证据支撑；流程侧会签仍缺。**不追溯修改**。 |
 | **P2 门禁违规** | 🟡 流程 | 如实在案。 |
-| **`app.js` 仍有 2935 行** | 🟢 已设防 | 边界门禁已阻止无声回涨。进一步瘦身属于后续切片，**不在本轮范围**。 |
+| **`app.js` 仍有 2935 行** | 🟢 已设防 | 边界门禁已阻止无声回涨。进一步瘦身属于后续切片，**不在本轮范围**。<br>⚠️ **2026-11-30 口径修正（保留原表述）**：上行的「2935 行」的口径 = **非空非注释行**（实测 2934；同 commit 总行 3801 / 非空行 3482，见 §3.2 修正与 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §0.7）。本行的实质判断（`app.js` 依然完整保留四类内容、业务实现未迁出）**不变**。<br>⚠️ **2026-11-30 第二处修正**：「🟢 已设防 / 边界门禁已阻止无声回涨」这一**结论不成立** —— `ci/gate-baseline.json` 的 7 个门禁**无一涉及文件体量**；`scripts/check_module_imports.js` 规则⑦只检测 `window.X =` 形态，**看不见 174 个顶层 `function` 声明**（脚本 L530–L536 自述「不参与未登记检测」）。实证：`1e5b80a` 一次性向 `app.js` **净 +911 行**，全程门禁 **exit 0**。⇒ **体量门禁缺失**。修正方向见 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §3.3 / §3.4。 |
 | **`static/free-task.js` 未动** | 🟢 有意 | 用户明确 `leave_untouched`。它是既有隔离原型，**不是** 已批准的卡优先用户旅程的证据。 |
 | **历史一次性 `/api/tasks/{id}` 500** | 🟡 观察项 | P3 最终隔离 E2E：**36/36 测试通过**；**同一份运行内观察到一次 HTTP 500**（路径 `/api/tasks/21`）。**根因未确认**；**不确定是否与历史 500 属于同一问题**。历史事件不结案、不重跑。 |
 | **临时文件** | 🟢 带外 | `.tmp_*.log` / `.tmp_migrate_setters.py` 等为本轮调试产物，删除受 `[destructive-guard]` 约束，**留带外**由 Controller / 用户处理。 |
