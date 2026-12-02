@@ -727,13 +727,36 @@ def ensure_timer_schema(conn):
 
     _schema_timer.ensure_schema(conn)
 
-TASK_FEEDBACK_EVENT_TYPES = frozenset({
-    'skip_task', 'finish_early', 'finish_on_time', 'timer_timeout_unfinished', 'abandon_task',
-})
-TASK_FEEDBACK_REASON_CATEGORIES = frozenset({
-    'state_issue', 'task_definition_issue', 'time_estimation_issue', 'ability_issue',
-    'external_interrupt', 'priority_issue', 'other',
-})
+# AR03-FE-P0：反馈域的**取值域常量**的唯一权威在 ``server.services.feedback``。
+#
+# 此前本文件另持一份**逐字副本**（"双事实源"）。两份副本一旦只改一处，
+# 两条启动路径（factory ``run_app.py`` → ``create_app()`` 与 legacy
+# ``python server/backend_api.py``）就会**行为分叉**。
+#
+# 现在改为**导入**权威定义 —— 与本文件既有的"薄转发壳"范式一致
+# （见 ensure_task_feedback_events_schema → server.schema.feedback、
+# insert_task_feedback_event → server.repositories.feedback_repo）。
+#
+# 注意：``backend_api.py`` 可作为脚本独立运行（``python server/backend_api.py``），
+# 此时仓库根目录不一定在 sys.path 上。为保证该入口仍可用，导入失败时
+# **退回到本文件内的字面量副本**（内容与权威定义逐字相同），绝不因导入
+# 失败而让 legacy 入口无法启动。
+try:
+    from server.services.feedback import (
+        TASK_FEEDBACK_EVENT_TYPES,
+        TASK_FEEDBACK_REASON_CATEGORIES,
+    )
+except ImportError:  # pragma: no cover - legacy 独立入口的兜底
+    TASK_FEEDBACK_EVENT_TYPES = frozenset({
+        'skip_task', 'finish_early', 'finish_on_time',
+        'timer_timeout_unfinished', 'abandon_task',
+        'card_drawn', 'card_shown', 'card_replaced',
+        'help_me_choose', 'accept_task',
+    })
+    TASK_FEEDBACK_REASON_CATEGORIES = frozenset({
+        'state_issue', 'task_definition_issue', 'time_estimation_issue',
+        'ability_issue', 'external_interrupt', 'priority_issue', 'other',
+    })
 
 def ensure_task_feedback_events_schema(conn):
     """薄转发壳 —— 反馈域 Schema 的唯一权威在 ``server.schema.feedback``。

@@ -1181,3 +1181,48 @@ Issue #65 的一条**登记性评论**（评论本身是外部写操作 → 已�
 
 **最终棘轮**：exit 0，失败集合 = **4**（css-architecture 3 + pytest-collection 1）。
 **`git status` 干净**，本地分支与 `origin/` 同步于 `da5f8bf`。
+
+---
+
+## 20. AR03-FE-P0 —— 前端首屏崩溃修复 + 行为埋点白名单扩展（2026-11-29）
+
+> 计划：AR03-FE-P0 批次合同（`D:\tmp\ar03-runtime-acceptance\`）
+> 分支：`fix/ar03-fe-p0-frontend-boot`（基于 `origin/main` @ `488de8f`）
+> 证据目录：`D:\tmp\ar03-runtime-acceptance\evidence\`
+
+### 20.1 外部写操作登记（2 次 push + 1 个 PR）
+
+| # | 操作 | 对象 | 时间 | 结果 | 备注 |
+|---|---|---|---|---|---|
+| 1 | `git push -u origin` | 分支 `fix/ar03-fe-p0-frontend-boot` | 2026-11-29 20:55 +08 | ✅ 新分支已建 | 基线 = `origin/main` @ `488de8f`；**未** `--force`、**未** `--force-with-lease`（新分支，无历史重写） |
+| 2 | `git push` | 同分支（第 2 次，docs 登记） | 2026-11-29 20:56 +08 | ✅ 快进推送 | `docs/CURRENT_PROJECT_STATE.md` + `docs/WORK_LOG.md` 归因更正 |
+| 3 | `gh pr create` | PR #102 | 2026-11-29 20:57:20 +08 | ✅ OPEN，base=`main` | 见 `https://github.com/Katemtia-Axelit/super-automation-learning-tool/pull/102` |
+
+**未**执行（需另行授权 / 属独立验证 Agent 职责）：
+
+| 操作 | 状态 |
+|---|---|
+| `gh pr merge`（PR #102） | ❌ **未执行** —— 合同 §9 明确「merge PR 需另行授权」 |
+| `gh issue close` / `gh issue comment`（#94 去重、13 条 Issue 关闭） | ❌ **未执行** —— 合同 §9 明确「关闭 Issue 由 Main 在独立验证通过后执行」 |
+| `gh issue create` | ❌ **未执行** —— 无新立案（S3 去重，Issue #94 已存在） |
+| 任何仓库设置 / 分支保护 / token scope 变更 | ❌ **未执行** —— 合同 §2.2 明确「不动 `controller-loop` / `main-controller`」 |
+
+### 20.2 本轮红线自检
+
+| 检查 | 结果 |
+|---|---|
+| 本批 diff ∩ 红线集合（`src/notes/` / `data/` / `config/config.json` / `*.db*` / `*.zip` / vault 目录名） | ✅ **0 命中** |
+| `config/config.json` SHA256 | ✅ `53B759…FE803` —— 与上一轮验收报告**逐字一致**（未改内容） |
+| `src/notes` | ✅ **2206** 文件 —— 与上一轮验收报告一致（未改内容） |
+| `ci/gate-baseline.json` | ✅ **未改**（棘轮 exit 0，失败集合未扩大） |
+| `.gitignore` / `AGENTS.md` / 仓库保护规则 | ✅ **未改** |
+
+### 20.3 本地副作用（非远端写，已登记）
+
+| 操作 | 时间 | 结果 |
+|---|---|---|
+| `node scripts/verify_frontend_boot.js` | 2026-11-29 20:15–20:48 +08 | ✅ 全程**只读**：默认起只读静态服务器 + 全部 `/api/*` 合成 mock，**不连生产库、不启 Flask** |
+| `node --test tests/e2e/free-task-main-ui.test.js` | 2026-11-29 20:21–21:11 +08 | ⚠️ 修复前/后各跑一次（用于**证伪回归**）：两次**同样 0 pass / 20 fail** ⇒ 非本批引入 |
+| `npx playwright test --config=tests/e2e/playwright.isolated.config.js` | 2026-11-29 20:52 +08 | ⚠️ 修复前后**同样**以 `Could not extract M1.3D functions from app.js` 失败 ⇒ 非本批引入 |
+| 生产库读取（`mode=ro&immutable=1`） | 2026-11-29 20:08 +08 | ✅ **只读**，未产生 `-wal`/`-shm` 副文件；**未写任何业务行**（真实抽卡属独立验证 Agent 职责） |
+

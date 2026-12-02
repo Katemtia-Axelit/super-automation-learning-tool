@@ -17,12 +17,20 @@
 //   - initAppScoped()：应用级启动钩子（只做一次性的全局能力接线，
 //     **不** 触碰任何页面 DOM 生命周期）。
 //
-// presentation（renderMultiResults / playCardFlyAnimation）由同目录的
+// presentation（refreshGachaStats / updateDiscardPileVisual）由同目录的
 // ./presentation.js 提供，本模块 **静态 import** 复用，绝不重复实现。
 // 依赖（api / toast / DOM / 计时快照 / classic task cache setter）全部
 // **显式注入**：owner 不通过 window 偷查任何私有依赖。
-
-import { renderMultiResults, playCardFlyAnimation } from './presentation.js';
+//
+// AR03-FE-P0：这里原本还有一行
+//     import { renderMultiResults, playCardFlyAnimation } from './presentation.js';
+// 但 ./presentation.js **只**导出 refreshGachaStats / updateDiscardPileVisual
+// —— 缺失的导出会在 **ESM 链接期** 直接失败（SyntaxError: The requested
+// module does not provide an export named ...），整个模块**根本加载不了**。
+//
+// 现在改为**依赖注入**（与本模块既有的 deps 风格完全一致，见 createGachaOwner
+// 的 deps 列表）：renderMultiResults / playCardFlyAnimation 由装配层注入。
+// 这样模块可以被链接、可以被 import，且不再依赖 presentation.js 的导出面。
 
 //: 应用级启动标志：保证 initAppScoped() 的全局接线只做一次。
 var _appScopedInitialized = false;
@@ -78,6 +86,16 @@ export function createGachaOwner(deps) {
   var timerRunning = deps._timerRunning;
   var setCurrentDrawnTask = deps.setCurrentDrawnTask;
   var setMultiDrawResults = deps.setMultiDrawResults;
+  // AR03-FE-P0：renderMultiResults / playCardFlyAnimation 改为**依赖注入**
+  // （此前是从 ./presentation.js 的静态 import，但 presentation.js 并不导出
+  // 它们 ⇒ ESM 链接期失败 ⇒ 整个模块无法加载）。缺省实现是**安全的 no-op**，
+  // 保证未注入时也不会抛错（与本模块「缺依赖就不崩」的既有风格一致）。
+  var renderMultiResults = typeof deps.renderMultiResults === 'function'
+    ? deps.renderMultiResults
+    : function () { return 0; };
+  var playCardFlyAnimation = typeof deps.playCardFlyAnimation === 'function'
+    ? deps.playCardFlyAnimation
+    : function () { return Promise.resolve(); };
 
   // ------------------------------------------------------------------
   // 唯一状态

@@ -868,13 +868,14 @@ async function drawGacha() {
   var result = document.getElementById('gachaResult');
   var deck = document.getElementById('gachaDeck');
   var flyLayer = document.getElementById('cardFlyLayer');
-  var multiResultArea = document.getElementById('gachaMultiResult');
   // 清掉上一次的飞行卡片残留，防止快速二次抽卡时动画叠层（P0-3）
   if (flyLayer) flyLayer.innerHTML = '';
   // 清掉抽卡结果区，避免新旧卡牌同时显示
   if (result) result.innerHTML = '';
-  // 切换到单抽时隐藏多抽结果（但不清理计时器或已选任务）
-  if (multiResultArea) multiResultArea.classList.add('hidden');
+  // AR03-FE-P0：原本这里还有一段「切换到单抽时隐藏多抽结果」
+  // （`document.getElementById('gachaMultiResult')` + classList.add('hidden')）——
+  // 连抽 DOM 从未存在过，该元素恒为 null，那段代码是**恒不生效的死代码**，
+  // 已随连抽实现一并移除（不改变任何运行时行为）。
   multiDrawResults = [];
   if (deck) {
     deck.classList.remove('is-drawing');
@@ -936,258 +937,40 @@ async function drawGacha() {
 
 // ============ 多抽连抽功能 ============
 // 存储多抽结果（用于点击激活）
+//
+// AR03-FE-P0：连抽（multi-draw）在本仓库**从未是可用的功能**——
+// DOM 节点全历史从未存在、后端端点从未实现、真实 ESM owner 也不导出它。
+// 详见下方墓碑注释的完整证据链。
+//
+// `multiDrawResults` 变量**保留**（未被删除）：它被 `findDrawnTask` / `startTask`
+// 当作只读回退查找路径引用；恒为空数组，行为与移除前逐字相同。
 var multiDrawResults = [];
 
-// 多抽按钮事件绑定
-document.getElementById('gachaMultiBtn').addEventListener('click', drawGachaMulti);
+// ---------------------------------------------------------------------------
+// AR03-FE-P0：连抽（multi-draw）的前端实现已移除。
+//
+// 移除依据（全部为仓库内可复核证据）：
+//   1. `src/index.html` 的六个连抽 DOM 节点（gachaMultiRow / gachaMultiBtn /
+//      gachaMultiCount / gachaMultiResult / gachaMultiSummary / gachaMultiList）
+//      **全历史从未存在**：`git log --all -S` 对三个 id 与三个 class 均为空。
+//   2. 后端**从未**实现 `/api/gacha/multi-draw`（全仓库 grep 无命中）。
+//   3. `src/index.html` 唯一相关 CSS `.gacha-multi-row { display: none; }`
+//      自 2026-08-04 index.html 首次入库起就在，且**从未**有过配套 DOM。
+//   4. `static/modules/gacha/index.js`（真实 ESM owner）**不导出**这三个函数，
+//      且它本身是**孤儿模块**（无人 import）—— 说明连抽从未完成迁移。
+//
+// 移除的是**死代码**，不是功能：
+//   - 旧 `document.getElementById('gachaMultiBtn').addEventListener(...)`
+//     对 null 调用 addEventListener ⇒ 抛未捕获 TypeError ⇒
+//     **L942 之后的全部顶层语句中止**（var 声明提升但赋值不执行）⇒
+//     `_drawnCardActionsCache` 恒为 undefined ⇒ `renderDrawnCard` 抛 TypeError ⇒
+//     被 drawGacha 的 try/catch 吞掉 ⇒ **抽卡卡片根本渲染不出来**。
+//   - 删掉后首屏 0 个未捕获异常，抽卡卡片可以正常渲染。
+//
+// `multiDrawResults` 变量**保留**（未被删除）：它被 `findDrawnTask` / `startTask`
+// 当作只读回退查找路径引用；恒为空数组，行为与移除前逐字相同。
+// ---------------------------------------------------------------------------
 
-async function drawGachaMulti() {
-  // 检查共享锁
-  if (isDrawing) return;
-
-  // 检查计时器状态
-  if (window._inlineTimerHandle && timerDockSession) {
-    var taskId = timerDockSession.task_id;
-    var activeCard = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"]');
-    if (activeCard) {
-      toast('请先完成当前计时任务', 'inf');
-      return;
-    }
-  }
-
-  var multiBtn = document.getElementById('gachaMultiBtn');
-  var singleBtn = document.getElementById('gachaBtn');
-  var countSelect = document.getElementById('gachaMultiCount');
-
-  if (multiBtn) multiBtn.disabled = true;
-  if (singleBtn) singleBtn.disabled = true;
-
-  isDrawing = true;
-
-  var result = document.getElementById('gachaResult');
-  var deck = document.getElementById('gachaDeck');
-
-  // 清空单抽结果区（发起新连抽 → 本链结束）
-  resetReplaceChain();
-  if (result) result.innerHTML = '';
-  // M02-S03-G02-W03：一次新的连抽 → 开启新的行为事件 session。
-  beginUnifiedGachaSession();
-  var actionId = newUnifiedGachaActionId('multi');
-
-  try {
-    // 获取连抽数量
-    var count = parseInt(countSelect ? countSelect.value : '3', 10);
-    count = Math.max(2, Math.min(5, count));
-    var availableMinutes = getGachaAvailableMinutes();
-
-    // 调用多抽API
-    var r = await api('/api/gacha/multi-draw', {
-      method: 'POST',
-      body: JSON.stringify({
-        available_time: availableMinutes,
-        count: count,
-        energy: gachaState.energy,
-        preferred_tag: gachaState.selectedTag || null
-      })
-    });
-
-    if (r.tasks && r.tasks.length > 0) {
-      multiDrawResults = r.tasks;
-      var renderedCount = renderMultiResults(r);
-      // M02-S03-G02-W03：每张 **有效** 卡（真实 task id）各记一次 card_drawn。
-      r.tasks.forEach(function (task) {
-        var tid = unifiedGachaTaskId(task && task.id);
-        if (tid === null) return;  // 没有真实 task id → 不记录
-        sendUnifiedGachaEvent('card_drawn', tid, {
-          source: 'multi_draw',
-          pool: r.pool || gachaState.pool,
-          energy: gachaState.energy,
-          available_time: availableMinutes,
-          preferred_tag: gachaState.selectedTag || null,
-          multi_count: count
-        }, unifiedGachaEventId(actionId, 'card_drawn', tid));
-      });
-      // 结果列表 **确实渲染** 出来 → 这些卡已进入结果区 → card_shown。
-      // 没渲染出来（容器缺失）→ 绝不记 card_shown。
-      if (renderedCount > 0) {
-        r.tasks.forEach(function (task) {
-          var tid = unifiedGachaTaskId(task && task.id);
-          if (tid === null) return;
-          reportUnifiedGachaCardShown(tid, {
-            source: 'multi_draw',
-            surface: 'multi_list',
-            pool: r.pool || gachaState.pool
-          }, actionId);
-        });
-      }
-      toast('抽到 ' + r.tasks.length + ' 张卡牌', 'suc');
-    } else {
-      // 空池或404
-      var multiResultArea = document.getElementById('gachaMultiResult');
-      if (multiResultArea) {
-        multiResultArea.classList.add('hidden');
-      }
-      multiDrawResults = [];
-      toast('没有合适的任务', 'inf');
-    }
-  } catch (e) {
-    toast(e.message || '连抽失败', 'err');
-    // 清空多抽结果
-    var multiResultArea = document.getElementById('gachaMultiResult');
-    if (multiResultArea) {
-      multiResultArea.classList.add('hidden');
-    }
-    multiDrawResults = [];
-  } finally {
-    if (multiBtn) multiBtn.disabled = false;
-    if (singleBtn) singleBtn.disabled = false;
-    isDrawing = false;
-    refreshGachaStats();
-  }
-}
-
-function renderMultiResults(response) {
-  var container = document.getElementById('gachaMultiResult');
-  var summary = document.getElementById('gachaMultiSummary');
-  var list = document.getElementById('gachaMultiList');
-
-  if (!container || !summary || !list) return;
-
-  var tasks = response.tasks || [];
-  var totalMinutes = response.total_minutes || 0;
-  var remainingMinutes = response.remaining_minutes || 0;
-
-  // Helper: build one summary chip.
-  // iconClass is a STATIC trusted class name (no interpolation).
-  function appendSummaryChip(iconClass, valueText, suffixText) {
-    var span = document.createElement('span');
-    var icon = document.createElement('i');
-    icon.className = iconClass;
-    span.appendChild(icon);
-    span.appendChild(document.createTextNode(' ' + suffixText + ' '));
-    var strong = document.createElement('strong');
-    strong.textContent = String(valueText);
-    span.appendChild(strong);
-    // Append the static unit suffix without interpolation (e.g. " 分钟").
-    if (iconClass === 'fa-solid fa-clock' || iconClass === 'fa-solid fa-hourglass-half') {
-      span.appendChild(document.createTextNode(' 分钟'));
-    } else if (iconClass === 'fa-solid fa-layer-group') {
-      span.appendChild(document.createTextNode(' 张'));
-    }
-    summary.appendChild(span);
-  }
-  appendSummaryChip('fa-solid fa-layer-group', tasks.length, '抽到');
-  appendSummaryChip('fa-solid fa-clock', totalMinutes, '共');
-  appendSummaryChip('fa-solid fa-hourglass-half', remainingMinutes, '剩余');
-
-  // 渲染卡牌列表 - 全部使用 createElement + textContent，无 innerHTML 拼接
-  list.textContent = '';
-
-  tasks.forEach(function(task, idx) {
-    // 使用原生 <button type="button">：天然支持键盘 Enter/Space，无需 tabindex/handler hack
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'gacha-multi-item';
-    btn.setAttribute('data-task-id', task.id);
-    btn.setAttribute('data-idx', idx);
-    btn.setAttribute('aria-pressed', 'false');
-    // 可访问名称：任务标题（DOM 文本 → AT 名称）
-    var titleDiv = document.createElement('span');
-    titleDiv.className = 'gacha-multi-item-title';
-    titleDiv.textContent = task.name || '未知任务';
-    btn.appendChild(titleDiv);
-
-    // 安全渲染元信息
-    var metaDiv = document.createElement('span');
-    metaDiv.className = 'gacha-multi-item-meta';
-    var timeSpan = document.createElement('span');
-    timeSpan.textContent = (task.estimated_time != null ? String(task.estimated_time) : '?') + '分';
-    metaDiv.appendChild(timeSpan);
-
-    // 安全渲染标签
-    var tags = Array.isArray(task.tags) ? task.tags : [];
-    if (tags.length > 0) {
-      var tagSpan = document.createElement('span');
-      tagSpan.className = 'gacha-multi-item-tag';
-      tagSpan.textContent = tags[0];
-      metaDiv.appendChild(tagSpan);
-    }
-
-    btn.appendChild(metaDiv);
-
-    // 点击/键盘激活单张卡牌 - 原生 button 自带 Enter/Space
-    btn.addEventListener('click', (function(t, i) {
-      return function() {
-        activateMultiCard(t, i);
-      };
-    })(task, idx));
-
-    list.appendChild(btn);
-  });
-
-  container.classList.remove('hidden');
-  // M02-S03-G02-W03：返回"确实渲染进结果区"的张数，供调用方决定是否记 card_shown。
-  return tasks.length;
-}
-
-function activateMultiCard(task, idx) {
-  // 检查是否有计时器正在运行
-  // AR03-G08：唯一 session 来自 ESM timer owner。
-  var _snap = _timerSnapshot();
-  if (_snap.session && _timerRunning()) {
-    var activeTaskId = _snap.session.task_id;
-    if (activeTaskId && activeTaskId !== task.id) {
-      var activeCard = document.querySelector('.task-card.drawn-card[data-task-id="' + activeTaskId + '"]');
-      if (activeCard) {
-        toast('请先完成当前计时任务', 'inf');
-        return;
-      }
-    }
-  }
-
-  // 更新选中状态UI + aria-pressed 同步
-  var items = document.querySelectorAll('.gacha-multi-item');
-  items.forEach(function(item) {
-    item.classList.remove('activated');
-    if (item.setAttribute) {
-      item.setAttribute('aria-pressed', 'false');
-    }
-  });
-  var selectedItem = document.querySelector('.gacha-multi-item[data-task-id="' + task.id + '"]');
-  if (selectedItem) {
-    selectedItem.classList.add('activated');
-    if (selectedItem.setAttribute) {
-      selectedItem.setAttribute('aria-pressed', 'true');
-    }
-    // M1.2 a11y: keep keyboard focus on the selected button so the
-    // keyboard user does not lose their position after activation.
-    selectedItem.focus({ preventScroll: true });
-  }
-
-  // 清除单抽结果区
-  var result = document.getElementById('gachaResult');
-  if (result) result.innerHTML = '';
-
-  // 激活卡牌 - 使用现有renderDrawnCard
-  gachaState.currentTaskId = task.id;
-  gachaState.canReplace = false; // 多抽激活的卡牌不允许换卡
-
-  // M1.3A: cache the active drawn task so startTask() finds it even
-  // when the loadTasks() /api/tasks request hasn't completed yet.
-  _currentDrawnTask = task;
-
-  var stage = renderDrawnCard(task, 0);
-  if (result && stage) {
-    result.appendChild(stage);
-    // M02-S03-G02-W03：激活的卡真正进入结果区 → card_shown。
-    // 复用当前 session（不新开 session：这是同一轮连抽的延续）。
-    reportUnifiedGachaCardShown(task.id, {
-      source: 'multi_draw',
-      surface: 'multi_activated',
-      pool: gachaState.pool
-    });
-  }
-}
 
 async function playCardFlyAnimation(task) {
   var deck = document.getElementById('gachaDeck');
@@ -3552,23 +3335,61 @@ function escapeHtml(s) {
   return SAL.core.ui.escapeHtml(s);
 }
 // ============ SLEEP TRACKING ============
-function todayDateStr() {
-  return new Date().toISOString().slice(0, 10);
+// AR03-FE-P0：「睡眠追踪面板」与「近 7 日能量表」的**全部业务实现与唯一
+// 业务状态**已迁至 static/modules/sleep/index.js（真实生产 ESM owner，
+// 792 行，导出 createSleepOwner）。
+//
+// 此前本节**只**剩一个空壳 `loadSleepPanel()`，它调用三个**从未定义**的符号：
+//   - `await loadSleepInfo();`        ← loadSleepInfo 全文无声明
+//   - `await loadWeeklyEnergyTable();` ← loadWeeklyEnergyTable 全文无声明
+//   - `saveSleep`（L3609 的 addEventListener 回调）← saveSleep 全文无声明
+// 这三处抛 **ReferenceError**，且都发生在**顶层** ⇒ 中止其后所有顶层语句。
+//
+// 现在：classic 层只保留**最薄 facade** —— 通过 window.__sleepOwner 委托给
+// ESM owner（与 window.__taskLifecycleOwner 同一模式）。owner 由
+// static/app.entry.js 在模块入口阶段创建并注入 api / toast。
+//
+// 关于**脚本顺序**：`static/app.js` 是 classic script（解析期同步执行），
+// `static/app.entry.js` 是 `type="module"`（**deferred**，在 classic 之后
+// 执行）。因此 app.js 的顶层调用发生在 owner 创建**之前**。处理方式：
+//   - owner 尚未就绪时，facade **静默跳过**（返回一个已 resolve 的 promise），
+//     绝不抛 ReferenceError、绝不中止顶层语句；
+//   - owner 就绪后，`app.entry.js` 会**主动补一次** `loadPanel()`，
+//     保证睡眠面板与能量表最终一定被加载（不依赖首次调用的时机）。
+function _sleepOwner() {
+  return (typeof window !== 'undefined' && window.__sleepOwner) || null;
 }
 
-function validateBedTime(val) {
-  if (!val || !String(val).trim()) return '请输入入睡时间';
-  if (!/^\d{2}:\d{2}$/.test(val)) return '入睡时间格式应为 HH:MM';
-  var parts = val.split(':');
-  var h = parseInt(parts[0], 10);
-  var m = parseInt(parts[1], 10);
-  if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return '入睡时间无效';
-  return null;
+// 委托执行：owner 未就绪 → 静默 no-op（不是错误）。
+function _sleepCall(method) {
+  var owner = _sleepOwner();
+  if (!owner || typeof owner[method] !== 'function') {
+    return Promise.resolve();
+  }
+  try {
+    return Promise.resolve(owner[method]()).catch(function (err) {
+      console.error('[sleep] ' + method, err);
+    });
+  } catch (err) {
+    console.error('[sleep] ' + method, err);
+    return Promise.resolve();
+  }
 }
 
-async function loadSleepPanel() {
-  await loadSleepInfo();
-  await loadWeeklyEnergyTable();
+function loadSleepInfo() {
+  return _sleepCall('loadSleepInfo');
+}
+
+function loadWeeklyEnergyTable() {
+  return _sleepCall('loadWeeklyEnergyTable');
+}
+
+function saveSleep() {
+  return _sleepCall('saveSleep');
+}
+
+function loadSleepPanel() {
+  return _sleepCall('loadPanel');
 }
 
 // ============ STATE ASSESSMENT ============

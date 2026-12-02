@@ -1,5 +1,67 @@
 # Current Project State
 
+
+## 2026-11-29 — 前端首屏崩溃修复 + 行为埋点白名单扩展（AR03-FE-P0）：**已交付**
+
+> 计划：AR03-FE-P0 批次合同 · 分支：`fix/ar03-fe-p0-frontend-boot` · 执行者：Worker（实现）+ Main（裁决）
+> 证据：`D:\tmp\ar03-runtime-acceptance\evidence\` · 日志：`docs/WORK_LOG.md` 末节
+
+### 结论
+
+**已交付。** 首屏 0 个未捕获异常、抽卡卡片真的渲染出来、行为埋点真的落库。
+本节**追加**，**不改写**上一节（AR03-RT-ACC）的任何条目。
+
+### 修的是什么
+
+| 缺陷 | 根因 | 修法 |
+|---|---|---|
+| **首屏抽卡卡片渲染不出来** | `static/app.js:942` 对不存在的 `#gachaMultiBtn` 调用 `addEventListener` ⇒ 未捕获 `TypeError` ⇒ **L942 之后全部顶层语句中止**（`var` 声明提升但赋值不执行）⇒ `_drawnCardActionsCache` 恒 `undefined` ⇒ `renderDrawnCard` 抛错被 `drawGacha` 的 try/catch 吞掉 | 删除连抽残留（**死代码**：DOM 全历史从未存在、后端端点从未实现）；睡眠段落改为委托 ESM owner |
+| **睡眠模块符号悬空** | `static/modules/sleep/index.js`（792 行真实生产 ESM owner）**从未被 `app.entry.js` import** ⇒ `loadSleepInfo`/`loadWeeklyEnergyTable`/`saveSleep` 三个符号**全仓库无声明** ⇒ 三处顶层调用抛 `ReferenceError` | `app.entry.js` 静态 import + 注入 `api`/`toast`；`app.js` 改薄 facade |
+| **行为埋点全部 400 丢失** | 前端上报 `card_drawn`/`card_shown`/`card_replaced`/`help_me_choose`/`accept_task`，后端白名单只有 5 个"完成/放弃"类取值 | `TASK_FEEDBACK_EVENT_TYPES` 5 → **10**（**只增不减**） |
+| **ESM 链接期导出缺失**（附带发现） | `modules/gacha/index.js` 从 `./presentation.js` 静态 import 两个**并不存在**的导出 ⇒ `SyntaxError` ⇒ **整个模块无法加载** | 改为**依赖注入**（与该模块既有 `deps` 风格一致） |
+| **后端双事实源** | `services/feedback.py` 与 `backend_api.py` 各持一份白名单副本 ⇒ 两条启动路径可能分叉 | `backend_api.py` 改为**导入**权威定义（沿用该文件既有的「薄转发壳」范式） |
+
+### 关键证据
+
+| 判据 | 修复前 | 修复后 |
+|---|---|---|
+| `pageerror` | **1**（`Cannot read properties of null`） | **0** |
+| `console.error` | 1 | **0** |
+| `#taskGrid` | 87 字节，恒「加载中...」 | **3386** 字节 |
+| `#statDraws` | `"0"` | **`"7"`** |
+| 抽卡后 `.drawn-card` / toast | **0** 张 / **2** 个报错 toast | **1** 张 / **0** toast |
+| 棘轮 | — | 7 门禁**全部「与基线一致」**，结论「无回归」，exit 0 |
+| 既有特征测试失败集合 | 38 | **38**（`Compare-Object` 差异**为空**） |
+| 本批 diff ∩ 红线集合 | — | **0 命中**；`config/config.json` SHA256 与上一轮报告**逐字一致** |
+
+**门禁 RED→GREEN 双向证明**：`scripts/verify_frontend_boot.js` 修复前 **exit 1**（5/5 FAIL），
+修复后 **exit 0**（5/5 PASS）；新增的特征断言在注入旧坏绑定时 **FAIL**、还原后 **PASS**。
+
+### Q1–Q4 裁决（可复核）
+
+- **Q1 连抽 = 废弃残留（删除）**：`git log --all -S` 对六个 DOM id 全为空；后端 `/api/gacha/multi-draw` 全仓库 0 命中；`.gacha-multi-row { display:none }` 自 `2b29386`（index.html **首次入库**）就在，**从未**有配套 DOM。
+- **Q2 睡眠 = 接线（与 `tasks/editor.js` 一致）**，不搬回 classic 层（那会违反该文件自己声明的「业务实现只有这一份」）。
+- **Q3 历史数据不受影响**：既有 13 行 `event_type` 只有 4 种（`skip_task` 7 / `finish_early` 4 / `timer_timeout_unfinished` 1 / `abandon_task` 1），全部仍在扩后白名单内；`event_type` 是 `TEXT NOT NULL` **无 CHECK 约束** ⇒ **无需 Schema 迁移**。
+- **Q4 = 消除双事实源**：两条启动路径实测都读到 **10** 个类型 ⇒ **无分叉**。
+
+### 本批**未**闭合（如实登记）
+
+1. **`tests/e2e/free-task-main-ui.test.js`** 的 20 条断言期待 `#freeTaskPanel` —— 该 DOM **全历史从未存在**（`git log --all -S` 为空）⇒ 修复前后**同样 0 pass / 20 fail**，**不是本批引入的回归**；超出本批 8 文件写作用域，**未修改**。
+2. **`tests/e2e/gacha-multidraw-safe.spec.js` / `debug.spec.js`** 从 `static/app.js` 抽取三个连抽函数 ⇒ 抽取现在会失败；但该 spec **修复前后以完全相同的错误失败**（`Could not extract M1.3D functions from app.js`，L2279 —— 更早批次已失效，与连抽无关）⇒ **不是本批引入的回归**；**未修改**。
+3. **CI 仍不跑任何 E2E** —— 按用户裁决 q4=c「暂不补，先把缺陷修掉，观察一轮再说」，本批**只交付可手动跑的**门禁产物，**不接 CI**。
+4. **真实抽卡后 `task_feedback_events` 行数 +1（P0-7）** —— 属**独立验证 Agent**职责（AGENTS.md §7 生成/验证分离），本批**未自跑全量验收**。
+5. **Issue #94 去重** —— 本批完成后由 Main 在 #94 上追加「已由 AR03-FE-P0 修复」并请求关闭（**未执行**）。
+
+### 与上一节的关系
+
+上一节（AR03-RT-ACC）登记的「`POST /api/task-feedback` → 400」**既有缺陷**，
+在本批被**修复**（白名单扩展）。该节**不改写**。
+
+> ⚠️ **13 条 Issue 的关闭动作仍未执行** —— 生成/验证分离，由独立验证 Agent 在 CI 全绿后执行。
+> ⚠️ **P1 独立验收会签仍未完成** —— 本轮**不**自行勾选。
+
+
+
 ## 2026-11-29 — 实机验收（AR03-RT-ACC）：**通过**
 
 > 计划：`PLAN_AR03_RUNTIME_ACCEPTANCE` · 报告：`docs/RUNTIME_ACCEPTANCE_REPORT_20261129.md`

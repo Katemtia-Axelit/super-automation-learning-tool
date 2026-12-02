@@ -325,23 +325,79 @@ class MultiDrawHardeningContractTests(unittest.TestCase):
     # HTML: DOM id linkage (existing ids must remain)
     # ==============================================================
     def test_html_multi_ids_still_present(self):
-        """The four multi-draw DOM ids must remain in src/index.html."""
-        for required in (
+        """AR03-FE-P0: 连抽 DOM **不得**出现在 src/index.html。
+
+        历史裁决（Q1 路径 X）：连抽（multi-draw）在本仓库**从未是可用的功能**。
+        证据（全部为仓库内可复核事实）：
+
+          1. `git log --all -S "gachaMultiRow" -- src/index.html` → **空**
+             `git log --all -S "gachaMultiBtn" -- src/index.html` → **空**
+             → 六个连抽 DOM id **全历史从未存在**。
+          2. `git log --all -S "gacha-multi-row" -- src/index.html` 只命中
+             `2b29386`（2026-08-04 index.html **首次入库**），该提交带的是
+             `.gacha-multi-row { display: none; }` —— **隐藏的 CSS，从来就没有
+             配套 DOM**。
+          3. 后端**从未**实现 `/api/gacha/multi-draw`（全仓库 grep 无命中）。
+          4. `static/modules/gacha/index.js`（真实 ESM owner）**不导出**
+             drawGachaMulti / renderMultiResults / activateMultiCard。
+
+        旧断言要求这六个 id **必须存在** —— 它与「DOM 从未存在」的事实
+        **直接矛盾**，因此它是一个**恒失败的断言**（掩盖真实缺陷的假绿）。
+        AR03-FE-P0 把它反转为「**不得存在**」+「**不得被绑定**」，
+        以便真正拦住回归：任何人再把连抽 DOM/绑定加回来，本测试立刻 FAIL。
+
+        另见 test_html_button_label_keeps_aria_compatible_text。
+        """
+        for forbidden in (
             'gachaMultiRow', 'gachaMultiBtn', 'gachaMultiCount',
             'gachaMultiResult', 'gachaMultiSummary', 'gachaMultiList',
         ):
-            self.assertRegex(
+            self.assertNotRegex(
                 self.html,
-                r'id=["\']' + re.escape(required) + r'["\']',
-                f'index.html must contain id="{required}"',
+                r'id=["\']' + re.escape(forbidden) + r'["\']',
+                f'index.html must NOT contain id="{forbidden}" '
+                f'(multi-draw was never a usable feature in this repo)',
+            )
+
+    def test_app_js_does_not_bind_missing_multi_dom(self):
+        """AR03-FE-P0: app.js 不得对不存在的连抽 DOM 调用 addEventListener。
+
+        这是首屏最严重的阻断性缺陷的直接成因：
+        `document.getElementById('gachaMultiBtn').addEventListener(...)` 对 null
+        调用 addEventListener ⇒ 抛未捕获 TypeError ⇒ **其后全部顶层语句中止**
+        （`var` 声明提升但赋值不执行）⇒ `_drawnCardActionsCache` 恒 undefined
+        ⇒ `renderDrawnCard` 抛 TypeError ⇒ 被 drawGacha 的 try/catch 吞掉 ⇒
+        **抽卡卡片根本渲染不出来**。
+
+        断言用**行为**而不是**字面量**：任何对可能为 null 的元素直接
+        `.addEventListener` 的写法都会被这条规则挡住。
+
+        注意：匹配前必须**剥离注释** —— AR03-FE-P0 在 app.js 里留下了
+        说明该缺陷成因的墓碑注释，注释里的历史代码片段不是真实绑定。
+        """
+        # 剥离行注释与块注释，只对**可执行代码**断言。
+        code = re.sub(r'/\*.*?\*/', '', self.js, flags=re.DOTALL)
+        code = re.sub(r'(?m)^[ \t]*//[^\n]*$', '', code)
+        for forbidden in ('gachaMultiBtn', 'gachaMultiCount', 'gachaMultiResult'):
+            self.assertNotRegex(
+                code,
+                r"getElementById\(\s*['\"]" + re.escape(forbidden) + r"['\"]\s*\)"
+                r"\s*\.\s*addEventListener",
+                f'static/app.js must not bind a missing multi-draw DOM node '
+                f'("{forbidden}") — that threw an uncaught TypeError on boot',
             )
 
     def test_html_button_label_keeps_aria_compatible_text(self):
-        """The button text "连抽" stays as a static label in the HTML."""
-        self.assertIn(
+        """AR03-FE-P0: 连抽按钮文案「连抽」也不得再出现在 index.html。
+
+        旧断言要求文案**必须保留**在模板里；既然连抽整体不存在（连 DOM
+        都没有），文案同样不该存在。与上面两条一起构成连抽的"完全退役"契约。
+        """
+        self.assertNotIn(
             '\u8fde\u62bd',  # 连抽
             self.html,
-            'Multi-draw button text "连抽" must remain in the HTML template',
+            'Multi-draw button text "连抽" must NOT be in the HTML template '
+            '(multi-draw was never a usable feature in this repo)',
         )
 
     # ==============================================================

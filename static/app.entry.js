@@ -26,6 +26,7 @@
 
 import { createTaskEditorOwner } from './modules/tasks/editor.js';
 import { createTaskLifecycleOwner } from './modules/tasks/lifecycle.js';
+import { createSleepOwner } from './modules/sleep/index.js';
 
 const bus = (window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
 const router = (window.SAL && window.SAL.core && window.SAL.core.router) || null;
@@ -92,6 +93,74 @@ function createLifecycleOwnerFromClassic() {
 }
 
 const taskLifecycleOwner = createLifecycleOwnerFromClassic();
+
+// ---------------------------------------------------------------------------
+// 睡眠追踪 owner（AR03-FE-P0）
+// ---------------------------------------------------------------------------
+// AR03-FE-P0：`static/modules/sleep/index.js` 是**完整的真实生产 ESM owner**
+// （792 行，导出 createSleepOwner，实现「睡眠追踪面板」与「近 7 日能量表」的
+// 全部业务逻辑），但本入口**从未 import 它** —— 只有 tasks/editor 与
+// tasks/lifecycle 被接线。
+//
+// 后果（实测）：owner 从未被创建 ⇒ `loadSleepInfo` / `loadWeeklyEnergyTable` /
+// `saveSleep` 三个符号从未定义 ⇒ classic 层 `static/app.js` 的：
+//   - `await loadSleepInfo();`
+//   - `await loadWeeklyEnergyTable();`
+//   - `document.getElementById('sleepSaveBtn').addEventListener('click', saveSleep);`
+// 三处全部抛 **ReferenceError**，并且因为发生在**顶层**，会中止其后所有顶层语句。
+//
+// 接线方式与 tasks/editor、tasks/lifecycle **完全一致**：
+//   - 静态 import（不用动态 import）：`src/index.html` 的 inline handler 与
+//     app.js 的顶层绑定都要求同步可用；
+//   - owner 在**模块入口执行阶段**创建（classic app.js 已先执行、用户交互
+//     尚未开始）；
+//   - 依赖全部从 classic 层**读取并注入**（api / toast）—— ESM 侧不新建
+//     独立 API client、不创建全局 Store、事件总线、缓存或重试层。
+function createSleepOwnerFromClassic() {
+  return createSleepOwner({
+    api: window.api,
+    toast: window.toast
+  });
+}
+
+const sleepOwner = createSleepOwnerFromClassic();
+
+// 只读 getter：暴露 owner 供 classic 层的薄 facade 委托（不得被重新赋值）。
+Object.defineProperty(window, '__sleepOwner', {
+  get: function () { return sleepOwner; },
+  configurable: true
+});
+
+// 同步绑定既有入口名（classic app.js 的顶层绑定与调用点依赖这些全局）。
+window.loadSleepInfo = function () { return sleepOwner.loadSleepInfo(); };
+window.loadWeeklyEnergyTable = function () { return sleepOwner.loadWeeklyEnergyTable(); };
+window.saveSleep = function () { return sleepOwner.saveSleep(); };
+window.loadSleepPanel = function () { return sleepOwner.loadPanel(); };
+
+// 脚本顺序补齐：`static/app.js` 是 classic script（解析期同步执行），
+// `static/app.entry.js` 是 `type="module"`（deferred，**在 classic 之后**执行）。
+// 因此 app.js 顶层那次 `loadSleepPanel()` 发生在 owner 创建**之前** —— classic
+// 侧的 facade 会静默 no-op（绝不抛 ReferenceError）。
+// 这里在 owner 就绪后**主动补一次**，保证睡眠面板与能量表最终一定被加载，
+// 不依赖首次调用的时机。
+function loadSleepPanelOnce() {
+  try {
+    var r = sleepOwner.loadPanel();
+    if (r && typeof r.catch === 'function') {
+      r.catch(function (err) {
+        console.error('[sleep] initial loadPanel', err);
+      });
+    }
+  } catch (err) {
+    console.error('[sleep] initial loadPanel', err);
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', loadSleepPanelOnce);
+} else {
+  loadSleepPanelOnce();
+}
 
 // 只读 getter：暴露 owner 供 classic 层的薄 facade 委托（不得被重新赋值）。
 Object.defineProperty(window, '__taskLifecycleOwner', {
