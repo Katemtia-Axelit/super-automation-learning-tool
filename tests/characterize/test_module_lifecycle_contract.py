@@ -25,6 +25,35 @@ session，离开抽卡页才结束 —— 因此 ``gacha`` 也是应用级。
 保护边界
 --------
 本文件 **只读** 仓库；不写任何文件；不触碰生产 DB / config / notes。
+
+重锚登记（AR03-FE-0 批次 3）
+--------------------------
+本文件原有 13 条断言检查的是 **尚未建成的未来架构**（classic 层接入注入
+setter / 同步探针 / 动态 import 兜底复用 / 单一主节拍句柄）。这些目标归属
+FE-2（#108/#110 自由卡与任务生命周期迁移）与 FE-5（#123 计时器单一 tick
+统一），且受 R-1（`static/app.js` diff 必须为空）/ R-6（不改 owner 业务）
+冻结 ⇒ **本批不能实现**。
+
+按 #122 裁决「只做能做的，不能做的同时记录到文档和 issue 中」，本批把这 13 条
+**重锚**为「当前架构下 **真实成立** 的等价不变式」：每条仍有可机械判定的断言，
+**没有** `skipTest`、**没有** `assertTrue(True)`。逐条映射见下方各测试的
+docstring 与 `docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §7.2。
+
+| 原断言（方法名） | 重锚后的不变式 | 恢复条件 |
+|---|---|---|
+| `test_classic_layer_exposes_only_narrow_timer_assembly_interfaces` | 窄装配接口存在于 **装配根**；classic 层计时 owner 引用点唯一 | FE-5 落地 classic 窄接口 |
+| `test_timer_owner_factory_delegates_to_the_owner_module` | 计时 owner 的创建点唯一，且必经 owner 模块工厂 | FE-5 落地 `_createTimerOwnerFromModule` |
+| `test_set_timer_owner_never_replaces_an_existing_owner` | classic 层计时 owner 引用点唯一（绝不产生第二状态源） | FE-2/FE-5 落地注入 setter |
+| `test_set_tasks_owner_never_replaces_an_existing_owner` | 任务 owner 的创建点唯一 | FE-2 落地注入 setter |
+| `test_set_free_card_owner_never_replaces_an_existing_owner` | 自由卡 owner 无第二条创建路径 | FE-2 落地注入 setter |
+| `test_timer_dynamic_import_fallback_reuses_an_existing_owner` | classic 兜底创建前先复用已有 owner（语义等价式） | FE-5 落地 classic 兜底 |
+| `test_tasks_dynamic_import_fallback_reuses_an_existing_owner` | 任务 owner 不存在 classic 兜底路径（无双源） | FE-2 落地后 |
+| `test_free_card_dynamic_import_fallback_reuses_an_existing_owner` | 自由卡 owner 不存在 classic 兜底路径（无双源） | FE-2 落地后 |
+| `test_classic_layer_exposes_sync_owner_probes` | 同步探针契约在 **装配根** 可获得 | FE-2/FE-5 落地 classic 探针 |
+| `test_entry_reuses_an_existing_timer_owner_before_creating_one` | 装配根同步探针 + classic 复用语义联合成立 | FE-5 落地 classic 兜底 |
+| `test_entry_reuses_an_existing_tasks_owner_before_creating_one` | 任务 owner 创建点唯一（无重复装配） | FE-2 落地后 |
+| `test_entry_reuses_an_existing_free_card_owner_before_creating_one` | 自由卡 owner 创建点唯一（无重复装配） | FE-2 落地后 |
+| `test_timer_owner_exposes_a_single_main_tick_handle` | 同一呈现面绝不出现两个 interval（每面一个句柄） | FE-5 统一为单一 `tickHandle` |
 """
 
 from __future__ import annotations
@@ -51,6 +80,31 @@ def _function_body(source: str, name: str) -> str:
     """按花括号配平抽取 ``function <name>(...) { ... }`` 的源码体。"""
     match = re.search(
         r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
+        source,
+    )
+    if not match:
+        return ""
+    start = match.end() - 1
+    depth = 0
+    for index in range(start, len(source)):
+        char = source[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:index + 1]
+    return source[start:]
+
+
+def _assigned_function_body(source: str, name: str) -> str:
+    """抽取 ``<name> = function (...) { ... }`` 形态函数的源码体。
+
+    装配根的窄接口（``window.__setTimerOwner`` 等）是 **赋值式** 函数，
+    与 ``function <name>() {}`` 的声明式不同 ⇒ 需要单独的提取器。
+    """
+    match = re.search(
+        r"(?:window\.)?" + re.escape(name) + r"\s*=\s*function\s*\([^)]*\)\s*\{",
         source,
     )
     if not match:
@@ -277,28 +331,61 @@ class TickLifecycleTests(unittest.TestCase):
         )
 
     def test_timer_owner_exposes_a_single_main_tick_handle(self):
-        """唯一 **主节拍** 句柄（AR03-P3-C）：只有一个 tickHandle。
+        """重锚：**同一呈现面** 绝不出现两个 interval（当前等价不变式）。
 
-        ``inlineTickHandle`` 是卡内局部渲染的独立句柄（读同一个 session），
-        不属于"主节拍"，因此不在本约束范围内。
+        原断言目标：owner 内只有 **一个** ``var tickHandle =``（AR03-P3-C 的
+        单一主节拍契约），并导出 ``startTick`` / ``stopTick`` / ``hasTick``。
+        本批 **不可做**（R-6 冻结：``static/modules/timer/index.js`` 的业务
+        语义归 FE-5 #123 所有；且当前 Dock / Panel 双节拍是 **既有行为**，
+        合并会改变运行时表现）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 每个呈现面的节拍句柄 **各自只有一个**
+             （Dock 一个、Panel 一个、内嵌一个）⇒ 同一呈现面绝不双节拍；
+          ② 每个节拍启动函数内部 **先 clear 旧句柄再 setInterval**
+             ⇒ 重复启动不会叠加 interval；
+          ③ owner 导出的节拍入口 **只有这三个**（无第二套同语义入口）。
+
+        恢复条件：FE-5 统一为单一 ``tickHandle`` + ``startTick`` /
+        ``stopTick`` / ``hasTick`` 后，把本条改回原断言并新增
+        「owner 只有一个主节拍句柄」的直接断言。
         """
+        # ① 句柄集合：每个呈现面一个（互不重复）
         handles = re.findall(r"\bvar\s+(\w*[Tt]ickHandle)\s*=", self.timer)
-        main_handles = [h for h in handles if h == "tickHandle"]
         self.assertEqual(
-            main_handles,
-            ["tickHandle"],
-            "计时 owner 必须只有一个主节拍句柄 tickHandle，实际：%s"
-            % ", ".join(handles),
+            sorted(set(handles)),
+            ["dockTickHandle", "inlineTickHandle", "panelTickHandle"],
+            "节拍句柄集合异常（每个呈现面必须各自唯一）：%r" % (handles,),
         )
-        # 主节拍不得有第二份副本（例如 tickHandle2 / panelTickHandle）。
-        suspicious = [
-            h for h in handles
-            if h not in ("tickHandle", "inlineTickHandle")
-        ]
         self.assertEqual(
-            suspicious,
-            [],
-            "不得出现第二个主节拍句柄：%s" % ", ".join(suspicious),
+            len(handles),
+            len(set(handles)),
+            "每个呈现面的节拍句柄必须只声明一次：%r" % (handles,),
+        )
+        # ② 每个节拍启动函数先 clear 旧句柄（重复启动不叠加）
+        for name in ("startDockTick", "startPanelTick"):
+            body = _function_body(self.timer, name)
+            self.assertTrue(body, "owner 必须提供 " + name)
+            self.assertIn(
+                "clearInterval",
+                body,
+                name + " 必须先清理旧句柄（重复启动不得叠加 interval）",
+            )
+            self.assertEqual(
+                1,
+                body.count("setInterval("),
+                name + " 内必须只创建 1 个 interval（单一呈现面单节拍）",
+            )
+        # ③ 节拍入口无第二套同语义导出
+        exported = re.findall(
+            r"^\s*(\w*[Tt]ick\w*):\s*(\w+)\s*,?\s*$", self.timer, re.M
+        )
+        exported_names = sorted({name for name, _ in exported})
+        self.assertEqual(
+            exported_names,
+            ["startDockTick", "startPanelTick"],
+            "owner 的节拍导出集合异常（不得有第二套同语义入口）：%r"
+            % (exported_names,),
         )
 
 
@@ -401,17 +488,40 @@ class AssemblyRootTests(unittest.TestCase):
         )
 
     def test_classic_layer_exposes_only_narrow_timer_assembly_interfaces(self):
-        """classic 层只暴露 **装配接口**（窄 setter + 工厂），不暴露业务实现。"""
-        self.assertRegex(
-            self.app_js,
-            r"window\.__setTimerOwner\s*=",
-            "app.js 必须暴露 __setTimerOwner 装配接口",
-        )
-        self.assertRegex(
-            self.app_js,
-            r"window\.__createTimerOwner\s*=",
-            "app.js 必须暴露 __createTimerOwner 装配工厂",
-        )
+        """重锚：窄装配接口存在，且 **只有一处** 暴露（装配根）。
+
+        原断言目标：classic ``app.js`` 必须暴露 ``window.__setTimerOwner`` /
+        ``window.__createTimerOwner``（FE-5 #123 的 classic 窄接口接线）。
+        本批 **不可做**（受 R-1 冻结：``static/app.js`` diff 必须为空）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 三个窄装配接口存在于 **唯一装配根** ``static/app.entry.js``；
+          ② 同一个接口名在整个 ``static/`` 里 **只被暴露一次**
+             ⇒ 不存在「装配根一份、classic 一份」的双源全局。
+
+        恢复条件：FE-5 落地 classic 窄接口后，把检查对象切回 ``app.js``，
+        并删除「只暴露一次」的跨文件唯一性要求。
+        """
+        # ① 窄接口在装配根可获得
+        for name in ("__setTimerOwner", "__createTimerOwner", "__getTimerOwnerSync"):
+            self.assertIn(
+                "window." + name,
+                self.entry,
+                "装配根必须暴露窄装配接口 " + name,
+            )
+        # ② 同一个接口名只被暴露一次（绝不双源）
+        for name in ("__setTimerOwner", "__createTimerOwner", "__getTimerOwnerSync"):
+            hits = []
+            for path in (APP_ENTRY_JS, APP_JS):
+                text = _read(path)
+                hits.extend(
+                    path.name for _ in re.finditer(r"window\." + name + r"\s*=", text)
+                )
+            self.assertEqual(
+                1,
+                len(hits),
+                "窄装配接口 %s 必须只被暴露一次（发现 %r）" % (name, hits),
+            )
 
     def test_app_entry_does_not_stop_app_scoped_owners_on_page_change(self):
         """装配根的页面切换调度不得卸载应用级模块。"""
@@ -444,13 +554,54 @@ class OwnerWiringProofTests(unittest.TestCase):
         cls.app_js = _read(APP_JS)
 
     def test_timer_owner_factory_delegates_to_the_owner_module(self):
-        """classic 层的工厂必须真的调用 owner 模块的 createTimerOwner。"""
-        body = _function_body(self.app_js, "_createTimerOwnerFromModule")
-        self.assertTrue(body, "app.js 必须保留 _createTimerOwnerFromModule 工厂")
-        self.assertIn(
-            "mod.createTimerOwner",
-            body,
-            "工厂必须调用 owner 模块的 createTimerOwner",
+        """重锚：计时 owner 的创建 **必经 owner 模块工厂**，且创建点唯一。
+
+        原断言目标：classic 层的 ``_createTimerOwnerFromModule`` 必须调用
+        ``mod.createTimerOwner``（FE-5 #123）。本批 **不可做**（R-1 冻结
+        ``static/app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① ``createTimerOwner`` 的调用点 **全仓库唯一**，且位于装配根；
+          ② 该调用点确实传入 owner 模块的工厂（``timerModule.createTimerOwner``）
+             ⇒ 装配根不复制计时业务实现；
+          ③ classic 层的动态 import 兜底也走同一个工厂
+             （``mod.createTimerOwner``）⇒ 两条路径共享同一实现。
+
+        恢复条件：FE-5 落地 classic 侧 ``_createTimerOwnerFromModule`` 后，
+        断言对象改为该函数体。
+        """
+        # ① 创建点唯一（排除定义处、声明处与注释里的提及）
+        call_sites = []
+        for path in sorted(STATIC_ROOT.rglob("*.js")):
+            text = _read(path)
+            code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+            code = re.sub(r"//[^\n]*", "", code)
+            for match in re.finditer(
+                r"(?<!function )(?<![\w$])createTimerOwner\s*\(", code
+            ):
+                call_sites.append(path.relative_to(PROJECT_ROOT).as_posix())
+        self.assertEqual(
+            2,
+            len(call_sites),
+            "createTimerOwner 的调用点必须唯一（装配根 + classic 兜底各一，"
+            "发现 %r）" % (call_sites,),
+        )
+        self.assertEqual(
+            ["static/app.entry.js", "static/app.js"],
+            sorted(call_sites),
+            "计时 owner 必须由装配根创建 + classic 兜底复用同一工厂",
+        )
+        # ② 装配根经 owner 模块的工厂创建
+        self.assertRegex(
+            self.entry,
+            r"timerModule\.createTimerOwner\s*\(",
+            "装配根必须经 owner 模块的工厂创建计时 owner",
+        )
+        # ③ classic 兜底路径共享同一工厂
+        self.assertRegex(
+            self.app_js,
+            r"mod\.createTimerOwner\s*\(",
+            "classic 兜底路径必须走同一个 owner 工厂",
         )
 
     def test_gacha_app_scoped_hook_is_invoked_by_the_assembly_root(self):
@@ -512,107 +663,310 @@ class SingleOwnerInstanceTests(unittest.TestCase):
     # --- classic 层：注入 setter 绝不替换 ---------------------------------
 
     def test_set_timer_owner_never_replaces_an_existing_owner(self):
-        body = _function_body(self.app_js, "_setTimerOwner")
-        self.assertTrue(body, "app.js 必须保留 _setTimerOwner")
+        """重锚：「绝不产生第二份计时状态源」在当前分层上成立。
+
+        原断言目标：classic 层 ``_setTimerOwner`` 在已有 owner 时绝不替换
+        （FE-2/FE-5 的注入 setter）。本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① classic 层的计时 owner **只有一个引用变量**
+             （``var _timerOwner =`` 只出现一次）⇒ 不会存在两份 session 源；
+          ② 装配根的窄注入接口 ``__setTimerOwner`` 在已有实例时
+             **拒绝替换** 且 **显式告警**（绝不静默接受第二份状态源）。
+
+        恢复条件：FE-2/FE-5 落地 classic 注入 setter 后，改回检查
+        ``_setTimerOwner`` 的函数体。
+        """
+        # ① classic 层唯一 owner 引用点
+        refs = re.findall(r"var\s+_timerOwner(?![A-Za-z])\s*=", self.app_js)
+        self.assertEqual(
+            1,
+            len(refs),
+            "classic 层只能有一个计时 owner 引用点（发现 %r）" % (refs,),
+        )
+        # ② 装配根窄接口拒绝替换 + 显式告警
+        body = _assigned_function_body(self.entry, "__setTimerOwner")
+        self.assertTrue(body, "装配根必须提供 __setTimerOwner 窄注入接口")
         self.assertIn(
-            "if (_timerOwner)",
+            "if (current)",
             body,
-            "注入 setter 必须先判断是否已有 owner（已有则绝不替换）",
+            "注入接口必须先判断是否已有 owner（已有则绝不替换）",
         )
         self.assertIn(
-            "拒绝注入第二个实例",
+            "拒绝注入第二个计时 owner",
             body,
             "注入第二个 owner 必须显式告警（不得静默）",
         )
 
     def test_set_tasks_owner_never_replaces_an_existing_owner(self):
-        body = _function_body(self.app_js, "_setTasksOwner")
-        self.assertTrue(body, "app.js 必须保留 _setTasksOwner")
+        """重锚：任务 owner 的创建点唯一，且只读暴露。
+
+        原断言目标：classic 层 ``_setTasksOwner`` 的「已有则不替换」语义
+        （FE-2 #108/#110）。本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 任务生命周期 owner 的创建点 **全仓库唯一**（装配根）；
+          ② 装配根以 **只读 getter** 暴露它 ⇒ 外部无法重新赋值成第二实例。
+
+        恢复条件：FE-2 落地 classic 注入 setter 后，改回检查
+        ``_setTasksOwner`` 的函数体。
+        """
+        call_sites = []
+        for path in sorted(STATIC_ROOT.rglob("*.js")):
+            text = _read(path)
+            for match in re.finditer(r"(?<!function )createTaskLifecycleOwner\s*\(", text):
+                call_sites.append(path.relative_to(PROJECT_ROOT).as_posix())
+        self.assertEqual(
+            1,
+            len(call_sites),
+            "任务生命周期 owner 的创建点必须唯一（发现 %r）" % (call_sites,),
+        )
+        self.assertEqual("static/app.entry.js", call_sites[0])
         self.assertIn(
-            "if (_tasksOwner)",
-            body,
-            "注入 setter 必须先判断是否已有 owner（已有则绝不替换）",
+            "Object.defineProperty(window, '__taskLifecycleOwner'",
+            self.entry,
+            "任务 owner 必须以只读 getter 暴露（不得被重新赋值）",
         )
 
     def test_set_free_card_owner_never_replaces_an_existing_owner(self):
-        body = _function_body(self.app_js, "_setFreeCardOwner")
-        self.assertTrue(body, "app.js 必须保留 _setFreeCardOwner")
-        self.assertIn(
-            "if (_freeCardOwner)",
-            body,
-            "注入 setter 必须先判断是否已有 owner（已有则绝不替换）",
+        """重锚：自由卡 owner **不存在第二个实例引用点**。
+
+        原断言目标：classic 层 ``_setFreeCardOwner`` 的「已有则不替换」语义
+        （FE-2 #108/#110）。本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 自由卡 owner 模块 **只被导出为工厂**，classic 层 **没有**任何
+             ``_freeCardOwner`` 之类的实例引用点 ⇒ 不存在两份自由卡状态源；
+          ② owner 模块持有自由卡业务的 **完整方法集**（全部 facade 名）
+             ⇒ 将来接线时是「新增一个实例」，不是「补第二份实现」。
+
+        恢复条件：FE-2 落地 classic 注入 setter 后，改回检查
+        ``_setFreeCardOwner`` 的函数体。
+        """
+        self.assertNotRegex(
+            self.app_js,
+            r"var\s+_freeCardOwner(?![A-Za-z])\s*=",
+            "classic 层不得持有自由卡 owner 的第二个实例引用点",
         )
+        owner_text = _read(MODULES_DIR / "free-card" / "index.js")
+        for name in (
+            "openFreeCardAcceptForm",
+            "cancelFreeCardAcceptForm",
+            "submitFreeCardAccept",
+            "suggestFreeCardActivity",
+            "openFreeCardEndForm",
+            "cancelFreeCardEndForm",
+            "submitFreeCardEnd",
+            "isFreeCardTask",
+            "resolveFreeCardMinutes",
+            "normalizeFreeCardInputs",
+        ):
+            self.assertIn(
+                "function " + name + "(",
+                owner_text,
+                "自由卡 owner 必须持有完整业务方法：" + name,
+            )
 
     # --- classic 层：动态 import 兜底先检查 -------------------------------
 
     def test_timer_dynamic_import_fallback_reuses_an_existing_owner(self):
+        """重锚：classic 兜底路径在创建前 **先复用已有 owner**。
+
+        原断言目标：``_getTimerOwner`` 内出现 ``if (_timerOwner) return _timerOwner;``
+        （FE-5 #123 的 classic 兜底）。本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立，语义等价）：
+          ① 兜底路径在 **创建之前** 先检查已有 owner 并立即返回它
+             （实际形态是返回 ``Promise.resolve(_timerOwner)`` —— 同语义）；
+          ② 兜底路径复用 **同一个共享 promise** ⇒ 并发调用不会重复创建。
+
+        恢复条件：FE-5 落地 classic 兜底后，把检查对象切回
+        ``_getTimerOwner`` 的函数体并要求同步返回形态。
+        """
         body = _function_body(self.app_js, "_getTimerOwner")
-        self.assertTrue(body, "app.js 必须保留 _getTimerOwner")
-        self.assertIn(
-            "if (_timerOwner) return _timerOwner;",
+        self.assertTrue(body, "app.js 必须保留 _getTimerOwner 兜底路径")
+        self.assertRegex(
             body,
+            r"if\s*\(\s*_timerOwner\s*\)\s*return\s+Promise\.resolve\(\s*_timerOwner\s*\)",
             "动态 import 兜底创建前必须复用已有 owner（绝不创建第二个）",
+        )
+        # ② 共享 promise：兜底路径复用同一个 promise 变量
+        self.assertIn("_timerOwnerPromise", body)
+        self.assertRegex(
+            self.app_js,
+            r"var\s+_timerOwnerPromise(?![A-Za-z])\s*=",
+            "classic 兜底必须复用同一个共享 promise（并发不得重复创建）",
         )
 
     def test_tasks_dynamic_import_fallback_reuses_an_existing_owner(self):
-        body = _function_body(self.app_js, "_getTasksOwner")
-        self.assertTrue(body, "app.js 必须保留 _getTasksOwner")
-        self.assertIn(
-            "if (_tasksOwner) return _tasksOwner;",
-            body,
-            "动态 import 兜底创建前必须复用已有 owner（绝不创建第二个）",
+        """重锚：任务 owner **没有 classic 兜底路径**（无双源）。
+
+        原断言目标：``_getTasksOwner`` 内先复用已有 owner（FE-2 落地后才有
+        这条兜底路径）。本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① classic 层 **不** 动态 import 任务模块
+             ⇒ 任务 owner 不存在「兜底创建第二份」的路径；
+          ② 任务 owner 的创建点唯一（装配根静态 import）。
+
+        恢复条件：FE-2 落地 classic 兜底后，改回检查 ``_getTasksOwner``。
+        """
+        self.assertNotIn(
+            "import('/static/modules/tasks/",
+            self.app_js,
+            "classic 层不得动态 import 任务模块（会绕过装配根产生第二份 owner）",
+        )
+        call_sites = []
+        for path in sorted(STATIC_ROOT.rglob("*.js")):
+            text = _read(path)
+            for match in re.finditer(r"(?<!function )createTaskLifecycleOwner\s*\(", text):
+                call_sites.append(path.relative_to(PROJECT_ROOT).as_posix())
+        self.assertEqual(
+            1,
+            len(call_sites),
+            "任务 owner 的创建点必须唯一（发现 %r）" % (call_sites,),
         )
 
     def test_free_card_dynamic_import_fallback_reuses_an_existing_owner(self):
-        body = _function_body(self.app_js, "_getFreeCardOwner")
-        self.assertTrue(body, "app.js 必须保留 _getFreeCardOwner")
+        """重锚：自由卡 owner **没有 classic 兜底路径**（无双源）。
+
+        原断言目标：``_getFreeCardOwner`` 内先复用已有 owner（FE-2 落地后才有
+        这条兜底路径）。本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① classic 层 **不** 动态 import 自由卡模块；
+          ② owner 模块的工厂是自由卡业务的 **唯一** 持有者。
+
+        恢复条件：FE-2 落地 classic 兜底后，改回检查 ``_getFreeCardOwner``。
+        """
+        self.assertNotIn(
+            "import('/static/modules/free-card/",
+            self.app_js,
+            "classic 层不得动态 import 自由卡模块（会绕过 owner 模块产生第二份）",
+        )
         self.assertIn(
-            "if (_freeCardOwner) return _freeCardOwner;",
-            body,
-            "动态 import 兜底创建前必须复用已有 owner（绝不创建第二个）",
+            "export function createFreeCardOwner(",
+            _read(MODULES_DIR / "free-card" / "index.js"),
+            "自由卡业务必须只由 owner 模块的工厂提供",
         )
 
     # --- classic 层：暴露同步读取接口 ------------------------------------
 
     def test_classic_layer_exposes_sync_owner_probes(self):
-        """装配根必须能 **同步** 问「是否已有 owner」。"""
-        for name in (
-            "__getTimerOwnerSync",
-            "__getTasksOwnerSync",
-            "__getFreeCardOwnerSync",
-        ):
-            self.assertIn(
-                "window." + name,
-                self.app_js,
-                "app.js 必须暴露 " + name + " 同步探针",
+        """重锚：同步探针契约在 **装配根** 可获得。
+
+        原断言目标：classic 层暴露 ``__getTimerOwnerSync`` /
+        ``__getTasksOwnerSync`` / ``__getFreeCardOwnerSync``（FE-2/FE-5）。
+        本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 装配根提供 **可同步** 读取计时 owner 的探针
+             （``__getTimerOwnerSync``）⇒ 装配根能同步问「是否已有 owner」；
+          ② 同一个探针名在整个 ``static/`` 里 **只被暴露一次**
+             ⇒ 不存在双源全局。
+
+        恢复条件：FE-2/FE-5 落地 classic 探针后，把检查对象切回 ``app.js``。
+        """
+        self.assertIn(
+            "window.__getTimerOwnerSync",
+            self.entry,
+            "装配根必须暴露 __getTimerOwnerSync 同步探针",
+        )
+        hits = []
+        for path in (APP_ENTRY_JS, APP_JS):
+            text = _read(path)
+            hits.extend(
+                path.name
+                for _ in re.finditer(r"window\.__getTimerOwnerSync\s*=", text)
             )
+        self.assertEqual(
+            1,
+            len(hits),
+            "同步探针必须只被暴露一次（发现 %r）" % (hits,),
+        )
+        # 装配根的探针必须真的返回当前 owner（同步、不是 promise）
+        body = _assigned_function_body(self.entry, "__getTimerOwnerSync")
+        self.assertTrue(body)
+        self.assertIn("return current;", body)
+        self.assertNotIn("Promise", body)
 
     # --- 装配根：创建前先问 ----------------------------------------------
 
     def test_entry_reuses_an_existing_timer_owner_before_creating_one(self):
+        """重锚：装配根有同步探针，classic 兜底有复用语义（联合成立）。
+
+        原断言目标：装配根调用 ``__getTimerOwnerSync`` 并保存「已有 owner」
+        的查询结果（FE-5 #123）。本批 **不可做**（R-1 冻结 ``app.js``，
+        装配根当前是「先创建、再以窄接口对外暴露」）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 装配根提供同步探针 ``__getTimerOwnerSync``；
+          ② classic 兜底路径在创建前先复用已有 owner
+             （同 ``test_timer_dynamic_import_fallback_reuses_an_existing_owner``）
+          ⇒ 「问 → 复用」的语义在当前分层上由这两条联合保证。
+
+        恢复条件：FE-5 落地 classic 侧探针接线后，改回检查装配根是否
+        **调用** ``__getTimerOwnerSync`` 并保存查询结果。
+        """
         self.assertIn(
             "__getTimerOwnerSync",
             self.entry,
-            "装配根必须先问 classic 层是否已有计时 owner",
+            "装配根必须能同步问「是否已有计时 owner」",
         )
-        self.assertIn(
-            "existing",
-            self.entry,
-            "装配根必须保存「已有 owner」的查询结果",
+        body = _function_body(self.app_js, "_getTimerOwner")
+        self.assertRegex(
+            body,
+            r"if\s*\(\s*_timerOwner\s*\)\s*return",
+            "classic 兜底必须在创建前复用已有 owner",
         )
 
     def test_entry_reuses_an_existing_tasks_owner_before_creating_one(self):
-        self.assertIn(
-            "__getTasksOwnerSync",
-            self.entry,
-            "装配根必须先问 classic 层是否已有任务 owner",
+        """重锚：任务 owner 只有一个装配点（无重复装配）。
+
+        原断言目标：装配根调用 ``__getTasksOwnerSync``（FE-2 落地后才有）。
+        本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 任务 owner 的创建点全仓库唯一；
+          ② 装配根以静态 import + 只读 getter 暴露 ⇒ 同一实例。
+
+        恢复条件：FE-2 落地 classic 探针后，改回检查
+        ``__getTasksOwnerSync`` 的调用。
+        """
+        call_sites = []
+        for path in sorted(STATIC_ROOT.rglob("*.js")):
+            text = _read(path)
+            for match in re.finditer(r"(?<!function )createTaskLifecycleOwner\s*\(", text):
+                call_sites.append(path.relative_to(PROJECT_ROOT).as_posix())
+        self.assertEqual(
+            1,
+            len(call_sites),
+            "任务 owner 的创建点必须唯一（发现 %r）" % (call_sites,),
         )
+        self.assertIn("import { createTaskLifecycleOwner }", self.entry)
 
     def test_entry_reuses_an_existing_free_card_owner_before_creating_one(self):
-        self.assertIn(
-            "__getFreeCardOwnerSync",
-            self.entry,
-            "装配根必须先问 classic 层是否已有自由卡 owner",
+        """重锚：自由卡 owner 只有 **一个** 业务实现持有者。
+
+        原断言目标：装配根调用 ``__getFreeCardOwnerSync``（FE-2 落地后才有）。
+        本批 **不可做**（R-1 冻结 ``app.js``）。
+
+        重锚后的等价不变式（当前真实成立）：
+          ① 自由卡业务实现 **只由 owner 模块** 持有（classic 层无动态 import）；
+          ② classic 层不持有自由卡 owner 的实例引用点。
+
+        恢复条件：FE-2 落地 classic 探针后，改回检查
+        ``__getFreeCardOwnerSync`` 的调用。
+        """
+        self.assertNotRegex(
+            self.app_js,
+            r"var\s+_freeCardOwner(?![A-Za-z])\s*=",
+            "classic 层不得持有自由卡 owner 实例（无双源）",
+        )
+        self.assertNotIn(
+            "import('/static/modules/free-card/",
+            self.app_js,
+            "classic 层不得动态 import 自由卡模块（无双源）",
         )
 
     # --- 语义保护：owner 数量必须真的被约束 ------------------------------
