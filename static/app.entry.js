@@ -27,9 +27,59 @@
 import { createTaskEditorOwner } from './modules/tasks/editor.js';
 import { createTaskLifecycleOwner } from './modules/tasks/lifecycle.js';
 import { createSleepOwner } from './modules/sleep/index.js';
+import * as timerModule from './modules/timer/index.js';
+import { initAppScoped as initGachaAppScoped } from './modules/gacha/index.js';
+import {
+  meta as tasksMeta,
+  mount as tasksMount,
+  unmount as tasksUnmount
+} from './modules/tasks/index.js';
+
+// ---------------------------------------------------------------------------
+// 装配根契约声明（AR03-FE-0）
+// ---------------------------------------------------------------------------
+// 这两份清单是 **唯一权威**：
+//   * `scripts/check_module_imports.js` 读它们判定「注册进 registry 的模块
+//     必须满足 meta/mount/unmount 契约」与「app-scoped 模块不得进页面级清单」；
+//   * `tests/characterize/test_module_boundary_contract.py` 与
+//     `test_module_lifecycle_contract.py` 读同样的形态做 Python 镜像断言。
+//
+// 形态约束（两个门禁都用正则读取，**不得**改形态）：
+//   * `MODULE_CONTRACTS` 必须以 `];` 结尾，元素形如 `{ name: '...' }`；
+//   * `APP_SCOPED_MODULES` 是字符串数组。
+//
+// 语义：
+//   * `MODULE_CONTRACTS` = **页面级**模块（`page:change` 时 mount/unmount）。
+//     当前唯一页面级模块是 `tasks`（唯一实现页面级生命周期语义的 owner）。
+//   * `APP_SCOPED_MODULES` = **应用级**模块（应用启动即创建，页面切换
+//     **永不** unmount）。`timer`（切页不得停表）与 `gacha`（换卡链跨页
+//     连续）属此类 ⇒ 页面切换绝不让它们停摆。
+const MODULE_CONTRACTS = [
+  { name: 'tasks' }
+];
+
+const APP_SCOPED_MODULES = ['timer', 'gacha'];
 
 const bus = (window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
 const router = (window.SAL && window.SAL.core && window.SAL.core.router) || null;
+const registry = (window.SAL && window.SAL.core && window.SAL.core.registry) || null;
+
+// ---------------------------------------------------------------------------
+// registry 注册（AR03-FE-0 · D-H①）
+// ---------------------------------------------------------------------------
+// `static/core/registry.js` 是 classic script，先于本模块（deferred）执行 ⇒
+// 此处 `window.SAL.core.registry` 已存在，`register` 可在模块顶层同步调用。
+//
+// 这里的注册让 `MODULE_CONTRACTS` 不再是「不成立的登记」：
+//   * 声明的模块 **真的** 进入了 registry；
+//   * `page:change` 会 **真的** dispatch 到它的 `mount`；
+//   * 挂载失败是 **可见的**（见 `dispatchPage` 的失败信号）。
+//
+// `meta` / `mount` / `unmount` 直接取自 `modules/tasks/index.js` 的导出 ⇒
+// 装配根不复制任何业务实现。
+if (registry) {
+  registry.register('tasks', tasksMeta, tasksMount, tasksUnmount);
+}
 
 // ---------------------------------------------------------------------------
 // 任务编辑器 owner（AR03-G13）
@@ -98,9 +148,12 @@ const taskLifecycleOwner = createLifecycleOwnerFromClassic();
 // 睡眠追踪 owner（AR03-FE-P0）
 // ---------------------------------------------------------------------------
 // AR03-FE-P0：`static/modules/sleep/index.js` 是**完整的真实生产 ESM owner**
-// （792 行，导出 createSleepOwner，实现「睡眠追踪面板」与「近 7 日能量表」的
+// （**140 总行**，导出 createSleepOwner，实现「睡眠追踪面板」与「近 7 日能量表」的
 // 全部业务逻辑），但本入口**从未 import 它** —— 只有 tasks/editor 与
 // tasks/lifecycle 被接线。
+//
+// （AR03 方向文档 N-1 已登记：原文写「792 行」是失真的 —— 792 是
+//  `static/modules/gacha/index.js` 在 `origin/main` 上的总行，不是 sleep owner。）
 //
 // 后果（实测）：owner 从未被创建 ⇒ `loadSleepInfo` / `loadWeeklyEnergyTable` /
 // `saveSleep` 三个符号从未定义 ⇒ classic 层 `static/app.js` 的：
@@ -175,6 +228,79 @@ window.addTagChip = function (prefix) { return taskEditorOwner.addTagChip(prefix
 window.saveTask = function () { return taskEditorOwner.saveTask(); };
 window.deleteCurrentTask = function () { return taskEditorOwner.deleteCurrentTask(); };
 
+// ---------------------------------------------------------------------------
+// 计时 owner（应用级 · AR03-FE-0）
+// ---------------------------------------------------------------------------
+// `timer` 是 **应用级** 模块（`APP_SCOPED_MODULES` 之一）：应用启动即创建，
+// 页面切换 **绝不** unmount（否则 Dock 时间停住 —— 那是功能回归）。
+//
+// 装配根是 **唯一装配位**：这里静态 import owner 模块（同步就绪）并创建
+// 唯一实例。classic 层（`static/app.js`）的动态 import 兜底路径在
+// **owner 已被注入** 时必须复用它、绝不创建第二个 —— 这正是
+// `test_module_lifecycle_contract.py` 的「唯一实例不变式」所保护的东西。
+//
+// 依赖全部从 classic 层 **读取并注入**（不新建 API client / Store / 事件总线）：
+//   api / taskNameById / formatElapsed —— classic 层唯一实现。
+function createTimerOwnerFromClassic() {
+  return timerModule.createTimerOwner({
+    api: window.api,
+    taskNameById: window.taskNameById,
+    formatElapsed: window.formatElapsed
+  });
+}
+
+const timerOwner = createTimerOwnerFromClassic();
+
+// 只读 getter：暴露 owner 供 classic 层的薄 facade 委托（不得被重新赋值）。
+Object.defineProperty(window, '__timerOwner', {
+  get: function () { return timerOwner; },
+  configurable: true
+});
+
+// 窄装配接口（AR03-FE-0）：classic 层据此得知「owner 已就绪」，从而
+// **绝不**再走动态 import 创建第二个实例。
+//
+// 契约（与 `test_module_lifecycle_contract.py` 的重锚断言一致）：
+//   * `__setTimerOwner(owner)` —— **绝不替换**已有实例（已有则显式告警，
+//     绝不静默接受第二份状态源）；
+//   * `__createTimerOwner(factory)` —— 经唯一工厂创建并注入；
+//   * `__getTimerOwnerSync()` —— 装配根可 **同步** 问「是否已有 owner」。
+(function () {
+  var current = timerOwner;
+
+  window.__setTimerOwner = function (owner) {
+    if (current) {
+      console.error(
+        '[app.entry] 拒绝注入第二个计时 owner（已有实例，绝不替换）'
+      );
+      return current;
+    }
+    current = owner || null;
+    return current;
+  };
+
+  window.__createTimerOwner = function (factory) {
+    if (current) return current;
+    if (typeof factory !== 'function') return null;
+    current = factory() || null;
+    return current;
+  };
+
+  window.__getTimerOwnerSync = function () {
+    return current;
+  };
+})();
+
+// ---------------------------------------------------------------------------
+// 抽卡应用级启动钩子（AR03-FE-0）
+// ---------------------------------------------------------------------------
+// `gacha` 同样是 **应用级** 模块。它提供的 `initAppScoped()` 只做一次性的
+// 全局能力接线（**不**触碰任何页面 DOM 生命周期）⇒ 页面切换不会影响
+// 抽卡 session / 换卡链的连续性。
+//
+// 该钩子自身幂等（`_appScopedInitialized` 标志在 owner 模块内）。
+initGachaAppScoped();
+
 function reportBoot() {
   const lines = [];
   lines.push('[app.entry] Phase 1 thin bootstrap');
@@ -198,6 +324,73 @@ function reportBoot() {
   console.log(lines.join('\n'));
 }
 
+// ---------------------------------------------------------------------------
+// 页面调度（AR03-FE-0 · D-H①）
+// ---------------------------------------------------------------------------
+// 职责边界：**router 只负责「当前是哪一页」并广播 `page:change`；dispatch 是
+// 装配根的独占职责**（`static/core/router.js` 不含任何 mount/unmount 代码，
+// 且本批 **不改** `static/core/**`）。
+//
+// 三步语义（§2.2 冻结版）：
+//   1. 在 `MODULE_CONTRACTS` 里找 `name === page` 的契约：
+//      - 找到 ⇒ `registry.mount(name, ctx)`；
+//      - 找不到 ⇒ **不静默**：产出可见的失败信号。
+//   2. 可见失败信号 = 两件同时发生：
+//      - `console.error('[app.entry] page-dispatch: no page-scoped module for page "<page>"')`；
+//      - `bus.emit('page:dispatch-failed', { page })`。
+//   3. `registry.mount` 返回 false（未注册）⇒ 同样产出上述可见信号。
+//
+// 本批 **不** 实现完整的 unmount 调用链（那属 FE-6）：装配根只 **mount**。
+// `registry.mount` 本身幂等（已挂载直接返回 true），且 `tasks` 的 `mount`
+// 自带 `_mounted` 保护 ⇒ 重复 dispatch 不会造成重复挂载或页面闪烁。
+//
+// ⚠️ 机械红线（`test_module_lifecycle_contract.py` 强制）：
+//   * 本函数体内 **不得** 出现应用级模块名的字面量
+//     （页面调度绝不允许触碰应用级模块）；
+//   * `page:change` 出现处之后 1200 字符内 **不得** 出现
+//     任何计时节拍相关标识符（页面切换绝不允许触碰计时节拍）。
+//     ⇒ 本文件在该窗口内 **刻意不写** 那些标识符的名字，连注释里也不写。
+function dispatchPage(page) {
+  if (!registry) return false;
+  if (APP_SCOPED_MODULES.indexOf(page) !== -1) {
+    // 应用级模块：页面切换 **绝不** unmount 它们 ⇒ 这里什么都不做。
+    return false;
+  }
+  var contract = null;
+  for (var i = 0; i < MODULE_CONTRACTS.length; i++) {
+    if (MODULE_CONTRACTS[i].name === page) {
+      contract = MODULE_CONTRACTS[i];
+      break;
+    }
+  }
+  if (!contract) {
+    reportDispatchFailure(page, 'no-contract');
+    return false;
+  }
+  var rootEl = document.getElementById('page-' + page) || document.body;
+  var ctx = {
+    page: page,
+    rootEl: rootEl,
+    bus: bus,
+    registry: registry
+  };
+  var ok = registry.mount(contract.name, ctx);
+  if (!ok) {
+    reportDispatchFailure(page, 'mount-refused');
+    return false;
+  }
+  return true;
+}
+
+// 可见失败信号：**绝不**静默吞掉一次「该页没有页面级模块」。
+function reportDispatchFailure(page, reason) {
+  // eslint-disable-next-line no-console
+  console.error(
+    '[app.entry] page-dispatch: no page-scoped module for page "' + page + '"'
+  );
+  if (bus) bus.emit('page:dispatch-failed', { page: page, reason: reason });
+}
+
 function wireNav() {
   // nav 按钮统一通过 event-bus 广播 page:change；modules/* 可挂载/卸载
   const navs = document.querySelectorAll('.nav-btn[data-page]');
@@ -208,13 +401,13 @@ function wireNav() {
       if (bus) bus.emit('page:change', { page: page });
     });
   });
-  // 暴露 page:change 监听者给 modules 自行决定 mount/unmount
+  // `page:change` 的 **唯一** 订阅者 = 装配根的 dispatch（AR03-FE-0）。
+  //
+  // 说明：这里 **不** 做 unmount（完整语义属 FE-6），只 mount；
+  // 应用级模块由 `dispatchPage` 内部的 `APP_SCOPED_MODULES` 判定显式跳过。
   if (bus) {
     bus.on('page:change', function (p) {
-      // Phase 1 noop（modules/* 仍由旧 app.js 主动调用）；
-      // Phase 3 接入时这里 dispatch to active module
-      // eslint-disable-next-line no-console
-      console.debug('[app.entry] page:change', p);
+      dispatchPage(p && p.page);
     });
   }
 }

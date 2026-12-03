@@ -712,6 +712,10 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
       <div class="form-group"><label>优先级</label><select id="tfPri"><option value="10">10 - 最高</option><option value="8">8</option><option value="5" selected>5</option><option value="3">3</option><option value="1">1 - 最低</option></select></div>
     </div>
     <div class="frow">
+      <div class="form-group"><label>卡类型</label><select id="tfCardType"><option value="standard" selected>标准卡</option><option value="free">自由卡</option><option value="micro">微型卡</option><option value="goal">目标卡</option></select></div>
+    </div>
+    <div class="form-group" style="font-size:0.8rem;color:var(--text-muted)">卡类型不同于活动类别：类别描述任务内容（学习/锻炼/工作/生活/其他），卡类型描述这张卡的形态（标准卡/自由卡/微型卡/目标卡），两个维度互不影响。</div>
+    <div class="frow">
       <div class="form-group"><label>预计时间(分)</label><input type="number" id="tfTime" value="30" min="1" title="预计完成时间（分钟）"></div>
       <div class="form-group"><label>截止日期</label><input type="date" id="tfDdl" title="任务截止日期（可选）"></div>
     </div>

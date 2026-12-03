@@ -406,5 +406,135 @@ class FactoryReplacementNoRepeat(unittest.TestCase):
             self.assertEqual(len(gacha_rows), 2, gacha_rows)
 
 
+# ---------------------------------------------------------------------------
+# B-3 / B-11（方向文档 §5.2）：换卡链的 **前后端契约面**
+# ---------------------------------------------------------------------------
+class ReplaceChainContractTests(unittest.TestCase):
+    """B-3 / B-11：换卡链的前端生成点与后端端点契约。
+
+    为什么需要这一组
+    ----------------
+    ``FactoryReplacementNoRepeat`` 里的 9 条红项全部指向 **后端** 语义
+    缺口（reason 未校验、``replaced_task_ids`` 未生效、``hide_today`` 未生效、
+    失败路径仍写账）。后端属 FE-2/FE-3 的施工范围，本批（R-1 冻结
+    ``server/**``）**不修** ⇒ 那些红项逐条登记进基线。
+
+    但「后端有缺口」不等于「前端可以随便改」——前端换卡链 **必须**：
+      ① 用运行时生成的表单承载理由与两个开关（B-11：断言 **生成点**，
+         不是静态 HTML —— 静态 HTML 里本来就没有这些节点，断言静态
+         HTML 会误报）；
+      ② 把两个开关 **如实** 传给后端（B-3：字段名逐字锁定）。
+
+    本组断言全部为 **当前真实成立** 的机械事实 ⇒ 新增即可绿。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.owner = (
+            Path(__file__).resolve().parents[2]
+            / "static"
+            / "modules"
+            / "gacha"
+            / "index.js"
+        ).read_text(encoding="utf-8")
+        cls.backend = (
+            Path(__file__).resolve().parents[2]
+            / "server"
+            / "blueprints"
+            / "gacha_bp.py"
+        ).read_text(encoding="utf-8")
+
+    # --- B-11：换卡表单由运行时生成 ------------------------------------
+
+    def test_b11_replace_reason_form_is_generated_at_runtime(self):
+        """B-11：换卡理由表单 **由运行时生成**（生成点存在）。"""
+        self.assertIn(
+            "bar.id = 'replaceReasonBar'",
+            self.owner,
+            "换卡理由栏必须在运行时被创建并赋 id",
+        )
+        self.assertIn(
+            "bar.innerHTML =",
+            self.owner,
+            "换卡理由栏必须在运行时注入表单内容",
+        )
+        # 四个理由选项 + 两个开关 + 提交入口。
+        for token in (
+            'value="low_energy"',
+            'value="no_time"',
+            'value="similar_done"',
+            'value="other"',
+            'id="rr_allow_repeat"',
+            'id="rr_hide_today"',
+            "doReplace()",
+        ):
+            self.assertIn(token, self.owner, "换卡表单缺少：" + token)
+
+    def test_b11_replace_reason_has_no_preselected_option(self):
+        """B-11：理由 **没有** 默认选中项（必须用户显式选择）。"""
+        block = self.owner[
+            self.owner.index("bar.innerHTML ="): self.owner.index("async function doReplace")
+        ]
+        form_html = block[: block.index("';")]
+        self.assertIn('name="reason"', form_html)
+        self.assertNotIn(
+            "checked",
+            form_html,
+            "换卡理由表单不得预置任何 checked（必须用户显式选择）",
+        )
+
+    def test_b11_missing_reason_is_rejected_before_the_request(self):
+        """B-11：未选理由时 **不发请求**，直接提示（fail-closed）。"""
+        body = self.owner[
+            self.owner.index("async function doReplace"):
+            self.owner.index("async function doReplace") + 900
+        ]
+        self.assertIn("input[name=\"reason\"]:checked", body)
+        self.assertIn("请先选择换牌理由", body)
+        # 提示必须 **先于** 端点调用（否则会发出无理由的请求）。
+        self.assertLess(
+            body.index("请先选择换牌理由"),
+            body.index("/api/gacha/replace"),
+            "未选理由的拦截必须早于端点调用",
+        )
+
+    # --- B-3：端点与字段契约 --------------------------------------------
+
+    def test_b3_replace_endpoint_is_a_single_post_route(self):
+        """B-3：``POST /api/gacha/replace`` 在后端 **唯一** 声明。"""
+        self.assertEqual(
+            1,
+            self.backend.count('@gacha_bp.route("/gacha/replace", methods=["POST"])'),
+            "后端必须唯一声明 POST /api/gacha/replace",
+        )
+        self.assertIn(
+            'url_prefix="/api"',
+            self.backend,
+            "换卡端点的 /api 前缀由蓝图统一提供",
+        )
+
+    def test_b3_frontend_sends_the_two_switch_fields_verbatim(self):
+        """B-3：前端必须把两个开关 **如实** 传给后端（字段名逐字锁定）。"""
+        body = self.owner[
+            self.owner.index("async function doReplace"):
+            self.owner.index("async function doReplace") + 1600
+        ]
+        self.assertIn("allow_repeat_replaced: allowRepeat", body)
+        self.assertIn("hide_today: hideToday", body)
+        # 开关值必须来自真实读取的 DOM 状态（不得写死）。
+        self.assertIn("readAllowRepeatReplaced()", body)
+        self.assertIn("hideEl.checked", body)
+
+    def test_b3_replace_request_carries_the_chain_context(self):
+        """B-3：换卡请求必须带上链上下文（连续换卡链的卡片 id 列表）。"""
+        body = self.owner[
+            self.owner.index("async function doReplace"):
+            self.owner.index("async function doReplace") + 1600
+        ]
+        self.assertIn("replaced_task_ids: chainIds", body)
+        self.assertIn("task_id: rid", body)
+        self.assertIn("reason: reason", body)
+
+
 if __name__ == "__main__":
     unittest.main()

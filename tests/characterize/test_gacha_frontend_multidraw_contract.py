@@ -15,8 +15,11 @@ import re
 import unittest
 from pathlib import Path
 
-# Use absolute path to project root
-PROJECT_ROOT = Path(r'D:\Axelit\.工作\trae\超级自动化学习工具')
+# AR03-FE-0（批次 4）：原此处硬编码本机绝对路径
+#   `Path(r'D:\Axelit\.工作\trae\超级自动化学习工具')`
+# ⇒ CI（ubuntu runner）上直接不可移植。改为按本文件位置推导仓库根，
+#   与同目录其它特征测试（`Path(__file__).resolve().parents[2]`）一致。
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class FrontendMultiDrawContractTests(unittest.TestCase):
@@ -330,6 +333,132 @@ class FrontendMultiDrawContractTests(unittest.TestCase):
         if body:
             self.assertIn("getGachaAvailableMinutes", body,
                 "Must use getGachaAvailableMinutes for budget validation")
+
+
+# ---------------------------------------------------------------------------
+# B-3 / B-11（方向文档 §5.2）：抽卡主链路 + 换卡链运行时 DOM 可达
+# ---------------------------------------------------------------------------
+class GachaMainChainContractTests(unittest.TestCase):
+    """B-3：抽卡主链路（抽卡 → 渲染 → 换卡 → 关怀抽卡 → 弃牌 → 恢复）。
+
+    为什么用 **源码级** 断言
+    ----------------------
+    多抽功能（``gachaMultiBtn`` / ``renderMultiResults``）在 main 上 **从未
+    实现** ⇒ 那些 DOM 断言必然为红，且它们属 FE-2 之后的功能建设范围。
+    本批（AR03-FE-0）只补「**当前真实存在** 的主链路环节」的断言 ——
+    即便功能未实现，也必须能指出「主链路的哪一段缺了」。
+
+    B-11：换卡链的运行时 DOM（``replaceReasonBar`` / ``rr_allow_repeat`` /
+    ``rr_hide_today`` / ``doReplace``）**由运行时生成** ⇒ 断言的是
+    **生成点**（owner 源码），而不是静态 HTML（否则会误报 N-11）。
+    """
+
+    def _owner(self) -> str:
+        return (PROJECT_ROOT / "static" / "modules" / "gacha" / "index.js").read_text(
+            encoding="utf-8"
+        )
+
+    def _lifecycle(self) -> str:
+        return (
+            PROJECT_ROOT / "static" / "modules" / "tasks" / "lifecycle.js"
+        ).read_text(encoding="utf-8")
+
+    # --- B-11：换卡链运行时 DOM 生成点 ---------------------------------
+
+    def test_b11_replace_reason_bar_is_generated_at_runtime(self):
+        """B-11：``replaceReasonBar`` 由 **运行时** 生成（不是静态 HTML）。"""
+        owner = self._owner()
+        self.assertIn(
+            "replaceReasonBar",
+            owner,
+            "换卡理由栏必须由 gacha owner 在运行时生成",
+        )
+        # 生成点必须伴随「创建元素 + 设 id」的完整形态。
+        self.assertRegex(
+            owner,
+            r"createElement\(\s*['\"]div['\"]\s*\)[\s\S]{0,200}?\.id\s*=\s*['\"]replaceReasonBar['\"]",
+            "换卡理由栏必须在运行时被创建并赋 id",
+        )
+
+    def test_b11_replace_toggles_and_submit_entry_are_generated(self):
+        """B-11：``rr_allow_repeat`` / ``rr_hide_today`` / ``doReplace`` 入口
+        由运行时生成的表单提供。"""
+        owner = self._owner()
+        for token in ("rr_allow_repeat", "rr_hide_today", "doReplace()"):
+            self.assertIn(
+                token,
+                owner,
+                "换卡链运行时 DOM 缺少：" + token,
+            )
+        # 「我今天内不想再看到这张卡」开关每次打开必须默认不勾选。
+        self.assertRegex(
+            owner,
+            r"hideEl\s*\.\s*checked\s*=\s*false",
+            "rr_hide_today 每次打开必须默认不勾选（不得替用户选择）",
+        )
+
+    def test_b11_replace_reason_has_no_default_selection(self):
+        """B-11：换卡理由 **没有** 默认选中项（必须用户显式选择）。"""
+        owner = self._owner()
+        # 表单里只有 radio 的创建，不得有 radio 的 `checked` 预置。
+        form_block = owner[
+            owner.index("bar.innerHTML =") : owner.index("async function doReplace")
+        ]
+        form_html = form_block[: form_block.index("';")]
+        self.assertIn('name="reason"', form_html)
+        self.assertNotIn(
+            "checked",
+            form_html,
+            "换卡理由表单不得预置任何 checked（必须用户显式选择）",
+        )
+
+    # --- B-3：主链路各环节的端点存在性 ---------------------------------
+
+    def test_b3_draw_replace_and_care_endpoints_exist_in_owner(self):
+        """B-3：抽卡 / 换卡 / 关怀抽卡三个端点在 owner 内 **唯一** 出现。"""
+        owner = self._owner()
+        for endpoint in (
+            "/api/gacha/draw",
+            "/api/gacha/replace",
+            "/api/gacha/care-draw",
+        ):
+            self.assertEqual(
+                1,
+                owner.count("'" + endpoint + "'"),
+                "端点 %s 必须在 owner 内唯一出现（不得有第二处调用点）" % endpoint,
+            )
+
+    def test_b3_discard_and_restore_endpoints_exist_in_lifecycle_owner(self):
+        """B-3：弃牌与恢复两段的端点在 lifecycle owner 内。"""
+        lifecycle = self._lifecycle()
+        self.assertIn(
+            "/move-to-discard",
+            lifecycle,
+            "弃牌段必须调 move-to-discard 端点",
+        )
+        self.assertIn(
+            "/api/discard-pile/",
+            lifecycle,
+            "恢复段必须调 discard-pile restore 端点",
+        )
+
+    def test_b3_main_chain_stages_are_owned_by_their_owners(self):
+        """B-3：主链路各阶段各有 **唯一** 事实源，不得双份实现。"""
+        owner = self._owner()
+        lifecycle = self._lifecycle()
+        # 换卡链状态只由 gacha owner 持有。
+        self.assertEqual(
+            1,
+            owner.count("var state = ") + owner.count("var state="),
+            "gacha owner 必须只有一个状态容器",
+        )
+        # 弃牌 / 恢复由 lifecycle owner 持有。
+        for name in ("moveToDiscard", "restoreFromDiscard", "loadDiscardPileList"):
+            self.assertIn(
+                name + ": " + name,
+                lifecycle,
+                "lifecycle owner 必须导出弃牌链方法：" + name,
+            )
 
 
 if __name__ == "__main__":
