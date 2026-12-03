@@ -172,6 +172,46 @@ function scanTopLevelDeclarations(absPath) {
   return found;
 }
 
+/**
+ * 扫描文件**闭包内**（带缩进）的 function 声明名。
+ *
+ * 为什么需要它
+ * ------------
+ * `scanTopLevelDeclarations` 只认第 0 列。但 owner 是 ES 模块，内部函数在
+ * `createXxxOwner()` 闭包里、**必然带缩进** ⇒ 顶层扫描看不见它们。
+ *
+ * 后果：「owner 之间不得同名实现」这条合同此前只对第 0 列生效 ——
+ * 把实现缩进一层即可绕过。
+ *
+ * 本函数**只用于观测**，不参与判定：
+ *   * 观测范围限定 **owner × owner**（不含 app × owner）——
+ *     app × owner 的缩进同名里绝大多数是合法的 facade 转发，
+ *     全量观测会产生数十条噪音、淹没真正的违规。
+ *   * 观测行用 `[volume-observe]` 前缀 ⇒ **不进入**棘轮失败集合。
+ *
+ * @returns {Map<string, number[]>} 名字 -> 出现的行号数组（升序）
+ */
+function scanIndentedDeclarations(absPath) {
+  const text = fs.readFileSync(absPath, 'utf8');
+  const lines = text.split('\n');
+  const found = new Map();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    if (!/^[ \t]/.test(raw)) continue; // 顶格 → 不是闭包内声明
+    const s = raw.trim();
+    if (!s) continue;
+
+    const re = NAME_PATTERNS[0]; // function 形态
+    const m = re.exec(s);
+    if (!m) continue;
+    const name = m[1];
+    if (!found.has(name)) found.set(name, []);
+    found.get(name).push(i + 1);
+  }
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // 仓库辅助
 // ---------------------------------------------------------------------------
@@ -397,6 +437,46 @@ function main() {
     }
   }
 
+  // --- 3b) owner × owner **缩进**同名观测（只报告不拦）---
+  //
+  // 为什么要单独一档：owner 是 ES 模块，内部函数必然带缩进 ⇒ 第 0 列扫描
+  // 看不见它们 ⇒ 「owner 之间不得同名实现」此前可被「缩进一层」绕过。
+  //
+  // 范围限定 **owner × owner**（不含 app × owner）：app × owner 的缩进同名
+  // 绝大多数是合法的 facade 转发，全量观测会产生数十条噪音。
+  //
+  // 观测行用 `[volume-observe]` 前缀 ⇒ **不进入**棘轮失败集合
+  // ⇒ ci/gate-baseline.json 无需改动。
+  const indentObs = baseline.indentDuplicateObservation || {};
+  const indentReport = [];
+  const ownerIndentedDecls = new Map();
+  for (const rel of ownerRels) {
+    ownerIndentedDecls.set(rel, scanIndentedDeclarations(path.join(PROJECT_ROOT, rel)));
+  }
+  const indentGroups = new Map();
+  for (let i = 0; i < ownerRels.length; i += 1) {
+    for (let j = i + 1; j < ownerRels.length; j += 1) {
+      const a = ownerRels[i];
+      const b = ownerRels[j];
+      const da = ownerIndentedDecls.get(a);
+      const db = ownerIndentedDecls.get(b);
+      for (const name of da.keys()) {
+        if (!db.has(name)) continue;
+        const key = `${name}::${[a, b].sort().join('|')}`;
+        if (!indentGroups.has(key)) {
+          indentGroups.set(key, { name, files: [a, b], occurrences: 0 });
+          observations.push(
+            `indented-duplicate-name :: ${name} :: ${a} / ${b} (observation only)`
+          );
+        }
+        indentGroups.get(key).occurrences += 1;
+      }
+    }
+  }
+  for (const entry of indentGroups.values()) {
+    indentReport.push(entry);
+  }
+
   // --- 4) 只许降不许升：与对比源比对 ---
   let compareSource = null;
   let usedRef = null;
@@ -443,7 +523,8 @@ function main() {
           failures,
           observations,
           report,
-          owners: ownerReport
+          owners: ownerReport,
+          indentedDuplicates: indentReport
         },
         null,
         2

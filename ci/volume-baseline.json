@@ -148,5 +148,43 @@
       "static/modules/config/index.js": 80,
       "static/modules/gacha/presentation.js": 31
     }
+  },
+  "indentDuplicateObservation": {
+    "scope": "owner-x-owner-indented",
+    "note": "引入期只观测不拦。观测行用 [volume-observe] 前缀打印，不进入棘轮失败集合。owner 是 ES 模块，内部函数在闭包内必然带缩进 ⇒ 第 0 列扫描看不见它们，「owner 之间不得同名实现」此前可被「缩进一层」绕过。本区段记录当前的缩进同名规模，供后续收敛时对照。观测范围限定 owner × owner（不含 app × owner）：app × owner 的缩进同名绝大多数是合法的 facade 转发，全量观测会产生数十条噪音。区段内不含行号 —— 行号会漂移，且失败签名不得含行号。",
+    "nameGroups": 5,
+    "filePairs": 34,
+    "groups": {
+      "byId": {
+        "files": 8,
+        "pairs": 28,
+        "kind": "合法同名",
+        "detail": "8 个 owner 各有一份私有 DOM helper，实现均为 return document.getElementById(id);（tasks/editor.js 用 documentRef.getElementById）。跨模块私有 helper 同名是 ES 模块惯例，不是重复业务实现。"
+      },
+      "requireApi": {
+        "files": 3,
+        "pairs": 3,
+        "kind": "合法同名",
+        "detail": "free-card / tasks / timer 各有一份依赖获取器，结构等价，仅错误文案按域不同（<域> owner 缺少 api 依赖）。"
+      },
+      "openModal": {
+        "files": 2,
+        "pairs": 1,
+        "kind": "合法同名",
+        "detail": "agent-readonly / state-assessment 各自的域内弹窗入口，各自 showModal(<自己域>Modal)。"
+      },
+      "closeModal_": {
+        "files": 2,
+        "pairs": 1,
+        "kind": "合法同名",
+        "detail": "agent-readonly / state-assessment 各自的域内弹窗关闭包装。"
+      },
+      "findTaskById": {
+        "files": 2,
+        "pairs": 1,
+        "kind": "同名不同义",
+        "detail": "tasks/index.js 遍历 allTasks 查列表；tasks/lifecycle.js 查 getDrawnTask() / getMultiDrawResults() 的抽卡结果。语义不同，不是重复实现。"
+      }
+    }
   }
 }
