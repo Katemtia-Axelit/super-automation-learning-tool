@@ -220,12 +220,26 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # 浏览器由 action 安装到 ~/.cache/ms-playwright —— 正是
-      # playwright-core 的默认解析路径 ⇒ 脚本无需本机扫描即可找到。
+      # 浏览器由 CI 安装到 ~/.cache/ms-playwright —— 正是 playwright-core
+      # 的默认解析路径 ⇒ scripts/verify_frontend_boot.js 无需本机扫描即可找到。
+      #
+      # 为什么不用 microsoft/playwright-github-action@v1（D-6 的原定动作）：
+      # 该 action 已废弃，且其内部的 install-deps 步骤在 ubuntu-latest
+      # （当前为 ubuntu-26.04）上直接报
+      # 「Cannot install dependencies for this linux distribution!」
+      # —— 实测见 PR #127 首次运行（run 47074857802，job 144143329419）。
+      # action 自身给出的替代方案就是 `npx playwright install --with-deps`，
+      # 且浏览器版本直接取自 package.json 的 playwright@1.62.1
+      # ⇒ 与 playwright-core@1.62.1 的 revision 天然一致，无需硬编码版本。
+      #
+      # --with-deps 失败时不阻断（GitHub runner 镜像自带 Chrome 的共享库），
+      # 真正的判定仍由脚本的 5 条断言给出 —— 语义不变。
       - name: Install playwright chromium
-        uses: microsoft/playwright-github-action@v1
-        with:
-          version: v1.62.1
+        run: |
+          set -euo pipefail
+          npx playwright install chromium
+          npx playwright install-deps chromium || \
+            echo "::warning::system dependency install skipped (runner image may already provide them)"
 
       # 脚本自带只读静态服务器 + /api/* 合成 mock ⇒ **不连生产数据库**，
       # 5 条判定语义（P0-1…P0-5）不因平台而变。
