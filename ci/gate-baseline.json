@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-28T17:49:41.669Z",
+  "generatedAt": "2026-12-03T10:39:38.831Z",
   "gates": {
     "module-imports": {
       "exitCode": 0,
@@ -35,6 +35,10 @@
       "failures": [
         "collection-error tests/characterize/test_free_task_factory_optin.py"
       ]
+    },
+    "volume-ratchet": {
+      "exitCode": 0,
+      "failures": []
     }
   }
 }

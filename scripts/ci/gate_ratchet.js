@@ -54,6 +54,25 @@ const BASELINE_PATH = path.join(PROJECT_ROOT, 'ci', 'gate-baseline.json');
 
 const GATES = [
   {
+    id: 'volume-ratchet',
+    cmd: ['node', 'scripts/check_volume_ratchet.js'],
+    // 门禁自己打印稳定签名：`[volume] <详情>`
+    //
+    // 注意正则里的 `\[volume\]` **不带 `s`** ⇒ `[volume-observe]` 开头的
+    // 观测行不会被匹配 ⇒ 「引入期只报告不拦」在提取层就实现了。
+    //
+    // 签名只含仓库相对路径 + 指标名 + 数值 + 名字；
+    // 不含时间戳 / 耗时 / 绝对路径 / 端口 / 内存地址 / 行号。
+    signature: (out) => {
+      const out2 = [];
+      for (const line of out.split(/\r?\n/)) {
+        const m = /^\s*\[volume\]\s+(.+)$/.exec(line);
+        if (m) out2.push(m[1].trim());
+      }
+      return out2;
+    }
+  },
+  {
     id: 'module-imports',
     cmd: ['node', 'scripts/check_module_imports.js'],
     // 门禁自己打印稳定签名：`  [rule] file → detail`
