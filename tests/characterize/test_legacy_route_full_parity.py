@@ -184,6 +184,50 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
                 f"missing representative route {method} {rule}",
             )
 
+    # ------------------------------------------------------------------
+    # B-8（方向文档 §5.2）：HTTP 契约 —— 两入口路由集 **相等**
+    # ------------------------------------------------------------------
+    def test_b8_two_entry_route_sets_are_equal(self):
+        """B-8：两个公开入口的路由集 **逐条相等**（不多不少）。
+
+        补这条前，本文件只断言「冻结清单里的每条 legacy 路由在 Factory 中
+        **零缺失**」（单边覆盖）⇒ **多出来的路由不会被发现**。
+
+        B-8 要求的正是「不多不少」：两个入口（``run_app.py`` 与
+        ``server/backend_api.py``）暴露的路由集必须完全相同，
+        且 **不得** 出现冻结清单之外的路由。
+
+        ① 两个入口互相相等（不多不少）；
+        ② Factory 路由集 ⊇ 冻结 legacy 路由面（已由
+           ``test_factory_covers_every_frozen_legacy_route`` 覆盖，此处
+           交叉复核同一事实）；
+        ③ 冻结清单本身非空且规模合理（防「空集恒等」的空洞通过）。
+        """
+        self.assertEqual(
+            self.routes["legacy_entry"],
+            self.routes["legacy_module"],
+            "两个公开入口的路由集不相等（B-8：必须不多不少）",
+        )
+        self.assertEqual(
+            self.routes["legacy_entry"],
+            self.routes["factory"],
+            "legacy 入口与 Factory 的路由集不相等",
+        )
+        # 交叉复核：Factory 覆盖冻结 legacy 路由面
+        inventory = route_inventory.build_inventory()
+        legacy_routes = {tuple(r) for r in inventory["legacy_active_routes"]}
+        self.assertGreater(len(legacy_routes), 30)
+        self.assertFalse(
+            legacy_routes - self.routes["factory"],
+            "冻结 legacy 路由面在 Factory 中零缺失",
+        )
+        # 防空洞：两个入口的路由集不得为空
+        self.assertGreater(
+            len(self.routes["legacy_entry"]),
+            30,
+            "入口路由集异常（过小 ⇒ 取数逻辑失效而非契约失效）",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

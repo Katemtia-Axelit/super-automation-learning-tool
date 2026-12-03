@@ -2669,5 +2669,103 @@ class FreeCardDockStopBehaviourTests(_SandboxCase):
         self.assertIsNotNone(result["timerState"]["session"], result)
 
 
+# ---------------------------------------------------------------------------
+# B-6（方向文档 §5.2）：自由卡「接受 → 计时 → 结束反馈」链路
+# ---------------------------------------------------------------------------
+class FreeCardChainContractTests(unittest.TestCase):
+    """B-6：自由卡链路的 **机械** 核对（owner 是唯一事实源）。
+
+    链路（§5.2 B-6）：接受 → 计时 → 结束反馈。
+
+    本文件其余类覆盖的是 **app.js 沙箱** 行为（迁移前的过渡态）。
+    本类针对 **自由卡 owner**（``static/modules/free-card/index.js``），
+    断言链路的三个环节 **顺序正确** 且 **各自唯一**：
+
+      ① 接受：``startSession``（严格 session_id 校验）→ 写 ``accept_task``；
+      ② 结束：``completeSession``（结果跟随用户选择）→ 写结束反馈；
+      ③ 结束反馈的「中断」结论 **绝不** 记为已完成。
+
+    这三条在任何 owner 内部重构后都必须继续成立 ⇒ 它们是 FE-2
+    迁移自由卡业务时的 **前置保护网**。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = (SOURCE_ROOT / "static" / "modules" / "free-card" / "index.js").read_text(
+            encoding="utf-8"
+        )
+
+    def _body(self, name: str) -> str:
+        match = re.search(
+            r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
+            self.src,
+        )
+        self.assertIsNotNone(match, "自由卡 owner 必须实现 " + name)
+        start = match.end() - 1
+        depth = 0
+        for index in range(start, len(self.src)):
+            char = self.src[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return self.src[start:index + 1]
+        return self.src[start:]
+
+    def test_b6_accept_starts_timer_before_writing_the_accept_event(self):
+        """B-6①：接受链路必须 **先** 启动计时，**再** 写 ``accept_task``。"""
+        body = self._body("submitFreeCardAccept")
+        start_at = body.index("startSession")
+        feedback_at = body.index("/api/task-feedback")
+        self.assertLess(
+            start_at,
+            feedback_at,
+            "必须先启动计时，再写 accept_task 事件",
+        )
+        # 接受链路必须启用严格 session_id 校验（非法 id 绝不启动）。
+        self.assertIn(
+            "requireValidSessionId: true",
+            body,
+            "接受链路必须启用严格 session_id 校验",
+        )
+
+    def test_b6_end_stops_timer_before_writing_the_feedback(self):
+        """B-6②：结束链路必须 **先** 停止计时，**再** 写结束反馈。"""
+        body = self._body("submitFreeCardEnd")
+        complete_at = body.index("completeSession")
+        feedback_at = body.index("/api/task-feedback")
+        self.assertLess(
+            complete_at,
+            feedback_at,
+            "必须先停止计时，再写结束反馈",
+        )
+
+    def test_b6_interrupted_outcome_is_never_recorded_as_completed(self):
+        """B-6③：中断 → ``abandoned``（绝不记为 ``completed``）。"""
+        body = self._body("submitFreeCardEnd")
+        self.assertIn(
+            "(outcome === 'smooth') ? 'completed' : 'abandoned'",
+            body,
+            "结束结果必须跟随用户选择：顺利 → completed，其余 → abandoned",
+        )
+        self.assertIn(
+            "(outcome === 'smooth') ? null : 'early_finish'",
+            body,
+            "中断必须带 early_finish 理由",
+        )
+
+    def test_b6_timer_lifecycle_requests_stay_inside_the_owner(self):
+        """B-6④：自由卡 owner **不** 直连计时接口（生命周期只在 timer owner）。"""
+        self.assertNotIn(
+            "/api/timer/",
+            self.src,
+            "自由卡 owner 不得直连计时接口（生命周期请求只归 timer owner）",
+        )
+        # 但必须经 timer owner 的公开接口驱动。
+        for name in ("startSession", "completeSession"):
+            self.assertIn(name, self.src, "自由卡 owner 必须经 timer owner：" + name)
+
+
 if __name__ == "__main__":
     unittest.main()

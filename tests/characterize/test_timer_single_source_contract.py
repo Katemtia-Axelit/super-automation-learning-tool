@@ -788,5 +788,119 @@ class TimerBehaviorTests(unittest.TestCase):
         self.assertTrue(p["clear_session_cleared"], p)
 
 
+# ---------------------------------------------------------------------------
+# B-5（方向文档 §5.2）：计时链路「开始 → 暂停 → 恢复 → 结束 → 结果写反馈」
+# ---------------------------------------------------------------------------
+class TimerOutcomeChainContractTests(unittest.TestCase):
+    """B-5：计时链路的 **五个环节** 逐段机械核对。
+
+    链路（§5.2 B-5）：开始 → 暂停 → 恢复 → 结束 → 结果写反馈。
+
+    分层说明
+    --------
+    * **开始 / 暂停 / 恢复 / 结束** 四段由 **timer owner** 持有
+      （``static/modules/timer/index.js``）⇒ 本组断言 owner 的端点常量
+      与生命周期方法 **一一对应**；
+    * **结果写反馈** 一段由 classic 层编排（``handleTimerOutcome`` →
+      ``submitTaskFeedbackEvent``）⇒ 本组断言该链路 **必然** 在结束
+      之后触发，且只走既有的 ``POST /api/task-feedback``。
+
+    本组 **只读** 生产代码，不改 ``static/app.js``（R-1 冻结）也不改
+    owner（R-6 冻结）—— 它是 FE-2/FE-5 迁移这些环节时的保护网。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.timer = (
+            Path(__file__).resolve().parents[2]
+            / "static"
+            / "modules"
+            / "timer"
+            / "index.js"
+        ).read_text(encoding="utf-8")
+        cls.app_js = (
+            Path(__file__).resolve().parents[2] / "static" / "app.js"
+        ).read_text(encoding="utf-8")
+
+    def test_b5_timer_owner_declares_the_four_lifecycle_endpoints(self):
+        """B-5①：四个生命周期端点常量必须 **全部** 存在且唯一。"""
+        for name, url in (
+            ("TIMER_START_URL", "/api/timer/start"),
+            ("TIMER_PAUSE_URL", "/api/timer/pause"),
+            ("TIMER_RESUME_URL", "/api/timer/resume"),
+            ("TIMER_COMPLETE_URL", "/api/timer/complete"),
+        ):
+            self.assertEqual(
+                1,
+                self.timer.count("var %s = '%s';" % (name, url)),
+                "timer owner 必须唯一声明 %s = %s" % (name, url),
+            )
+
+    def test_b5_timer_owner_exposes_the_four_lifecycle_methods(self):
+        """B-5②：四个生命周期方法必须由 owner 导出（唯一入口）。"""
+        for name in (
+            "startSession",
+            "pauseSession",
+            "resumeSession",
+            "completeSession",
+        ):
+            self.assertIn(
+                name + ": " + name,
+                self.timer,
+                "timer owner 必须导出生命周期方法：" + name,
+            )
+
+    def test_b5_timer_owner_makes_no_direct_feedback_calls(self):
+        """B-5③：timer owner **不** 写反馈（反馈不归计时器管）。"""
+        self.assertNotIn(
+            "/api/task-feedback",
+            self.timer,
+            "timer owner 不得直写反馈（反馈写入属结果编排层）",
+        )
+
+    def test_b5_outcome_writes_feedback_after_completing_the_session(self):
+        """B-5④：结果写反馈必须 **晚于** 结束（先停表，再落反馈）。"""
+        body = _function_body(self.app_js, "handleTimerOutcome")
+        self.assertTrue(body, "classic 层必须保留 handleTimerOutcome 编排")
+        complete_at = body.index("owner.completeSession(")
+        feedback_at = body.index("submitTaskFeedbackEvent(")
+        self.assertLess(
+            complete_at,
+            feedback_at,
+            "必须先结束计时会话，再写结果反馈",
+        )
+
+    def test_b5_completed_outcome_writes_the_finish_on_time_event(self):
+        """B-5⑤：顺利完成 → 写 ``finish_on_time``（含实际/计划分钟）。"""
+        body = _function_body(self.app_js, "handleTimerOutcome")
+        self.assertIn("event_type: 'finish_on_time'", body)
+        self.assertIn("planned_minutes: planned", body)
+        self.assertIn("actual_minutes: actualMinutes", body)
+        self.assertIn("completion_status: 'completed'", body)
+
+    def test_b5_non_completed_outcome_writes_no_finish_event(self):
+        """B-5⑥：非顺利完成（超时/中断）**绝不** 写 ``finish_on_time``。"""
+        body = _function_body(self.app_js, "handleTimerOutcome")
+        # 写反馈的分支必须被「outcome === 'completed'」严格包住。
+        self.assertIn("if (outcome === 'completed') {", body)
+        # 整段编排里只允许一处反馈写入点（超时/中断分支只弹提示）。
+        self.assertEqual(
+            1,
+            body.count("submitTaskFeedbackEvent("),
+            "结束编排里只允许一处反馈写入点",
+        )
+        # 超时 / 中断分支体内不得有反馈写入。
+        for outcome in ("unfinished", "abandoned"):
+            marker = "outcome === '%s'" % outcome
+            self.assertIn(marker, body)
+            tail = body[body.index(marker):]
+            branch = tail[: tail.index("}")] if "}" in tail else tail
+            self.assertNotIn(
+                "submitTaskFeedbackEvent(",
+                branch,
+                "%s 分支不得写反馈（不得记为完成）" % outcome,
+            )
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

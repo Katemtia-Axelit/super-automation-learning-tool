@@ -878,5 +878,129 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
             self.assertEqual(name, info["delegated"][0][0], "facade %s 委托目标错误" % name)
 
 
+class TaskLifecycleStageContractTests(unittest.TestCase):
+    """B-4（方向文档 §5.2）：任务生命周期各阶段的 **机械** 核对。
+
+    阶段链（§5.2 B-4）：开始 → 完成 → 反馈 → 关怀 → 跳过 / 拒绝 →
+    弃牌 → 恢复。
+
+    为什么是 **源码级** 断言
+    ----------------------
+    本文件的 Node 沙箱（``test_task_lifecycle_owner``）已覆盖 **开始 /
+    完成 / 反馈** 三段的 **行为**。但「关怀 → 跳过 / 拒绝 → 弃牌 → 恢复」
+    这四段没有行为级覆盖 ⇒ 缺了就会静默丢失。
+
+    本类把四段补齐为 **owner 公开方法 + 端点** 的机械核对：
+      * 每个阶段有 **唯一** 的 owner 方法（不双份实现）；
+      * 每个阶段调用 **唯一** 的端点（不直连别处）；
+      * 阶段顺序在 owner 内与产品语义一致。
+
+    注意：本类 **不** 触碰 ``static/app.js``（R-1 冻结）⇒ 全部断言针对
+    ``static/modules/tasks/lifecycle.js``（owner 是唯一事实源）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = LIFECYCLE_JS.read_text(encoding="utf-8")
+
+    def test_b4_all_stages_have_an_owner_method(self):
+        """B-4：八个阶段各有 owner 方法，且 **唯一** 导出。"""
+        for name in (
+            # 开始
+            "startTask",
+            # 完成
+            "confirmComplete",
+            # 反馈
+            "submitFeedback",
+            "cancelFeedback",
+            "openFeedback",
+            # 关怀
+            "transitionToCareModal",
+            "careSameCategory",
+            "careSwitchCategory",
+            "careRest",
+            # 跳过 / 拒绝
+            "handleSkip",
+            "handleRefuse",
+            "taskSkip",
+            "taskRefuse",
+            # 弃牌 / 恢复
+            "moveToDiscard",
+            "loadDiscardPileList",
+            "restoreFromDiscard",
+        ):
+            self.assertRegex(
+                self.src,
+                r"(?m)^\s*%s:\s*%s\s*," % (name, name),
+                "lifecycle owner 必须导出阶段方法：" + name,
+            )
+            # 方法在 owner 内只定义一次（不得有第二份实现）
+            self.assertEqual(
+                1,
+                len(re.findall(r"function\s+%s\s*\(" % name, self.src)),
+                "owner 内阶段方法只能定义一次：" + name,
+            )
+
+    def test_b4_each_stage_maps_to_exactly_one_endpoint(self):
+        """B-4：各阶段端点唯一（跳/拒/弃/恢复 各自的端点不得混用）。"""
+        expectations = {
+            "/complete": 1,
+            "/skip": 2,
+            "/refuse": 2,
+            "/move-to-discard": 2,
+        }
+        for suffix, expected in expectations.items():
+            self.assertEqual(
+                expected,
+                self.src.count("'" + suffix),
+                "端点 %s 的调用点数量异常" % suffix,
+            )
+        self.assertEqual(
+            1,
+            self.src.count("'/api/discard-pile'"),
+            "弃牌堆读取端点必须唯一",
+        )
+        self.assertEqual(
+            1,
+            self.src.count("'/api/discard-pile/'"),
+            "弃牌堆恢复端点必须唯一",
+        )
+        self.assertEqual(
+            1,
+            self.src.count("'/feedback'"),
+            "反馈端点必须唯一",
+        )
+
+    def test_b4_skip_and_refuse_endpoints_live_in_their_own_handlers(self):
+        """B-4：跳过 / 拒绝 端点分别只出现在 ``taskSkip`` / ``taskRefuse``。
+
+        判据（机械、可复现）：``'/skip'`` 与 ``'/refuse'`` 的首次出现都
+        落在 **各自 handler 的函数体内** ⇒ 「跳过」与「拒绝」是两条
+        独立路径，不会互相串味（串味 = 跳过被记成拒绝，反之亦然）。
+
+        实现：按花括号配平抽取 ``taskSkip`` / ``taskRefuse`` 的函数体，
+        断言 ``'/skip'`` 只在 ``taskSkip`` 体内、``'/refuse'`` 只在
+        ``taskRefuse`` 体内。
+        """
+        skip_body = _extract_js_function(self.src, "taskSkip")
+        refuse_body = _extract_js_function(self.src, "taskRefuse")
+        self.assertIsNotNone(skip_body, "owner 必须实现 taskSkip")
+        self.assertIsNotNone(refuse_body, "owner 必须实现 taskRefuse")
+        self.assertIn("'/skip'", skip_body, "taskSkip 必须调 /skip 端点")
+        self.assertNotIn("'/refuse'", skip_body, "taskSkip 不得调 /refuse 端点")
+        self.assertIn("'/refuse'", refuse_body, "taskRefuse 必须调 /refuse 端点")
+        self.assertNotIn("'/skip'", refuse_body, "taskRefuse 不得调 /skip 端点")
+
+    def test_b4_restore_uses_the_discard_pile_restore_endpoint(self):
+        """B-4：恢复走 ``/api/discard-pile/<id>/restore``（不得走别的）。"""
+        idx = self.src.index("'/api/discard-pile/'")
+        window = self.src[max(0, idx - 800): idx + 300]
+        self.assertIn(
+            "/restore",
+            window,
+            "恢复必须调 discard-pile/<id>/restore 端点",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

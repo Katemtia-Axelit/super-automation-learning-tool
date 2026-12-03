@@ -985,5 +985,132 @@ class SingleOwnerInstanceTests(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# H. B-7（方向文档 §5.2）：睡眠域链路（面板加载 → 保存 → 7 日能量表）
+# ---------------------------------------------------------------------------
+class SleepDomainChainTests(unittest.TestCase):
+    """B-7：睡眠 owner 的 **装配面 + 契约面** 保护网。
+
+    方向文档 §5.2 的 B-7 要求覆盖睡眠链路的三个环节。本组断言
+    锁定 **当前真实存在** 的两件事：
+
+      ① 装配面：睡眠 owner 由装配根 **静态 import** 并 **唯一** 创建；
+         三个既有全局入口（``loadSleepInfo`` / ``loadWeeklyEnergyTable`` /
+         ``saveSleep``）被同步绑定 ⇒ classic 层与 inline handler 立即可用。
+      ② 契约面：三个端点（GET /api/state/sleep、POST /api/state/sleep、
+         GET /api/state/weekly-energy）的 method 与路径 **逐字不变**。
+
+    本组 **不** 断言具体睡眠数据（那属 ``test_stage4_domains.py`` 的
+    ``/api/state/sleep`` 断言），也 **不** 触碰 ``static/app.js``（R-1 冻结）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sleep = _read(MODULES_DIR / "sleep" / "index.js")
+        cls.entry = _read(APP_ENTRY_JS)
+        cls.app_js = _read(APP_JS)
+
+    # --- ① 装配面 -------------------------------------------------------
+
+    def test_b7_sleep_owner_is_statically_imported_by_the_assembly_root(self):
+        """owner 必须在装配根被 **静态** import（同步就绪）。"""
+        self.assertRegex(
+            self.entry,
+            r"import\s*\{[^}]*createSleepOwner[^}]*\}\s*from\s*['\"]\./modules/sleep/index\.js['\"]",
+            "app.entry.js 必须静态 import 睡眠 owner",
+        )
+        self.assertNotIn(
+            "import('/static/modules/sleep/",
+            self.entry,
+            "睡眠 owner 不得动态 import（装配必须同步就绪）",
+        )
+
+    def test_b7_sleep_owner_has_exactly_one_creation_site(self):
+        """owner 实例必须 **唯一**（不得出现第二个睡眠状态源）。"""
+        call_sites = []
+        for path in sorted(STATIC_ROOT.rglob("*.js")):
+            text = _read(path)
+            code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+            code = re.sub(r"//[^\n]*", "", code)
+            for _ in re.finditer(
+                r"(?<!function )(?<![\w$])createSleepOwner\s*\(", code
+            ):
+                call_sites.append(path.relative_to(PROJECT_ROOT).as_posix())
+        self.assertEqual(
+            ["static/app.entry.js"],
+            sorted(call_sites),
+            "睡眠 owner 的创建点必须唯一且在装配根：%r" % (call_sites,),
+        )
+
+    def test_b7_legacy_global_entrypoints_are_bound_in_the_assembly_root(self):
+        """三个既有全局入口必须被同步绑定（classic 层与 inline handler 依赖）。"""
+        for name in ("loadSleepInfo", "loadWeeklyEnergyTable", "saveSleep"):
+            self.assertRegex(
+                self.entry,
+                r"window\.%s\s*=\s*function" % name,
+                "装配根必须绑定全局入口：" + name,
+            )
+            self.assertRegex(
+                self.app_js,
+                r"(?:^|\n)[ \t]*(?:async\s+)?function\s+%s\s*\(" % name,
+                "classic 层必须保留同名全局：" + name,
+            )
+
+    # --- ② 契约面：端点 / method 逐字不变 ------------------------------
+
+    def test_b7_sleep_endpoints_and_methods_are_unchanged(self):
+        """三个端点的 method 与路径必须逐字不变。"""
+        self.assertRegex(
+            self.sleep,
+            r"api\(\s*'/api/state/sleep'\s*\)",
+            "读取睡眠记录必须走 GET /api/state/sleep（不得带 body）",
+        )
+        self.assertRegex(
+            self.sleep,
+            r"api\(\s*'/api/state/sleep'\s*,\s*\{[^}]*method:\s*'POST'",
+            "保存睡眠记录必须走 POST /api/state/sleep",
+        )
+        self.assertRegex(
+            self.sleep,
+            r"api\(\s*'/api/state/weekly-energy'\s*\)",
+            "7 日能量表必须走 GET /api/state/weekly-energy",
+        )
+        self.assertEqual(
+            2,
+            self.sleep.count("'/api/state/sleep'"),
+            "/api/state/sleep 的调用点必须恰好 2 处（读 1 + 存 1）",
+        )
+        self.assertEqual(
+            1,
+            self.sleep.count("'/api/state/weekly-energy'"),
+            "/api/state/weekly-energy 的调用点必须唯一",
+        )
+
+    def test_b7_owner_exposes_the_three_chain_methods(self):
+        """owner 必须导出三个环节的方法。"""
+        for name in (
+            "loadPanel: loadSleepPanel",
+            "loadSleepInfo: loadSleepInfo",
+            "saveSleep: saveSleep",
+            "loadWeeklyEnergyTable: loadWeeklyEnergyTable",
+        ):
+            self.assertIn(name, self.sleep, "睡眠 owner 必须导出方法：" + name)
+
+    # --- ③ 唯一事实源 ---------------------------------------------------
+
+    def test_b7_classic_layer_has_no_second_sleep_implementation(self):
+        """classic 层不得再持有第二份睡眠业务实现。"""
+        self.assertNotIn(
+            "/api/state/sleep",
+            self.app_js,
+            "classic 层不得直连睡眠接口（业务应只经 owner）",
+        )
+        self.assertNotIn(
+            "/api/state/weekly-energy",
+            self.app_js,
+            "classic 层不得直连 7 日能量表接口（业务应只经 owner）",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
