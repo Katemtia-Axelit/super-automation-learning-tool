@@ -193,3 +193,72 @@ jobs:
       # Windows fixture expected `deny`.
       - name: redline guard platform independence
         run: node .cursor/infra-tests/_platform_check.js
+
+  # ---------------------------------------------------------------------------
+  # AR03-FE-0（批次 6）新增：前端首屏冒烟 + 关键域行为子集
+  # ---------------------------------------------------------------------------
+  # 既有 jobs（mechanical gates / redline scan）**一行不改**。
+  # 这两个 job 是「行为保护网」，与机械门禁互补：
+  #   * frontend-boot-smoke：拦住「顶层同步异常导致后续顶层语句全部中止」
+  #     这一类回归（真实事故：static/app.js 引用不存在的 #gachaMultiBtn
+  #     ⇒ 首屏卡片根本不渲染）。
+  #   * behavior-subset：关键域行为特征测试按 **棘轮** 比对基线
+  #     （不允许变差，允许变好）。
+  frontend-boot-smoke:
+    name: frontend boot smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # playwright-core 是 package.json 里的传递依赖；`npm ci` 之后即可用，
+      # 因此**不改** package.json（D-6：浏览器由 action 提供）。
+      - name: Install dependencies
+        run: npm ci
+
+      # 浏览器由 action 安装到 ~/.cache/ms-playwright —— 正是
+      # playwright-core 的默认解析路径 ⇒ 脚本无需本机扫描即可找到。
+      - name: Install playwright chromium
+        uses: microsoft/playwright-github-action@v1
+        with:
+          version: v1.62.1
+
+      # 脚本自带只读静态服务器 + /api/* 合成 mock ⇒ **不连生产数据库**，
+      # 5 条判定语义（P0-1…P0-5）不因平台而变。
+      - name: frontend boot smoke
+        run: node scripts/verify_frontend_boot.js
+
+  behavior-subset:
+    name: behavior subset (ratchet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-web.txt -r requirements.txt
+          pip install pytest
+
+      # 关键域子集按 **棘轮** 比对 ci/behavior-baseline.json：
+      #   * 出现基线之外的新失败 → 回归 → CI 红（fail-closed）
+      #   * 失败集合缩小          → CI 绿，并提示基线可收紧
+      #   * 门禁异常退出          → 视为回归 → CI 红
+      # 基线入库 ⇒ 任何修改在 PR 中完全可见。
+      - name: behavior ratchet (key-domain subset)
+        run: node scripts/ci/behavior_ratchet.js --check
+
+      # 棘轮把失败签名归一化后比较，失败时日志里只有一行摘要。
+      # 这一步在棘轮失败后重跑一次并打印原始失败集合，让失败可诊断。
+      - name: behavior ratchet - diagnostics (on failure)
+        if: failure()
+        run: node scripts/ci/behavior_ratchet.js --print
