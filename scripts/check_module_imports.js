@@ -280,7 +280,6 @@ const ALLOWED_FACADES = ['static/app.js'];
 function checkNoDuplicateHelperImplementations() {
   const classicFiles = [
     path.join(STATIC_ROOT, 'app.js'),
-    path.join(STATIC_ROOT, 'free-task.js'),
   ].filter((f) => fs.existsSync(f));
 
   for (const file of classicFiles) {

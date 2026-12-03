@@ -681,7 +681,6 @@ function findCooccurringUtilityComponentPairs() {
     "static/core/ui.js",
     "static/core/ui/toast.js",
     "static/core/ui/modal.js",
-    "static/modules/free-task.js",
     "static/modules/tasks/index.js",
   ];
   const seen = new Set();
