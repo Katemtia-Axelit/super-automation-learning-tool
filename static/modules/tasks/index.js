@@ -31,9 +31,19 @@
 
 import { renderTaskGrid } from './presentation.js';
 
-// AR03-FE-G04（批次 C-5 · 方案 α）：改名 ``pageMeta`` ——
-// 本模块是 owner 工厂，**不** 实现 registry 契约（meta/mount/unmount）。
-var pageMeta = {
+// AR03-FE-0：契约名 `meta`。
+//
+// 本模块是 owner 工厂（``createTasksOwner(deps)``）**同时**承担页面级
+// 生命周期契约（``meta`` / ``mount`` / ``unmount``）—— 它已被注册进
+// ``static/app.entry.js`` 的 ``MODULE_CONTRACTS``（唯一装配根的唯一写者），
+// 因此**不再是「契约孤儿」**：``registry.register('tasks', …)`` 有真实调用方，
+// ``page:change`` 会真的 dispatch 到本模块的 ``mount``。
+//
+// AR03-FE-G04（批次 C-5 · 方案 α）曾刻意把它改名成 **非契约名**
+// （``pageMeta`` / ``onPageMount`` / ``onPageUnmount``）以避免「契约孤儿」。
+// AR03-FE-0 撤销那一层顾虑（登记为「契约名回归」），但 **保留旧名别名**，
+// 使任何既有引用（含仅存在于本文件内的引用）继续可用。
+var meta = {
   name: 'tasks',
   version: '1.0.0-p3b',
   deps: ['timer']
@@ -305,22 +315,20 @@ export function createTasksOwner(deps) {
 }
 
 // ---------------------------------------------------------------------------
-// 页面生命周期钩子（**不是** registry Feature 契约）
+// 页面生命周期钩子（registry Feature 契约）
 // ---------------------------------------------------------------------------
 //
-// AR03-FE-G04（批次 C-5 · 方案 α）：本模块是 **owner 工厂**
-// （``createTasksOwner(deps)``），**没有** 被注册进
-// ``static/app.entry.js`` 的 ``MODULE_CONTRACTS``（该常量目前不存在）。
+// AR03-FE-0：本模块已注册进 ``static/app.entry.js`` 的
+// ``MODULE_CONTRACTS`` ⇒ ``mount`` / ``unmount`` 是 **真实的** registry 契约
+// （不再是「实现了却没人注册」的契约孤儿）：``registry.register('tasks', …)``
+// 有真实调用方，``page:change`` 会真的 dispatch 到本模块的 ``mount``。
 //
-// ⇒ 它 **不得** 实现 registry 契约（``meta`` / ``mount`` / ``unmount``）——
-// 实现了却没人注册 = 「契约孤儿」：看起来有契约，实际永远不会被挂载。
+// AR03-FE-G04（批次 C-5 · 方案 α）曾刻意把它改名成 **非契约名**
+// （``pageMeta`` / ``onPageMount`` / ``onPageUnmount``）以避免「契约孤儿」。
+// AR03-FE-0 撤销那一层顾虑（登记为「契约名回归」），但 **保留旧名别名**，
+// 使任何既有引用（含仅存在于本文件内的引用）继续可用。
 //
-// 本模块因此把生命周期钩子改名为 **非契约名**
-// （``pageMeta`` / ``onPageMount`` / ``onPageUnmount``）：
-//   * 行为 **完全不变**（仍可被未来的装配根调用）；
-//   * 但 **不再** 冒充 registry 契约 ⇒ 门禁不再误判。
-//
-// 下面的 ``onPageMount`` 里的 ``window.__tasksOwner`` 探针：
+// 下面的 ``mount`` 里的 ``window.__tasksOwner`` 探针：
 // 该全局 **从未被写**（全仓库 0 处写入）⇒ 恒为 ``null`` ⇒
 // 「读不到 owner 就跳过刷新」是这条路径的既有行为，**本批不改**。
 //
@@ -330,7 +338,7 @@ export function createTasksOwner(deps) {
 
 var _mounted = false;
 
-function onPageMount(rootEl, ctx) {
+function mount(rootEl, ctx) {
   if (_mounted) return;
   _mounted = true;
   var owner = (typeof window !== 'undefined' && window.__tasksOwner) ? window.__tasksOwner : null;
@@ -341,19 +349,24 @@ function onPageMount(rootEl, ctx) {
     } catch (e) { console.error('[tasks] mount', e); }
   }
   var bus = (typeof window !== 'undefined' && window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
-  if (bus) bus.emit('module:mounted', { name: pageMeta.name });
+  if (bus) bus.emit('module:mounted', { name: meta.name });
 }
 
-function onPageUnmount(rootEl) {
+function unmount(rootEl) {
   if (!_mounted) return;
   _mounted = false;
   var bus = (typeof window !== 'undefined' && window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
-  if (bus) bus.emit('module:unmounted', { name: pageMeta.name });
+  if (bus) bus.emit('module:unmounted', { name: meta.name });
 }
 
-export { pageMeta, onPageMount, onPageUnmount };
+// AR03-FE-0：旧名保留为 **别名**（行为逐字等价），零外部引用被破坏。
+var pageMeta = meta;
+var onPageMount = mount;
+var onPageUnmount = unmount;
+
+export { meta, mount, unmount, pageMeta, onPageMount, onPageUnmount };
 export default {
-  pageMeta: pageMeta,
-  onPageMount: onPageMount,
-  onPageUnmount: onPageUnmount
+  meta: meta,
+  mount: mount,
+  unmount: unmount
 };
