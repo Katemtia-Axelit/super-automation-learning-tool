@@ -1,16 +1,15 @@
-# DOT-AR03-107-PILOT · #107 前置核查说明
+# #107 诊断前置核查
 
-- 任务 ID：**DOT-AR03-107-PILOT**
-- 核查基准：隔离 HEAD `30f5ec6`
+- 核查基准： `30f5ec6`
 - 规格优先级：以 **#107 的 2026-12-03 主控规格修订**为准；与之冲突的旧设计（`docs/AR03_DEEP_REFACTOR_STRATEGY_20261129.md` §3.4 / §4.3 FE-1 / §7 D-A）以修订为准。
 
-本文件只登记**只读核查**的事实、判据与缺口，不宣称任何门禁已实现，也不宣称全门禁无回归。
+本说明记录基准事实、复验方法与尚未完成的接线。
 
 ## 1. 规格要点（2026-12-03 修订）
 
 1. **DOM 完整性仅人工诊断**：不接入 CI、不接入 `scripts/ci/gate_ratchet.js`、不写入 `ci/gate-baseline.json`、不阻塞 PR。
 2. **app-entry 契约已实现**（commit `8c693e9`，AR03-FE-0）：基线 `static/app.entry.js` 中 `MODULE_CONTRACTS` 与 `APP_SCOPED_MODULES` 两项声明在位，且已随 `bfcaa3c`（#127）进入基线；`git diff 8c693e9 30f5ec6 -- static/app.entry.js` 为空。
-3. **#107 剩余的实质工作 = 独立棘轮接线与失败签名**：契约检查目前寄生在 `module-imports` 与特征测试里，尚未成为可独立比对、可独立收紧的门禁项。
+3. **#107 剩余的实质工作 = 独立棘轮接线与失败签名**：现有契约检查位于 `module-imports` 与特征测试里，尚未成为可独立比对、可独立收紧的门禁项。
 
 ## 2. 已有接线（基线源码事实）
 
@@ -27,12 +26,11 @@
 
 `package.json` 只有 `devDependencies`（`@playwright/test`、`playwright`），无 `scripts` 段；`package-lock.json` 已入库，CI 用 `npm ci`。
 
-## 3. 仍缺（#107 的目标，不是现状）
+## 3. 修订范围与基准缺口
 
-- **人工诊断脚本**：基线上尚无 `scripts/check_dom_id_integrity.js`。它不属于 CI 门禁。
-- **独立棘轮项与签名**：`scripts/ci/gate_ratchet.js` 和 `ci/gate-baseline.json` 尚未单独登记 app-entry 契约。
-- **已存在但非独立门禁**：`module-imports` 的规则①/⑨ 会读取并校验这两项声明；这是**既有能力**，不等于 #107 要求的独立门禁项。
-- **悬空引用**：`docs/PLAN_FE1_VOLUME_RATCHET_20261203.md` 被 `scripts/check_volume_ratchet.js` L23 引用，但不在仓库中。
+- `scripts/check_dom_id_integrity.js` 尚不存在。若实现，仅供人工排查，并区分静态与运行时生成的 ID。
+- `scripts/ci/gate_ratchet.js` 和 `ci/gate-baseline.json` 尚无独立 `app-entry-contract` 项及失败签名。现有 `module-imports` 检查继续按原方式运行。
+- 旧设计中的责任唯一性门禁和规则⑦扩展已退出 #107 的修订范围。
 
 ## 4. DOM 完整性：人工诊断结论（不接入任何门禁）
 
@@ -47,7 +45,7 @@
 - `git diff 8c693e9 30f5ec6 -- static/app.entry.js` → 判据：无输出（契约与 FE-0 交付一致）。
 - `node scripts/check_volume_ratchet.js` → 判据：exit 0 且报「无违规」；任何 `[volume]` 行即违规。
 - `node scripts/check_module_imports.js` → 判据：exit 0（11 个 Feature 模块，app-scoped = timer/gacha）。
-- `node scripts/ci/gate_ratchet.js --check` → 判据：exit 0 且无「基线之外的新失败」；exit 1 且打印「门禁异常退出且无法解析失败签名」时，属于**环境/门禁自身**问题，不能当作代码回归结论。
+- `node scripts/ci/gate_ratchet.js --check` → 判据：exit 0 且无「基线之外的新失败」；exit 1 且打印「门禁异常退出且无法解析失败签名」时，应先检查依赖和失败输出，再判断是否存在代码回归。
 - DOM 人工诊断（PowerShell，可选）：
 
   ```powershell
@@ -67,8 +65,3 @@
 - Plan 阶段两项 Node 校验：`check_volume_ratchet.js` **exit 0**、`check_module_imports.js` **exit 0**。
 - Plan 阶段完整棘轮 `gate_ratchet.js --check` **exit 1**：运行环境缺 Python 依赖（`flask`、`pytest`），3 个 Python 门禁异常退出。这是**依赖缺失**，既不能作为回归证据，也不能作为无回归证据。
 - **Build 阶段未重跑任何命令**，因此**无法判定全门禁**；本文件不对整体门禁状态作结论。
-
-## 7. 边界声明
-
-此变更仅记录上述核查，不修改任何代码、CI 配置或数据，也不关闭 #107。
-
