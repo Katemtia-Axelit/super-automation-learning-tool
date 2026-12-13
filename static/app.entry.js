@@ -28,7 +28,16 @@ import { createTaskEditorOwner } from './modules/tasks/editor.js';
 import { createTaskLifecycleOwner } from './modules/tasks/lifecycle.js';
 import { createSleepOwner } from './modules/sleep/index.js';
 import * as timerModule from './modules/timer/index.js';
-import { initAppScoped as initGachaAppScoped } from './modules/gacha/index.js';
+import {
+  createGachaOwner,
+  initAppScoped as initGachaAppScoped
+} from './modules/gacha/index.js';
+import { createCardRenderer } from './modules/gacha/card-renderer.js';
+import {
+  refreshGachaStats as ownerRefreshGachaStats,
+  updateDiscardPileVisual as ownerUpdateDiscardPileVisual
+} from './modules/gacha/presentation.js';
+import { createFreeCardOwner } from './modules/free-card/index.js';
 import {
   meta as tasksMeta,
   mount as tasksMount,
@@ -290,6 +299,124 @@ Object.defineProperty(window, '__timerOwner', {
     return current;
   };
 })();
+
+// ---------------------------------------------------------------------------
+// 抽卡 / 自由卡 owner（FE-2 · #108 —— 单轨收敛）
+// ---------------------------------------------------------------------------
+// 背景（迁移前的真实形态）：`static/app.js` 里同时存在**整套**活的抽卡与
+// 自由卡实现，而 `modules/gacha/index.js` / `modules/free-card/index.js` 的
+// owner **从未在生产代码里实例化** —— 两份实现并行漂移，#105/#121 的
+// 「同一功能两份实现」症状即由此而来。
+//
+// 本批把实现收敛到 **唯一** owner，装配根仍是唯一装配位：
+//   * 依赖全部从 classic 层 **读取并注入**（不新建 API client / Store /
+//     事件总线 / 计时器）；计时仍走 timer owner 的快照与方法；
+//   * owner 的状态闭包私有，对外只暴露只读 getter
+//     `window.__gachaOwner` / `window.__freeCardOwner`（与
+//     `__sleepOwner` / `__timerOwner` 同一范式）；
+//   * `static/app.js` 只剩同名**薄门面**（无状态、无第二份业务实现）。
+function createCardRendererFromClassic() {
+  return createCardRenderer({
+    documentRef: document,
+    escapeHtml: window.escapeHtml,
+    normalizeCardType: window.normalizeCardType,
+    cardTypeLabel: window.cardTypeLabel,
+    resolveTaskCardTheme: window.resolveTaskCardTheme,
+    resolveFreeCardMinutes: window.resolveFreeCardMinutes,
+    cacheCardActions: window._setDrawnCardActionsCache
+  });
+}
+
+const cardRenderer = createCardRendererFromClassic();
+
+// 只读 getter：classic 门面（`renderDrawnCard` / `playCardFlyAnimation`）据此转发。
+Object.defineProperty(window, '__cardRenderer', {
+  get: function () { return cardRenderer; },
+  configurable: true
+});
+
+function createGachaOwnerFromClassic() {
+  return createGachaOwner({
+    documentRef: document,
+    api: window.api,
+    toast: window.toast,
+    showModal: window.showModal,
+    closeModal: window.closeModal,
+    WARM_MESSAGES: window.WARM_MESSAGES,
+    renderDrawnCard: cardRenderer.renderDrawnCard,
+    playCardFlyAnimation: cardRenderer.playCardFlyAnimation,
+    // presentation 的两条真实 DOM 更新：owner 内注入 api 后直接调用
+    // （不经过 classic 的同名门面，避免多一层动态 import）。
+    refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+    updateDiscardPileVisual: function () { return ownerUpdateDiscardPileVisual(window.api); },
+    // 计时只读快照 / 运行判定 —— 唯一实现仍在 classic 层（计时收敛属 FE-5）。
+    _timerSnapshot: window._timerSnapshot,
+    _timerRunning: window._timerRunning,
+    // 写回 classic 的抽卡结果缓存（`startTask` / `findDrawnTask` 的唯一来源）。
+    setCurrentDrawnTask: window._setCurrentDrawnTask,
+    setMultiDrawResults: window._setMultiDrawResults
+  });
+}
+
+const gachaOwner = createGachaOwnerFromClassic();
+
+// 只读 getter：classic 门面与 `src/index.html` 的 inline handler 据此转发。
+Object.defineProperty(window, '__gachaOwner', {
+  get: function () { return gachaOwner; },
+  configurable: true
+});
+
+function createFreeCardOwnerFromClassic() {
+  return createFreeCardOwner({
+    api: window.api,
+    toast: window.toast,
+    escapeHtml: window.escapeHtml,
+    normalizeCardType: window.normalizeCardType,
+    documentRef: document,
+    getDrawnTask: window.findDrawnTask,
+    // 唯一计时事实源：classic 的 `_getTimerOwner()` 返回同一个 timer owner。
+    getTimerOwner: window._getTimerOwner,
+    timerSnapshot: window._timerSnapshot,
+    refreshTimerViews: window._refreshTimerViews,
+    startInlineTimer: window.startInlineTimer,
+    getActionsCache: window._getDrawnCardActionsCache,
+    setActionsCache: window._setDrawnCardActionsCache,
+    onReturnToGacha: window.returnToUnifiedGachaAfterFreeCard
+  });
+}
+
+const freeCardOwner = createFreeCardOwnerFromClassic();
+
+Object.defineProperty(window, '__freeCardOwner', {
+  get: function () { return freeCardOwner; },
+  configurable: true
+});
+
+// `#gachaBtn` 的**唯一**一次 click 绑定（Plan 契约 A）。
+//
+// classic 阶段（`static/app.js` 顶层）已把按钮置为 `disabled` +
+// `aria-disabled="true"` + 可见「抽卡模块加载中」，且**不注册任何 listener**
+// ⇒ 空窗期按钮不可点、也不会产生任何 `/api/gacha/draw`。
+//
+// 这里在 owner 就绪后完成唯一一次绑定，**绑定成功后**才启用按钮并清除
+// loading 状态；绑不上（元素缺失 / 抛错）时按钮保持 disabled + loading，
+// 绝不静默变成「可点但无响应」的白点。
+function bindGachaButtonOnce() {
+  try {
+    gachaOwner.bindDrawButton();
+  } catch (err) {
+    console.error('[app.entry] bind #gachaBtn', err);
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bindGachaButtonOnce);
+} else {
+  bindGachaButtonOnce();
+}
+
+// 一次性初始化：标签下拉 + 精力 / 卡池联动（**不**含 `#gachaBtn`）。
+gachaOwner.init();
 
 // ---------------------------------------------------------------------------
 // 抽卡应用级启动钩子（AR03-FE-0）

@@ -44,6 +44,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_JS = PROJECT_ROOT / "static" / "app.js"
 EDITOR_JS = PROJECT_ROOT / "static" / "modules" / "tasks" / "editor.js"
+# FE-2 / #108：卡面渲染（含卡类型角标）已迁至 gacha 渲染器 owner；
+# 源码合同必须断言 **唯一实现** 所在文件。
+CARD_RENDERER_JS = PROJECT_ROOT / "static" / "modules" / "gacha" / "card-renderer.js"
 INDEX_HTML = PROJECT_ROOT / "src" / "index.html"
 
 CARD_TYPE_VALUES = ("standard", "free", "micro", "goal")
@@ -577,6 +580,8 @@ class CardTypeJsSourceContractTests(unittest.TestCase):
         # （static/modules/tasks/editor.js）；app.js 只保留
         # normalizeCardType / 任务数据加载 / 任务卡渲染 / deleteTask。
         cls.editor_js = _read(EDITOR_JS)
+        # FE-2 / #108：抽出的卡面（含卡类型角标与转义）唯一实现在渲染器。
+        cls.renderer_js = _read(CARD_RENDERER_JS)
 
     def test_normalize_card_type_is_defined(self):
         self.assertIn("function normalizeCardType(", self.js)
@@ -610,15 +615,29 @@ class CardTypeJsSourceContractTests(unittest.TestCase):
             )
 
     def test_render_drawn_card_shows_both_category_and_card_type(self):
-        body = _function_body(self.js, "renderDrawnCard")
-        self.assertTrue(body, "renderDrawnCard must exist")
+        # FE-2 / #108：渲染器是 **唯一实现**；app.js 只剩同名薄门面。
+        body = _function_body(self.renderer_js, "renderDrawnCard")
+        self.assertTrue(body, "renderDrawnCard must exist in the gacha card renderer")
         self.assertIn("cardTypeLabel(", body)
         self.assertIn("task.category", body)
         # The card type badge must be rendered as its own element.
         self.assertRegex(body, r"title=\"卡类型\"")
+        # classic 层只允许保留 **薄门面**：必须委托给渲染器，且不含卡面 DOM 结构。
+        facade = _function_body(self.js, "renderDrawnCard")
+        self.assertTrue(facade, "static/app.js must keep the renderDrawnCard() facade")
+        self.assertIn(
+            "window.__cardRenderer", facade,
+            "the classic renderDrawnCard() must delegate to window.__cardRenderer",
+        )
+        for forbidden in ("task-card-face", "card-back-emblem", "drawn-card-right-panel"):
+            self.assertNotIn(
+                forbidden, facade,
+                f"the classic renderDrawnCard() must stay a facade; {forbidden!r} "
+                "belongs to the renderer owner",
+            )
 
     def test_render_drawn_card_escapes_card_type_label(self):
-        body = _function_body(self.js, "renderDrawnCard")
+        body = _function_body(self.renderer_js, "renderDrawnCard")
         self.assertRegex(
             body,
             r"escapeHtml\(\s*cardType\s*\)",
@@ -626,7 +645,7 @@ class CardTypeJsSourceContractTests(unittest.TestCase):
         )
 
     def test_render_drawn_card_does_not_use_raw_task_type_in_html(self):
-        body = _function_body(self.js, "renderDrawnCard")
+        body = _function_body(self.renderer_js, "renderDrawnCard")
         offenders = re.findall(r"innerHTML[^;]{0,400}?\+\s*task\.task_type", body)
         self.assertEqual(
             offenders, [],
@@ -693,7 +712,8 @@ class CardTypeJsSourceContractTests(unittest.TestCase):
 
     def test_free_card_ui_does_not_promise_25_55_mode(self):
         """Free cards must not claim the 25/55 auto-duration mode exists yet."""
-        body = _function_body(self.js, "renderDrawnCard")
+        body = _function_body(self.renderer_js, "renderDrawnCard")
+        self.assertTrue(body, "renderDrawnCard must exist in the gacha card renderer")
         self.assertNotIn(
             "自由卡模式已实现",
             body,

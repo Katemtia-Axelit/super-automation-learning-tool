@@ -1,15 +1,16 @@
-"""Static-only frontend multi-draw contract tests.
+"""Static-only frontend contract tests for the **retired** multi-draw feature.
 
-These tests verify the DOM wiring and JavaScript logic for the multi-draw
-feature WITHOUT launching a browser. They check:
-- Named control presence and IDs in the source HTML
-- Function signatures and state wiring in the JavaScript source
-- Safe text rendering via DOM textContent (no unsanitized innerHTML)
-- New API call structure and multi-result handling logic
+AR03-FE-2（#108）历史
+--------------------
+连抽（multi-draw）在本仓库**从未是可用的功能**：HTML 里没有入口/数量选择器/
+结果区，后端没有 ``/api/gacha/multi-draw`` 端点，owner 侧的实现调用的正是那个
+不存在的端点。FE-2 把这份不可达实现一并删除。
+
+因此本文件由「期望连抽 DOM 存在」改为**退役断言**：连抽入口不得重新出现，
+单抽链不受影响。这比删文件更强 —— 它让「悄悄把连抽接回来」变成红灯。
 
 Static-only contract does not constitute browser E2E.
 """
-import ast
 import json
 import re
 import unittest
@@ -22,247 +23,172 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-class FrontendMultiDrawContractTests(unittest.TestCase):
-    """Verify multi-draw frontend contract in static sources."""
+#: 连抽功能的全部标识符。任何一个重新出现在产品源码里都意味着「退役被撤销」。
+RETIRED_MULTI_DRAW_TOKENS = (
+    "drawGachaMulti",
+    "activateMultiCard",
+    "renderMultiResults",
+    "gachaMultiBtn",
+    "gachaMultiCount",
+    "gachaMultiResult",
+    "gachaMultiSummary",
+    "/api/gacha/multi-draw",
+)
+
+
+class FrontendMultiDrawRetirementTests(unittest.TestCase):
+    """连抽已退役：入口、实现、端点均不得重新出现。"""
+
+    @staticmethod
+    def _strip_comments(text: str) -> str:
+        """去掉 // 与 /* */ 注释：退役断言只看**可执行代码**，不看说明文字。
+
+        为什么要剥注释：退役说明本身需要点名那些标识符（例如「连抽已退役
+        （drawGachaMulti 已删除）」）。若不剥注释，正当的墓志铭会让断言转红。
+        """
+        text = re.sub(r"/\*[\s\S]*?\*/", "", text)
+        return re.sub(r"(?m)^[ \t]*//[^\n]*$", "", text)
 
     def _read(self, *parts):
-        return (PROJECT_ROOT / "static" / "app.js").read_text(encoding="utf-8")
-
-    def _read_renderer(self):
-        return (PROJECT_ROOT / "static" / "modules" / "gacha" / "presentation.js").read_text(encoding="utf-8")
+        return self._strip_comments(
+            (PROJECT_ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        )
 
     def _read_owner(self):
-        """AR03-G14: the real Gacha core owner (ESM) that now owns the state."""
-        return (PROJECT_ROOT / "static" / "modules" / "gacha" / "index.js").read_text(encoding="utf-8")
-
-    def _owner_body(self, name):
-        """Extract the body of `name` from the real ESM gacha owner.
-
-        AR03-G14: the multi-draw business logic moved out of classic
-        app.js into static/modules/gacha/index.js (createGachaOwner).
-        The assertions below are unchanged in strength; they simply
-        locate the implementation in its new (single) home.
-        """
-        source = self._read_owner()
-        m = re.search(
-            r'(?:async\s+)?function\s+' + re.escape(name) + r'\s*\([^)]*\)\s*\{',
-            source,
+        """AR03-G14：抽卡单一实现（ESM owner）。"""
+        return self._strip_comments(
+            (PROJECT_ROOT / "static" / "modules" / "gacha" / "index.js").read_text(
+                encoding="utf-8"
+            )
         )
-        if not m:
-            return ''
-        start = m.end() - 1
-        depth = 0
-        for i in range(start, len(source)):
-            ch = source[i]
-            if ch == '{':
-                depth += 1
-            elif ch == '}':
-                depth -= 1
-                if depth == 0:
-                    return source[start:i + 1]
-        return source[start:]
+
+    def _read_renderer(self):
+        """FE-2：卡面渲染器（唯一实现）。"""
+        return self._strip_comments(
+            (PROJECT_ROOT / "static" / "modules" / "gacha" / "card-renderer.js").read_text(
+                encoding="utf-8"
+            )
+        )
 
     def _read_html(self, *parts):
         return (PROJECT_ROOT / "src" / "index.html").read_text(encoding="utf-8")
 
-    # ------------------------------------------------------------------
-    # DOM control presence
-    # ------------------------------------------------------------------
-    def test_multi_draw_button_exists_in_html(self):
-        """HTML must contain a multi-draw button control."""
-        html = self._read_html()
-        # Look for the multi-draw button - either by id, class or text
-        patterns = [
-            r'id=["\']?gachaMultiBtn["\']?',        # id="gachaMultiBtn"
-            r'class=["\'][^"\']*gacha-multi-btn[^"\']*["\']',  # class with gacha-multi-btn
-            r'>[^<]*连抽[^<]*<',                     # text content containing 连抽
-            r'>[^<]*多抽[^<]*<',                     # text content containing 多抽
-            r'>[^<]*multi[^<]*<',                   # text content containing multi
-        ]
-        self.assertTrue(
-            any(re.search(p, html, re.IGNORECASE) for p in patterns),
-            "Multi-draw button control not found in HTML"
-        )
-
-    def test_multi_count_selector_exists_in_html(self):
-        """HTML must contain a count selector (2..5) for multi-draw."""
-        html = self._read_html()
-        # Look for select or input with count-related naming
-        patterns = [
-            r'<select[^>]*id=["\']?gachaMultiCount["\']?',  # id="gachaMultiCount"
-            r'<input[^>]*id=["\']?gachaMultiCount["\']?',
-            r'class=["\'][^"\']*gacha-multi-count[^"\']*["\']',
-        ]
-        self.assertTrue(
-            any(re.search(p, html, re.IGNORECASE) for p in patterns),
-            "Multi-draw count selector not found in HTML"
-        )
-
-    def test_multi_result_area_exists_in_html(self):
-        """HTML must contain a container for multi-draw results."""
-        html = self._read_html()
-        patterns = [
-            r'id=["\']?gachaMultiResult["\']?',        # id="gachaMultiResult"
-            r'class=["\'][^"\']*gacha-multi-result[^"\']*["\']',
-        ]
-        self.assertTrue(
-            any(re.search(p, html, re.IGNORECASE) for p in patterns),
-            "Multi-draw result area not found in HTML"
-        )
-
-    def test_multi_summary_exists_in_html(self):
-        """HTML must contain a summary area for multi-draw stats."""
-        html = self._read_html()
-        patterns = [
-            r'id=["\']?gachaMultiSummary["\']?',
-            r'class=["\']*gacha-multi-summary[^"\']*["\']?',
-        ]
-        self.assertTrue(
-            any(re.search(p, html, re.IGNORECASE) for p in patterns),
-            "Multi-draw summary area not found in HTML"
+    def _read_app_entry(self):
+        return self._strip_comments(
+            (PROJECT_ROOT / "static" / "app.entry.js").read_text(encoding="utf-8")
         )
 
     # ------------------------------------------------------------------
-    # JavaScript function signatures and state wiring
+    # 退役：不得重新出现
     # ------------------------------------------------------------------
-    def test_multi_draw_function_exists(self):
-        """The real ESM gacha owner must contain a multi-draw handler."""
-        js = self._read_owner()
-        patterns = [
-            r'function\s+drawGachaMulti\s*\(',
-            r'async\s+function\s+drawGachaMulti\s*\(',
-            r'var\s+drawGachaMulti\s*=\s*async\s+function',
-            r'drawGachaMulti\s*:\s*async\s+function',
-        ]
-        self.assertTrue(
-            any(re.search(p, js) for p in patterns),
-            "drawGachaMulti function not found in the ESM gacha owner"
-        )
-
-    def test_multi_draw_uses_isdrawing_lock(self):
-        """Multi-draw must check and set isDrawing to prevent race."""
-        js = self._read_owner()
-        # Should check isDrawing at start
-        self.assertIn("isDrawing", js)
-        # drawGachaMulti should reference isDrawing
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            self.assertIn("isDrawing", body,
-                "drawGachaMulti must check isDrawing lock")
-
-    def test_multi_draw_disables_buttons_during_operation(self):
-        """Multi-draw must disable appropriate buttons during pending."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            # Should disable buttons
-            self.assertTrue(
-                "disabled" in body or "disabled=" in body,
-                "drawGachaMulti must disable buttons during operation"
+    def test_owner_no_longer_implements_multi_draw(self):
+        """owner 不得再有连抽实现（它们调用不存在的端点与 DOM）。"""
+        owner = self._read_owner()
+        for token in ("drawGachaMulti", "activateMultiCard"):
+            self.assertNotIn(
+                token,
+                owner,
+                "连抽已退役，owner 不得重新引入 " + token,
             )
 
-    def test_multi_draw_calls_refresh_gacha_stats_on_success(self):
-        """Multi-draw must call refreshGachaStats after successful draw."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            self.assertIn("refreshGachaStats", body,
-                "drawGachaMulti must call refreshGachaStats on success")
+    def test_no_multi_draw_endpoint_anywhere_in_frontend(self):
+        """前端任何文件都不得调用 /api/gacha/multi-draw。"""
+        for name in ("app.js", "app.entry.js"):
+            text = self._strip_comments(
+                (PROJECT_ROOT / "static" / name).read_text(encoding="utf-8")
+            )
+            self.assertNotIn("/api/gacha/multi-draw", text, name + " 不得调用连抽端点")
+        self.assertNotIn("/api/gacha/multi-draw", self._read_owner())
+        self.assertNotIn("/api/gacha/multi-draw", self._read_renderer())
 
-    def test_multi_draw_handles_error_with_toast(self):
-        """Multi-draw must show toast and safe state on failure."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            self.assertTrue(
-                "toast" in body,
-                "drawGachaMulti must call toast() on error"
+    def test_html_has_no_multi_draw_controls(self):
+        """HTML 不得出现连抽入口 / 数量选择器 / 结果区 / 汇总区。
+
+        迁移前的失败断言要求这些节点**存在**；它们从未存在过，因此改为
+        反向断言：一旦被悄悄加回来（例如为了复活连抽），本用例转红。
+        """
+        html = self._read_html()
+        for token in ("gachaMultiBtn", "gachaMultiCount", "gachaMultiResult",
+                      "gachaMultiSummary"):
+            self.assertNotIn(
+                token,
+                html,
+                "连抽已退役，index.html 不得出现 " + token,
             )
 
-    def test_multi_draw_api_payload_structure(self):
-        """Multi-draw must call /api/gacha/multi-draw with correct payload."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            # Must call the multi-draw endpoint
-            self.assertIn("/api/gacha/multi-draw", body,
-                "Must call /api/gacha/multi-draw endpoint")
-            # Must include available_time
-            self.assertIn("available_time", body,
-                "Payload must include available_time")
-            # Must include count
-            self.assertIn("count", body,
-                "Payload must include count")
-            # Must include energy
-            self.assertIn("energy", body,
-                "Payload must include energy")
+    def test_renderer_has_no_multi_result_list(self):
+        """卡面渲染器只渲染单张卡，不得重新引入多结果列表。"""
+        renderer = self._read_renderer()
+        self.assertNotIn("renderMultiResults", renderer)
 
-    def test_multi_draw_handles_array_response(self):
-        """Multi-draw must handle response.tasks array."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            # Should handle tasks array
-            self.assertTrue(
-                "tasks" in body,
-                "Must handle response.tasks array"
-            )
+    def test_app_entry_does_not_wire_multi_draw(self):
+        """装配根不得为连抽接线（无入口名、无注入）。"""
+        entry = self._read_app_entry()
+        for token in RETIRED_MULTI_DRAW_TOKENS:
+            self.assertNotIn(token, entry, "app.entry.js 不得接线连抽：" + token)
 
-    def test_multi_draw_respects_timer_running_state(self):
-        """Multi-draw should check timer state before switching."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            # Should reference timer state
-            has_timer_check = any(k in body for k in [
-                "timerDockSession", "timerRunning", "_inlineTimerHandle"
-            ])
-            self.assertTrue(has_timer_check,
-                "drawGachaMulti should check timer state")
-
-    def test_multi_draw_shows_readonly_list_initially(self):
-        """The real ESM renderer must create a clickable multi-result list."""
-        js = re.sub(r'(?m)^[ \t]*//[^\n]*$', '', self._read_renderer())
-        self.assertRegex(js, r'(?m)^export\s+function\s+renderMultiResults\(')
-        self.assertIn("document.createElement('button')", js)
-        self.assertIn("btn.addEventListener('click'", js)
-        self.assertIn("container.classList.remove('hidden')", js)
-
-    def test_multi_draw_click_activates_single_card(self):
-        """Clicking a multi result must activate via existing renderDrawnCard."""
-        body = (self._owner_body('drawGachaMulti') +
-                self._owner_body('activateMultiCard'))
-        self.assertIn("renderDrawnCard", body,
-            "Multi result click must call renderDrawnCard to activate")
-
-    def test_multi_draw_sets_current_task_id_on_activation(self):
-        """Activating a multi result must set currentTaskId."""
-        body = (self._owner_body('drawGachaMulti') +
-                self._owner_body('activateMultiCard'))
-        self.assertIn("currentTaskId", body,
-            "Must set the owner's currentTaskId on activation")
-
-    def test_multi_draw_prevents_replacement_on_activation(self,):
-        """Activating multi result should set canReplace=false."""
-        body = (self._owner_body('drawGachaMulti') +
-                self._owner_body('activateMultiCard'))
-        self.assertIn("canReplace", body,
-            "Must set canReplace=false when activating from multi")
+    def test_classic_layer_has_no_multi_draw_implementation(self):
+        """classic app.js 只允许保留恒空的只读回退变量，不得有连抽实现。"""
+        js = self._read()
+        for token in ("drawGachaMulti", "activateMultiCard", "renderMultiResults",
+                      "/api/gacha/multi-draw"):
+            self.assertNotIn(token, js, "static/app.js 不得有连抽实现：" + token)
+        # `multiDrawResults` 仍被 findDrawnTask / startTask 当作只读回退路径引用。
+        # 退役后**只允许写空**：允许的赋值形态只有声明处的 `= []` 与窄 setter
+        # 的 `Array.isArray(list) ? list : []`（owner 侧的调用点是 set([],)）。
+        self.assertIn("var multiDrawResults = [];", js)
+        assignments = [a.strip() for a in re.findall(r"\bmultiDrawResults\s*=(?!=)([^;]*);", js)]
+        self.assertEqual(
+            ["[]", "Array.isArray(list) ? list : []"],
+            assignments,
+            "multiDrawResults 只允许被写空（退役后不得写入真实抽卡结果）",
+        )
 
     # ------------------------------------------------------------------
-    # XSS protection: safe text rendering
+    # 单抽主链不受影响
+    # ------------------------------------------------------------------
+    def test_single_draw_chain_still_owns_the_endpoints(self):
+        """单抽 / 关怀抽的端点在 owner 内唯一存在。"""
+        owner = self._read_owner()
+        for endpoint in ("/api/gacha/draw", "/api/gacha/care-draw"):
+            self.assertEqual(
+                1,
+                owner.count("'" + endpoint + "'"),
+                "端点 %s 必须在 owner 内唯一出现" % endpoint,
+            )
+
+    def test_gacha_button_is_bound_exactly_once(self):
+        """全前端 `#gachaBtn` 的 addEventListener 调用恰好 1 处（FE-2 契约 A）。"""
+        hits = []
+        for path in (PROJECT_ROOT / "static").rglob("*.js"):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for m in re.finditer(
+                r"getElementById\(\s*['\"]gachaBtn['\"]\s*\)[\s\S]{0,120}?addEventListener",
+                text,
+            ):
+                hits.append(str(path.relative_to(PROJECT_ROOT)) + ":" + str(
+                    text[: m.start()].count("\n") + 1
+                ))
+        self.assertEqual(
+            1,
+            len(hits),
+            "`#gachaBtn` 必须恰好绑定一次，实际命中：" + json.dumps(hits, ensure_ascii=False),
+        )
+
+    # ------------------------------------------------------------------
+    # XSS / 转义（与连抽无关，属既有安全合同）
     # ------------------------------------------------------------------
     def test_uses_escape_html_for_user_text(self):
         """Must use escapeHtml for task names/tags, not raw innerHTML."""
         js = self._read()
-        # Check that escapeHtml exists and is used
         self.assertIn("escapeHtml", js,
             "escapeHtml function must exist for safe text rendering")
 
-    def test_multi_result_rendering_uses_safe_text(self):
-        """Assert against executable ESM renderer, never the classic facade."""
-        js = re.sub(r'(?m)^[ \t]*//[^\n]*$', '', self._read_renderer())
-        match = re.search(r'(?m)^export\s+function\s+renderMultiResults\([^)]*\)\s*\{', js)
-        self.assertIsNotNone(match, "ESM renderMultiResults owner must exist")
-        body = js[match.end():]
-        self.assertIn("titleDiv.textContent", body)
-        self.assertIn("tagSpan.textContent", body)
-        self.assertIn("strong.textContent = String(valueText)", body)
-        self.assertNotRegex(body, r'innerHTML\s*=\s*[^;]*task\.name')
+    def test_renderer_escapes_task_name_and_card_type(self):
+        """卡面渲染器必须转义任务名与卡类型标注。"""
+        renderer = self._read_renderer()
+        self.assertIn("escapeHtml(task.name)", renderer)
+        self.assertIn("escapeHtml(cardType)", renderer)
 
     def test_no_unsanitized_task_name_in_innerHTML(self):
         """Task names from API must not be spliced into unsanitized innerHTML."""
@@ -280,59 +206,6 @@ class FrontendMultiDrawContractTests(unittest.TestCase):
             # Check if escapeHtml is used
             if "escapeHtml" not in context:
                 self.fail(f"Potential unsafe innerHTML with task name: {context[:100]}")
-
-    # ------------------------------------------------------------------
-    # DOM ID linkage
-    # ------------------------------------------------------------------
-    def test_gacha_multi_result_ids_match_html(self):
-        """JS references to DOM IDs must match IDs defined in HTML."""
-        html_ids = set(re.findall(r'id=["\']([^"\']+)["\']', self._read_html()))
-        # AR03-G14: the multi-draw implementation now lives in the ESM owner.
-        js_sources = self._read() + "\n" + self._read_owner()
-        js_refs = set(re.findall(r'getElementById\(["\']([^"\']+)["\']\)', js_sources))
-        js_queries = set(re.findall(r'querySelector\(["\']#([^"\']+)["\']\)', js_sources))
-        all_js_ids = js_refs | js_queries
-
-        # Multi-related IDs that must exist
-        multi_ids = ["gachaMultiBtn", "gachaMultiCount", "gachaMultiResult", "gachaMultiSummary"]
-        for mid in multi_ids:
-            # Check if it's referenced in JS
-            if any(mid in js_id for js_id in all_js_ids):
-                self.assertIn(mid, html_ids,
-                    f"{mid} referenced in JS but not defined in HTML")
-
-    # ------------------------------------------------------------------
-    # Multi-draw count range 2..5
-    # ------------------------------------------------------------------
-    def test_multi_count_range_2_to_5(self):
-        """Count selector must support range 2-5."""
-        js = self._read_owner()
-        # Look for count validation
-        count_patterns = [
-            r'count\s*[><=!]+\s*[1-5]',     # count > 1, count <= 5
-            r'Math\.max\(\s*2\s*,\s*Math\.min\(\s*5\s*,',  # clamp 2..5
-            r'min\s*=\s*["\']?2["\']?',    # min="2" in HTML
-            r'max\s*=\s*["\']?5["\']?',    # max="5" in HTML
-        ]
-        found = any(re.search(p, js) for p in count_patterns)
-        # Also check HTML for select options
-        html = self._read_html()
-        html_has_2_5 = (
-            ("value=\"2\"" in html or "value='2'" in html) and
-            ("value=\"5\"" in html or "value='5'" in html)
-        )
-        self.assertTrue(found or html_has_2_5,
-            "Multi-draw count must support range 2..5")
-
-    # ------------------------------------------------------------------
-    # getGachaAvailableMinutes integration
-    # ------------------------------------------------------------------
-    def test_multi_draw_uses_getGachaAvailableMinutes(self):
-        """Multi-draw must use existing getGachaAvailableMinutes for budget."""
-        body = self._owner_body('drawGachaMulti')
-        if body:
-            self.assertIn("getGachaAvailableMinutes", body,
-                "Must use getGachaAvailableMinutes for budget validation")
 
 
 # ---------------------------------------------------------------------------

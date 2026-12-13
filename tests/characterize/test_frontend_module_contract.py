@@ -67,6 +67,30 @@ def _const_value(source: str, name: str) -> str | None:
     return match.group(1).strip()
 
 
+def _function_body(source: str, name: str) -> str:
+    """返回 ``(async) function <name>(...) { ... }`` 的函数体（含花括号）。
+
+    用于断言「classic 门面必须转发到 owner」与「门面体内不得有业务实现」。
+    """
+    match = re.search(
+        r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
+        source,
+    )
+    if not match:
+        return ""
+    start = match.end() - 1
+    depth = 0
+    for i in range(start, len(source)):
+        ch = source[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:i + 1]
+    return source[start:]
+
+
 def _run_node(script: str, timeout: int = 60) -> dict:
     """在 **合成** 环境里跑一段 Node 脚本，返回其 JSON 输出。
 
@@ -124,24 +148,15 @@ class FreeCardModuleContractTests(unittest.TestCase):
         self.assertIn("export function normalizeFreeCardInputs(", text)
 
     def test_classic_layer_no_longer_owns_free_card_business_logic(self):
-        """重锚：自由卡业务实现 **只有一份**（当前分层上成立）。
+        """FE-2 / #108 完成后：自由卡业务实现 **只有一份**（在 owner 里）。
 
-        原断言目标：classic ``app.js`` **不得** 保留自由卡业务实现
-        （第二份常量、第二份状态容器、第二份 API 调用点）。这条归
-        **FE-2**（#108/#110 自由卡迁移）所有，本批 **不可做**
-        （R-1 冻结 ``static/app.js`` 的 diff 必须为空）。
+        迁移前本条是「过渡态」断言（两份实现逐字一致）。FE-2 已把实现收敛到
+        `static/modules/free-card/index.js`，classic 层只剩同名薄门面，因此
+        按当时的「恢复条件」改回原断言：
 
-        重锚后的等价不变式（当前真实成立）：
-          ① 自由卡 owner 模块 **持有完整业务实现**（常量、状态容器、
-             API 调用点全在里面）⇒ 未来接线时是「删 classic 影子」，
-             不是「把实现搬进 owner」；
-          ② classic 层保留的同名函数是 **facade 形态**（薄壳），
-             而非第二份实现；
-          ③ 自由卡的关键常量词表在 owner 与 classic 两处 **逐字一致**
-             ⇒ 即使双份并存也不会语义漂移（这正是迁移前的过渡态）。
-
-        恢复条件：FE-2 完成迁移后，把本条改回「classic 层不得保留任何
-        自由卡状态容器 / 常量 / API 调用点」的原断言。
+          ① owner 持有完整业务实现（常量、状态容器、API 调用点）；
+          ② **classic 层不得再保留**这些常量（第二份实现已删除）；
+          ③ classic 层的同名函数必须是 **转发门面**（体内出现 owner 调用）。
         """
         code = _read(APP_JS)
         owner_text = _read(MODULES / "free-card" / "index.js")
@@ -154,7 +169,7 @@ class FreeCardModuleContractTests(unittest.TestCase):
         self.assertIn("var FREE_CARD_END_FORM_ID_PREFIX", owner_text)
         self.assertIn("/api/gacha/free-card/suggestion", owner_text)
 
-        # ② 两份实现的 **共享契约** 逐字一致（过渡态下不漂移）
+        # ② classic 层不再保留第二份常量（FE-2 收敛后必须全部消失）
         for const_name in (
             "FREE_CARD_MINUTES_OPTIONS",
             "FREE_CARD_DEFAULT_REASON",
@@ -162,18 +177,13 @@ class FreeCardModuleContractTests(unittest.TestCase):
             "FREE_CARD_FORM_ID_PREFIX",
             "FREE_CARD_END_FORM_ID_PREFIX",
         ):
-            classic_value = _const_value(code, const_name)
-            owner_value = _const_value(owner_text, const_name)
-            self.assertIsNotNone(classic_value, "app.js 缺少常量 " + const_name)
-            self.assertIsNotNone(owner_value, "owner 缺少常量 " + const_name)
-            self.assertEqual(
-                owner_value,
-                classic_value,
-                "常量 %s 在 classic 与 owner 两处必须逐字一致（过渡态不漂移）"
-                % const_name,
+            self.assertIsNone(
+                _const_value(code, const_name),
+                "static/app.js 不得再保留自由卡常量 " + const_name
+                + "（实现只在 owner 里）",
             )
 
-        # ③ owner 与 classic 覆盖 **同一组** 自由卡入口名（契约面一致）
+        # ③ owner 导出 **自由卡入口方法集**（转发目标存在）
         owner_methods = set(
             re.findall(r"^\s*(\w*[Ff]reeCard\w*):\s*\w+\s*,", owner_text, re.M)
         )
@@ -210,24 +220,15 @@ class FreeCardModuleContractTests(unittest.TestCase):
             )
 
     def test_facades_delegate_to_owner(self):
-        """重锚：facade 的 **契约面** 与 owner 一致，且当前是「迁移前过渡态」。
+        """FE-2 / #108 完成后：classic 层每个自由卡门面都必须 **转发** 到 owner。
 
-        原断言目标：classic 层每个自由卡 facade 的函数体内必须出现
-        ``owner.`` 调用（即 facade 已转发到 owner）。这条归 **FE-2**
-        （#108/#110）所有，本批 **不可做**（R-1 冻结 ``static/app.js``）。
+        迁移前本条记录的是「classic 尚未转发」的过渡事实。迁移已完成，因此
+        按当时的「恢复条件」改回原断言：每个 facade 体内必须出现 owner 调用
+        （`window.__freeCardOwner`），且不得再持有业务实现。
 
-        重锚后的等价不变式（当前真实成立）：
-          ① owner 模块导出 **完整的自由卡入口方法集** ⇒ 转发目标存在且
-             覆盖所有入口；
-          ② classic 层的 facade 名单与 owner 的方法集 **同名同集合**
-             ⇒ 迁移后可以「一一转发」而不必改调用点（inline handler 依赖
-             这些名字）；
-          ③ classic 层当前 **尚未** 转发（`owner.` 不在其体内）
-             ⇒ 这一条如实记录了「迁移尚未完成」的事实，
-             **不是**空洞断言。
-
-        恢复条件：FE-2 完成迁移后，把本条改回「facade 体内必须出现
-        ``owner.`` 调用」的原断言。
+        例外：`resolveDockFreeCardTaskId` / `openFreeCardEndFormFromDock`
+        是 Dock 侧适配函数（classic 计时/识别逻辑），仍属 classic 层；
+        它们不在此名单内。
         """
         code = _read(APP_JS)
         owner_text = _read(MODULES / "free-card" / "index.js")
@@ -239,7 +240,6 @@ class FreeCardModuleContractTests(unittest.TestCase):
         self.assertTrue(owner_methods, "自由卡 owner 必须导出入口方法集")
 
         # ② classic facade 名单中，**owner 覆盖的那部分**必须同名可转发
-        #    （classic 另有 Dock 侧适配函数，属 FE-2 待裁决的归属问题）
         classic_facades = set(
             re.findall(
                 r"^(?:async\s+)?function\s+(\w*[Ff]reeCard\w*)\s*\(", code, re.M
@@ -252,7 +252,7 @@ class FreeCardModuleContractTests(unittest.TestCase):
             "classic facade 与 owner 方法集必须存在交集（转发目标）",
         )
         # owner 覆盖的核心入口必须同时存在于两侧
-        for name in (
+        core = (
             "openFreeCardAcceptForm",
             "cancelFreeCardAcceptForm",
             "submitFreeCardAccept",
@@ -263,7 +263,8 @@ class FreeCardModuleContractTests(unittest.TestCase):
             "isFreeCardTask",
             "resolveFreeCardMinutes",
             "normalizeFreeCardInputs",
-        ):
+        )
+        for name in core:
             self.assertIn(name, owner_methods, "owner 缺少入口：" + name)
             self.assertIn(
                 name,
@@ -271,18 +272,26 @@ class FreeCardModuleContractTests(unittest.TestCase):
                 "classic 层丢失 facade（inline handler 依赖）：" + name,
             )
 
-        # ③ 迁移状态如实记录（当前未转发 ⇒ FE-2 待办）
-        pending = []
-        for name in sorted(classic_facades):
-            idx = code.index("function " + name + "(")
-            body = code[idx: idx + 2000]
-            if "owner." not in body:
-                pending.append(name)
-        self.assertTrue(
-            pending,
-            "自由卡 facade 尚未全部转发到 owner（FE-2 #108/#110 待办）—— "
-            "若本条失败，说明迁移已完成，应改写本断言为「facade 必须转发」",
-        )
+        # ③ 每个核心 facade 都必须转发到 owner（迁移已完成）
+        for name in core:
+            body = _function_body(code, name)
+            self.assertTrue(body, "classic 层缺少 facade 实现：" + name)
+            self.assertIn(
+                "window.__freeCardOwner",
+                body,
+                "classic 门面 " + name + "() 必须转发到 window.__freeCardOwner",
+            )
+            self.assertRegex(
+                body,
+                r"owner\.\w+\(",
+                "classic 门面 " + name + "() 必须调用 owner 的同名方法",
+            )
+            for forbidden in ("/api/", "FREE_CARD_", "createElement("):
+                self.assertNotIn(
+                    forbidden,
+                    body,
+                    "classic 门面 " + name + "() 不得含有业务实现（" + forbidden + "）",
+                )
 
     def test_free_card_owner_never_creates_second_timer(self):
         """自由卡 owner **绝不** 自建计时器 —— 一切经 timer owner。"""

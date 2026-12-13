@@ -487,7 +487,16 @@ const APP_JS_GLOBAL_WHITELIST = {
   // 这三条是 **真实存在** 的可写全局（不是「门禁误报」），此前未登记。
   '_renderLock': '渲染调度状态：renderTasks() 的重入锁（防重入 + 折叠重绘）',
   '_renderPending': '渲染调度状态：重入期间挂起的「需要再渲染一次」标记',
-  'unifiedGachaEventDelivery': '抽卡事件投递统计（sent/failed/pending/lastError）—— 诊断快照'
+
+  // --- FE-2 / #108（抽卡与自由卡收敛）：**删除** 1 条已腐化条目 ---
+  //
+  // `unifiedGachaEventDelivery` 迁移前是 app.js 里一个可被任意写入的全局对象。
+  // 收敛后投递统计（sent/failed/pending/lastError）**唯一** 归 gacha owner 的
+  // 闭包私有状态，app.js 只剩一个 **只读 getter**：
+  //     Object.defineProperty(window, 'unifiedGachaEventDelivery', { get: … })
+  // 该形态既不是 `window.X = …` 也不是顶层函数声明 ⇒ 门禁的 seen/declared
+  // 集合都收不到它，登记在此只会变成「条目已不存在」的腐化项。
+  // 语义没有丢：同名全局仍然可读，值来自 owner 的 getDeliverySnapshot()。
 };
 
 //: 白名单里的全局必须是 **纯 facade / 窄 setter / 只读 getter**，
