@@ -53,6 +53,11 @@ from server.services import free_task  # noqa: E402
 APP_JS = SOURCE_ROOT / "static" / "app.js"
 INDEX_HTML = SOURCE_ROOT / "src" / "index.html"
 
+# AR03-FE-2（#108）：自由卡的**唯一实现**已迁至 ESM owner；classic app.js 只
+# 保留同名薄门面。源码合同因此必须锚定 owner（否则「测的是门面壳子」）。
+FREE_CARD_JS = SOURCE_ROOT / "static" / "modules" / "free-card" / "index.js"
+CARD_RENDERER_JS = SOURCE_ROOT / "static" / "modules" / "gacha" / "card-renderer.js"
+
 #: 自由卡合法时长（唯一权威来自生产领域模块，本文件不另立一套）。
 LEGAL_FREE_MINUTES = tuple(free_task.FREE_TASK_MINUTES_OPTIONS)
 
@@ -502,6 +507,21 @@ const APP_JS = fs.readFileSync(process.env.SAL_APP_JS, 'utf8')
 // ESM 模块的真实磁盘根：app.js 用 '/static/...' 形式动态 import，
 // 这里把它映射回 <project>/static/...。
 const STATIC_ROOT = process.env.SAL_STATIC_ROOT;
+const FREE_CARD_JS = process.env.SAL_FREE_CARD_JS;
+const GACHA_JS = process.env.SAL_GACHA_JS;
+const GACHA_PRESENTATION_JS = process.env.SAL_GACHA_PRESENTATION_JS;
+const CARD_RENDERER_JS = process.env.SAL_CARD_RENDERER_JS;
+
+// 与 src/index.html 相同的 classic 启动顺序：core/* 先于 app.js。
+// 这样 app.js 里的 ``api`` / ``toast`` / ``escapeHtml`` 委托目标都真实存在
+// （它们已迁移到 core/，classic 层只剩纯委托 —— 不装载 core 就会 ReferenceError）。
+const CORE_SCRIPTS = [
+  process.env.SAL_CORE_API,
+  process.env.SAL_CORE_XSS,
+  process.env.SAL_CORE_MODAL,
+  process.env.SAL_CORE_TOAST,
+  process.env.SAL_CORE_UI
+];
 
 // ---------------------------------------------------------------- DOM mock
 class FakeClassList {
@@ -892,10 +912,98 @@ if (typeof vm.SourceTextModule !== 'function') {
   throw new Error('vm.SourceTextModule is unavailable: node needs --experimental-vm-modules');
 }
 
+// classic core 脚本（顺序与 src/index.html 一致）：app.js 的 api / toast /
+// escapeHtml 已是 **纯委托**，所以必须先装载它们的唯一实现。
+for (const corePath of CORE_SCRIPTS) {
+  if (!corePath) continue;
+  vm.runInContext(fs.readFileSync(corePath, 'utf8'), ctx, {
+    filename: path.basename(corePath)
+  });
+}
+
+// `vm.SourceTextModule` 求值后导出在 `module.namespace`（不是 module 本身）。
+async function importEsm(absPath) {
+  const mod = await evaluateEsmModule(createEsmModule(absPath));
+  return mod.namespace;
+}
+
 vm.runInContext(APP_JS, ctx, {
   filename: 'app.js',
   importModuleDynamically: importModuleDynamically
 });
+
+// ---------------------------------------------------------------- 装配根
+// AR03-FE-2（#108）：抽卡 / 自由卡 / 卡面渲染器的**唯一实现**在 ESM owner 里，
+// 由 `static/app.entry.js` 创建唯一实例并挂到 window。本 harness 复刻那条
+// **真实接线**（同样的注入项、同样的入口名），因此这里跑的是生产形态，
+// 而不是测试自建的第二套实现。
+async function bootstrapOwners() {
+  const freeCardModule = await importEsm(FREE_CARD_JS);
+  const gachaModule = await importEsm(GACHA_JS);
+  const rendererModule = await importEsm(CARD_RENDERER_JS);
+  const presentationModule = await importEsm(GACHA_PRESENTATION_JS);
+  const w = sandbox;
+
+  const cardRenderer = rendererModule.createCardRenderer({
+    documentRef: dom,
+    escapeHtml: w.escapeHtml,
+    normalizeCardType: w.normalizeCardType,
+    cardTypeLabel: w.cardTypeLabel,
+    resolveTaskCardTheme: w.resolveTaskCardTheme,
+    resolveFreeCardMinutes: w.resolveFreeCardMinutes,
+    cacheCardActions: w._setDrawnCardActionsCache
+  });
+  Object.defineProperty(w, '__cardRenderer', {
+    get: function () { return cardRenderer; },
+    configurable: true
+  });
+
+  const gachaOwner = gachaModule.createGachaOwner({
+    documentRef: dom,
+    api: w.api,
+    toast: w.toast,
+    showModal: w.showModal,
+    closeModal: w.closeModal,
+    WARM_MESSAGES: w.WARM_MESSAGES,
+    renderDrawnCard: cardRenderer.renderDrawnCard,
+    playCardFlyAnimation: cardRenderer.playCardFlyAnimation,
+    refreshGachaStats: function () { return presentationModule.refreshGachaStats(w.api); },
+    updateDiscardPileVisual: function () { return presentationModule.updateDiscardPileVisual(w.api); },
+    _timerSnapshot: w._timerSnapshot,
+    _timerRunning: w._timerRunning,
+    setCurrentDrawnTask: w._setCurrentDrawnTask,
+    setMultiDrawResults: w._setMultiDrawResults
+  });
+  Object.defineProperty(w, '__gachaOwner', {
+    get: function () { return gachaOwner; },
+    configurable: true
+  });
+
+  const freeCardOwner = freeCardModule.createFreeCardOwner({
+    api: w.api,
+    toast: w.toast,
+    escapeHtml: w.escapeHtml,
+    normalizeCardType: w.normalizeCardType,
+    documentRef: dom,
+    getDrawnTask: w.findDrawnTask,
+    getTimerOwner: w._getTimerOwner,
+    timerSnapshot: w._timerSnapshot,
+    refreshTimerViews: w._refreshTimerViews,
+    startInlineTimer: w.startInlineTimer,
+    getActionsCache: w._getDrawnCardActionsCache,
+    setActionsCache: w._setDrawnCardActionsCache,
+    onReturnToGacha: w.returnToUnifiedGachaAfterFreeCard
+  });
+  Object.defineProperty(w, '__freeCardOwner', {
+    get: function () { return freeCardOwner; },
+    configurable: true
+  });
+
+  // `#gachaBtn` 的唯一一次绑定 + 标签 / 精力 / 卡池监听（与 entry 一致）。
+  gachaOwner.bindDrawButton();
+  gachaOwner.init();
+}
+await bootstrapOwners();
 
 const app = sandbox;
 const results = { ok: true };
@@ -969,6 +1077,17 @@ class _SandboxRunner:
         env["SAL_APP_JS"] = str(APP_JS)
         env["SAL_INDEX_HTML"] = str(INDEX_HTML)
         env["SAL_STATIC_ROOT"] = str(SOURCE_ROOT / "static")
+        env["SAL_FREE_CARD_JS"] = str(FREE_CARD_JS)
+        env["SAL_GACHA_JS"] = str(SOURCE_ROOT / "static" / "modules" / "gacha" / "index.js")
+        env["SAL_GACHA_PRESENTATION_JS"] = str(
+            SOURCE_ROOT / "static" / "modules" / "gacha" / "presentation.js"
+        )
+        env["SAL_CARD_RENDERER_JS"] = str(CARD_RENDERER_JS)
+        env["SAL_CORE_API"] = str(SOURCE_ROOT / "static" / "core" / "api.js")
+        env["SAL_CORE_XSS"] = str(SOURCE_ROOT / "static" / "core" / "ui" / "xss.js")
+        env["SAL_CORE_MODAL"] = str(SOURCE_ROOT / "static" / "core" / "ui" / "modal.js")
+        env["SAL_CORE_TOAST"] = str(SOURCE_ROOT / "static" / "core" / "ui" / "toast.js")
+        env["SAL_CORE_UI"] = str(SOURCE_ROOT / "static" / "core" / "ui.js")
         env["SAL_SNIPPET"] = snippet
         env["NODE_OPTIONS"] = ""
         # ESM timer owner 必须用 vm.SourceTextModule 加载进 **同一个** vm
@@ -1015,11 +1134,13 @@ class _SandboxCase(unittest.TestCase):
     #: 挂载一张已抽出的自由卡到 DOM（与 ``renderDrawnCard`` 的真实路径一致）。
     _MOUNT = """
         const task = %s;
-        app._currentDrawnTask = task;
+        const gachaOwner = app.__gachaOwner;
+        // 通过 owner 的窄 setter 写回 classic 缓存（生产路径同样如此）。
+        gachaOwner.resetCurrentCard();
+        app._setCurrentDrawnTask(task);
         app.allTasks = [task];
-        app.gachaState = app.gachaState || {};
-        app.gachaState.canReplace = false;
-        const stage = app.renderDrawnCard(task, 0);
+        // 自由卡不可换卡（`canReplace=false`）：渲染器第三参显式传入。
+        const stage = app.renderDrawnCard(task, 0, false);
         const result = dom.getElementById('gachaResult');
         result.innerHTML = '';
         result.appendChild(stage);
@@ -1174,36 +1295,44 @@ class TimerOwnerEsmHarnessTests(_SandboxCase):
 # B1. 静态源码合同（不执行）
 # ---------------------------------------------------------------------------
 class FreeCardAcceptSourceContractTests(unittest.TestCase):
-    """``static/app.js`` 的静态形状检查。"""
+    """自由卡接受的静态形状检查（锚定 **唯一实现**）。
+
+    AR03-FE-2（#108）：实现归 ESM owner（``free-card/index.js``）与卡面渲染器
+    （``gacha/card-renderer.js``）；classic ``static/app.js`` 只剩同名薄门面
+    ⇒ 断言必须打在接受路径的**实现**上，而不是门面壳子。
+    """
 
     @classmethod
     def setUpClass(cls):
         cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.owner = FREE_CARD_JS.read_text(encoding="utf-8")
+        cls.renderer = CARD_RENDERER_JS.read_text(encoding="utf-8")
 
     def test_accept_task_is_a_known_feedback_event_type(self):
         """``accept_task`` 必须是服务端已知事件类型。"""
         self.assertIn("accept_task", feedback_service.TASK_FEEDBACK_EVENT_TYPES)
 
     def test_free_card_primary_action_is_accept_label(self):
-        self.assertIn("接受自由卡", self.js)
+        """卡面主操作必须写作「接受自由卡」（渲染器是卡面的唯一实现）。"""
+        self.assertIn("接受自由卡", self.renderer)
 
     def test_free_card_form_uses_dom_value_not_inline_js(self):
         """活动 / 理由必须通过 DOM value 读取，不拼进 inline JS。"""
-        self.assertIn(".value", self.js)
+        self.assertIn(".value", self.owner)
         # 用户输入绝不进入 onclick / innerHTML 字符串拼接。
-        self.assertNotIn("onclick=\"submitFreeCardAccept(' +", self.js)
-        self.assertNotIn("onclick=\"openFreeCardAcceptForm(' +", self.js)
+        self.assertNotIn("onclick=\"submitFreeCardAccept(' +", self.owner)
+        self.assertNotIn("onclick=\"openFreeCardAcceptForm(' +", self.owner)
 
     def test_free_card_reminder_text_is_present(self):
         self.assertIn(
             "开始后请同时为手机手动设置计时器；网页计时不应替代手机提醒。",
-            self.js,
+            self.owner,
         )
 
     def test_free_card_default_reason_is_exact(self):
         self.assertIn(
             "var FREE_CARD_DEFAULT_REASON = '没有什么理由，我就是想。';",
-            self.js,
+            self.owner,
         )
 
     def test_free_card_never_falls_back_to_estimated_time(self):
@@ -1216,22 +1345,22 @@ class FreeCardAcceptSourceContractTests(unittest.TestCase):
 
     def _function_body(self, name: str) -> str:
         m = re.search(
-            r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
-            self.js,
+            r"(?:export\s+)?(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
+            self.owner,
         )
         if not m:
             return ""
         start = m.end() - 1
         depth = 0
-        for i in range(start, len(self.js)):
-            ch = self.js[i]
+        for i in range(start, len(self.owner)):
+            ch = self.owner[i]
             if ch == "{":
                 depth += 1
             elif ch == "}":
                 depth -= 1
                 if depth == 0:
-                    return self.js[start:i + 1]
-        return self.js[start:]
+                    return self.owner[start:i + 1]
+        return self.owner[start:]
 
 
 # ---------------------------------------------------------------------------
@@ -1860,17 +1989,30 @@ def _extract_function_body(js: str, name: str) -> str:
 
 
 class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
-    """``static/app.js`` 的 G03 静态形状检查（不执行）。"""
+    """G03 静态形状检查（不执行）。
+
+    AR03-FE-2（#108）：结束反馈的**唯一实现**在 ``free-card/index.js``；
+    Dock 分流（``resolveDockFreeCardTaskId`` / ``openFreeCardEndFormFromDock`` /
+    ``stopTimerFromDock``）属 classic 的页面编排，仍在 ``static/app.js``。
+    两类断言各自锚定**实现所在文件**，绝不用门面壳子冒充实现。
+    """
 
     @classmethod
     def setUpClass(cls):
         cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.owner = FREE_CARD_JS.read_text(encoding="utf-8")
+
+    def _owner_body(self, name):
+        return _extract_function_body(self.owner, name)
 
     def test_end_feedback_functions_exist(self):
+        """结束反馈实现归 owner；Dock 分流编排归 classic。"""
+        for name in ("openFreeCardEndForm", "submitFreeCardEnd", "cancelFreeCardEndForm"):
+            self.assertTrue(
+                self._owner_body(name),
+                f"{name} must exist in static/modules/free-card/index.js",
+            )
         for name in (
-            "openFreeCardEndForm",
-            "submitFreeCardEnd",
-            "cancelFreeCardEndForm",
             "returnToUnifiedGachaAfterFreeCard",
             "resolveDockFreeCardTaskId",
             "openFreeCardEndFormFromDock",
@@ -1935,10 +2077,13 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
             "openFreeCardEndForm",
             "submitFreeCardEnd",
             "cancelFreeCardEndForm",
-            "returnToUnifiedGachaAfterFreeCard",
         ):
-            body = _extract_function_body(self.js, name)
+            body = self._owner_body(name)
             used.update(re.findall(r"['\"](/api/[^'\"]*)['\"]", body))
+        used.update(re.findall(
+            r"['\"](/api/[^'\"]*)['\"]",
+            _extract_function_body(self.js, "returnToUnifiedGachaAfterFreeCard"),
+        ))
         self.assertTrue(used, "the G03 functions must reference existing endpoints")
         for url in used:
             self.assertTrue(
@@ -1948,7 +2093,7 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
 
     def test_end_feedback_uses_only_known_event_types(self):
         """只使用服务端已注册的 event_type / reason_category。"""
-        body = _extract_function_body(self.js, "submitFreeCardEnd")
+        body = self._owner_body("submitFreeCardEnd")
         self.assertTrue(body, "submitFreeCardEnd must exist")
         used_events = set(re.findall(r"eventType\s*=\s*'([a-z_]+)'", body))
         self.assertTrue(used_events, "submitFreeCardEnd must select an event_type")
@@ -1970,13 +2115,13 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
 
     def test_end_feedback_note_carries_the_activity(self):
         """实际活动必须进入既有 note 字段（可读、兼容的 JSON）。"""
-        body = _extract_function_body(self.js, "submitFreeCardEnd")
+        body = self._owner_body("submitFreeCardEnd")
         self.assertIn("note", body, "submitFreeCardEnd must write the note field")
         self.assertIn("activity", body, "the note must carry the actual activity")
 
     def test_end_feedback_does_not_autopick_smooth(self):
         """绝不自动替用户选择"顺利"（默认两者都不选中）。"""
-        body = _extract_function_body(self.js, "openFreeCardEndForm")
+        body = self._owner_body("openFreeCardEndForm")
         # 渲染路径（单选创建 → 第一次 click 监听器之前）**不得** 触碰
         # ``.checked``：绝不预选任何一项。
         marker = "smoothInput.addEventListener('click'"
@@ -1988,7 +2133,7 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
             "no outcome may be pre-selected when the form is rendered",
         )
         # 提交时必须要求用户明确选择（默认空，绝不预填"顺利"）。
-        submit_body = _extract_function_body(self.js, "submitFreeCardEnd")
+        submit_body = self._owner_body("submitFreeCardEnd")
         default_part = submit_body.split("if (!outcome)")[0]
         self.assertIn("var outcome = '';", default_part, "the outcome must start empty")
         # 任何把 outcome 设成 'smooth' 的地方都 **必须** 由用户的
@@ -2132,7 +2277,7 @@ class FreeCardEndFeedbackBehaviourTests(_SandboxCase):
               (c) => c.method === 'POST' && c.url === '/api/timer/complete' && c.responseOk
             ).map((c) => c.body);
             results.gachaHtml = dom.getElementById('gachaResult').innerHTML;
-            results.currentTaskId = app.gachaState.currentTaskId;
+            results.currentTaskId = app.__gachaOwner.getStateSnapshot().currentTaskId;
             results.timerState = timerState();
             """
         )

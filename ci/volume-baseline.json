@@ -3,15 +3,18 @@
   "note": "体量上限的单一权威。只许降不许升：当前值必须 <= origin/main 上的值（脚本用 git show origin/main:ci/volume-baseline.json 比对）。sourceCommit 记录本组值的来源 commit，仅作人工核对用，不参与判定。",
   "sourceCommit": "bfcaa3c",
   "metrics": {
-    "codeLines": { "js": "//", "py": "#" },
+    "codeLines": {
+      "js": "//",
+      "py": "#"
+    },
     "totalLines": {},
     "bytes": {}
   },
   "limits": {
     "static/app.js": {
-      "codeLines": 2746,
-      "totalLines": 3659,
-      "bytes": 157271
+      "codeLines": 1895,
+      "totalLines": 2594,
+      "bytes": 107488
     },
     "server/backend_api.py": {
       "codeLines": 2178,
@@ -24,64 +27,15 @@
       "name": "resolveFreeCardMinutes",
       "app": "static/app.js",
       "owner": "static/modules/free-card/index.js",
-      "reason": "app.js 侧是自由卡域的分钟数归一化实现（L1151），owner 侧是同一逻辑的 owner 版本（L57）。属同一业务域的两份实现，随 FE-2（#108）拆分 free-card/ 时整体迁出，届时本条自动消失。",
-      "expiresIn": "FE-2"
+      "reason": "app.js 侧是薄 classic 门面（转发 window.__freeCardOwner.resolveFreeCardMinutes）；owner 侧是唯一实现（L60 起）。同名但不是重复实现，随 FE-6 清理经典门面。",
+      "expiresIn": "FE-6"
     },
     {
       "name": "normalizeFreeCardInputs",
       "app": "static/app.js",
       "owner": "static/modules/free-card/index.js",
-      "reason": "app.js 侧是自由卡输入归一化实现（L1181），owner 侧是等价实现（L73）。随 FE-2（#108）自由卡域整体迁出，届时本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "FREE_CARD_MINUTES_OPTIONS",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "自由卡可选分钟数组（app.js L1140 / owner L42）。业务常量随自由卡域迁出，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "FREE_CARD_DEFAULT_REASON",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "自由卡默认理由文案（app.js L1141 / owner L43）。业务常量随自由卡域迁出，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "FREE_CARD_MAX_ACTIVITY_LENGTH",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "自由卡活动文本长度上限（app.js L1142 / owner L44）。业务常量随自由卡域迁出，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "FREE_CARD_FORM_ID_PREFIX",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "自由卡表单 id 前缀（app.js L1144 / owner L47）。业务常量随自由卡域迁出，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "FREE_CARD_END_FORM_ID_PREFIX",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "自由卡结束反馈表单 id 前缀（app.js L1583 / owner L50）。业务常量随自由卡域迁出，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "UNIFIED_GACHA_EVENT_SOURCE",
-      "app": "static/app.js",
-      "owner": "static/modules/gacha/index.js",
-      "reason": "抽卡事件埋点来源常量（app.js L169 / owner L72）。抽卡域迁出后，app.js 侧不再需要该常量，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
-    },
-    {
-      "name": "UNIFIED_GACHA_EVENT_SCHEMA_VERSION",
-      "app": "static/app.js",
-      "owner": "static/modules/gacha/index.js",
-      "reason": "抽卡事件 schema 版本常量（app.js L170 / owner L73）。抽卡域迁出后 app.js 侧不再需要，FE-2（#108）后本条自动消失。",
-      "expiresIn": "FE-2"
+      "reason": "app.js 侧是薄 classic 门面（转发 window.__freeCardOwner.normalizeFreeCardInputs）；owner 侧是唯一实现（L72）。同名但不是重复实现，随 FE-6 清理经典门面。",
+      "expiresIn": "FE-6"
     },
     {
       "name": "refreshGachaStats",
@@ -132,7 +86,7 @@
     "note": "引入期只观测不拦。观测行用 [volume-observe] 前缀打印，不进入棘轮失败集合。",
     "files": {
       "static/modules/free-card/index.js": 776,
-      "static/modules/gacha/index.js": 609,
+      "static/modules/gacha/index.js": 501,
       "static/modules/tasks/lifecycle.js": 485,
       "static/modules/timer/index.js": 321,
       "static/modules/prompts/index.js": 318,

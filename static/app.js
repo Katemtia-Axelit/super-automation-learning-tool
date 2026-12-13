@@ -11,7 +11,7 @@ window.onerror = function (m, s, l) {
 // AR03-FE-G04（批次 C-2）：``api`` 的 **唯一权威** 是
 // ``static/core/api.js``（``SAL.core.api``）。本文件只保留 **纯委托** 的
 // 全局名 —— classic 层、``src/index.html`` 的 inline handler 与
-// ``static/modules/*`` 都依赖这个全局名。
+// ``static/modules/`` 下的各 ESM owner 都依赖这个全局名。
 //
 // 委托 **不得** 改变可观察行为：``core/api.js`` 的实现与迁移前逐字等价
 // （同样的 headers、同样的 JSON 解析容错、同样的错误消息优先级）。
@@ -21,7 +21,7 @@ async function api(url, opts) {
 }
 
 // ============ UI HELPERS ============
-// AR03-FE-G04（批次 C-2）：4 个 UI helper 的 **唯一权威** 在 ``static/core/ui/*``：
+// AR03-FE-G04（批次 C-2）：4 个 UI helper 的 **唯一权威** 在 ``static/core/ui/`` 目录下：
 //   * ``toast``      → ``SAL.core.ui.toast``（``core/ui/toast.js``）
 //   * ``showModal``  → ``SAL.core.ui.modal.show``（``core/ui/modal.js``）
 //   * ``closeModal`` → ``SAL.core.ui.modal.close``（``core/ui/modal.js``）
@@ -157,154 +157,85 @@ function getTaskFeedbackContext(taskId) {
   };
 }
 
-// ============ M02-S03-G02-W03：统一抽卡行为事件上报 =============
+// ============ M02-S03-G02-W03：统一抽卡行为事件上报（薄门面，FE-2 / #108）=============
 // 合同（LT_M02_S03_G02）：本 W03 **只** 覆盖"抽卡 / 展示 / 帮我选 / 换卡"。
 // - 复用既有 POST /api/task-feedback（后端 server/services/feedback.py 已验收）；
 // - note = {schema_version:1, event_id, session_id, source:'unified_gacha', context:{...}}
 // - 只记录 **真实** 发生的事：真实 task_id、真实 session/event id、真实参数；
-//   绝不虚构时间、完成状态或用户文本（计时/弃牌那 6 个类型留给后续 W04）。
+//   绝不虚构时间、完成状态或用户文本。
 // - 失败必须 **可见**（toast 提示"未送达"），绝不谎称已保存；
 // - 发送是 fire-and-forget：**不 await、不阻塞**用户主操作，也不伪造成功。
+//
+// **唯一实现**是 `static/modules/gacha/index.js` 里 owner 的闭包（session id /
+// event 序号 / card_shown 去重表 / delivery 统计全部是它的私有状态）。
+// 本节只保留同名无状态门面：`showPage` 离页结束 session 等既有调用点依赖它们。
 
-var UNIFIED_GACHA_EVENT_SOURCE = 'unified_gacha';
-var UNIFIED_GACHA_EVENT_SCHEMA_VERSION = 1;
-
-// 本轮抽卡 session：新的 draw / multi / care 开启新 session；
-// 同一条连续换卡链 **沿用** 同一个 session；离开抽卡页即结束。
-var _unifiedGachaSessionId = null;
-// 事件序号：保证同一页面生命周期内 event_id 互不相同。
-var _unifiedGachaEventSeq = 0;
-// 未送达状态（可复用）：成功 / 失败 / 在途计数 + 最近一次错误 + 可重放的载荷。
-// lastFailed 保留 **原 event_id**，所以重发同一个行为仍然是同一个 id（后端幂等）。
-var _unifiedGachaEventDelivery = {
-  sent: 0,
-  failed: 0,
-  pending: 0,
-  lastError: null,
-  lastFailed: null
-};
-window.unifiedGachaEventDelivery = _unifiedGachaEventDelivery;
-
-// 生成一个真实的 event_id（非空字符串、无控制字符、长度 < 128）。
-function newUnifiedGachaEventId(prefix) {
-  _unifiedGachaEventSeq += 1;
-  return String(prefix || 'evt') + '-' + Date.now().toString(36) +
-    '-' + _unifiedGachaEventSeq.toString(36) +
-    '-' + Math.random().toString(36).slice(2, 10);
+function getUnifiedGachaSessionId() {
+  var owner = window.__gachaOwner;
+  return owner ? owner.getUnifiedGachaSessionId() : null;
 }
 
-// 一次 **真实用户动作** 的标识（一次点击 = 一个 action id）。
-// 同一动作派生出的多个事件（card_drawn / card_shown …）共用它，
-// 因此重发该动作时 event_id 保持不变（后端按 event_id 幂等）。
+function beginUnifiedGachaSession() {
+  var owner = window.__gachaOwner;
+  return owner ? owner.beginUnifiedGachaSession() : null;
+}
+
+function endUnifiedGachaSession() {
+  var owner = window.__gachaOwner;
+  if (owner) owner.endUnifiedGachaSession();
+}
+
+function newUnifiedGachaEventId(prefix) {
+  var owner = window.__gachaOwner;
+  if (owner) return owner.newUnifiedGachaEventId(prefix);
+  return String(prefix || 'evt') + '-' + Date.now().toString(36);
+}
+
 function newUnifiedGachaActionId(kind) {
+  var owner = window.__gachaOwner;
+  if (owner) return owner.newUnifiedGachaActionId(kind);
   return newUnifiedGachaEventId('act-' + (kind || 'draw'));
 }
 
-// 由 action id 派生出某类事件的稳定 event_id。
 function unifiedGachaEventId(actionId, eventType, taskId) {
+  var owner = window.__gachaOwner;
+  if (owner) return owner.unifiedGachaEventId(actionId, eventType, taskId);
   var id = String(actionId) + ':' + String(eventType);
   if (taskId !== undefined && taskId !== null) id += ':' + String(taskId);
   return id;
 }
 
-// 卡片 **真正渲染进结果区** 后记录 card_shown。
-// 去重键 = session + task + 展示面（surface）+ 动作（action）：
-// 同一动作内的重复渲染不会造成事件洪水；不同展示面（连抽列表 vs 激活到主卡位）
-// 与换牌链上再次出现的同一张卡，都是各自真实的"展示"时刻，分别记一条。
-var _unifiedGachaShownKeys = {};
-function reportUnifiedGachaCardShown(taskId, context, actionId) {
-  var tid = unifiedGachaTaskId(taskId);
-  if (tid === null) return Promise.resolve({ ok: false, error: 'invalid task_id' });
-  var surface = (context && context.surface) ? String(context.surface) : 'default';
-  var action = actionId || ('shown-' + tid);
-  var key = getUnifiedGachaSessionId() + '#' + tid + '#' + surface + '#' + action;
-  if (_unifiedGachaShownKeys[key]) {
-    return Promise.resolve({ ok: true, duplicate: true, skipped: true });
-  }
-  _unifiedGachaShownKeys[key] = true;
-  return sendUnifiedGachaEvent('card_shown', tid, context,
-    unifiedGachaEventId(action, 'card_shown', tid));
-}
-
-// 开启新 session（一次新的抽卡动作）。
-function beginUnifiedGachaSession() {
-  _unifiedGachaEventSeq += 1;
-  _unifiedGachaSessionId = 'sess-' + Date.now().toString(36) +
-    '-' + _unifiedGachaEventSeq.toString(36) +
-    '-' + Math.random().toString(36).slice(2, 8);
-  // 新 session → card_shown 去重表重置。
-  _unifiedGachaShownKeys = {};
-  return _unifiedGachaSessionId;
-}
-
-// 结束 session（离开抽卡页）。
-function endUnifiedGachaSession() {
-  _unifiedGachaSessionId = null;
-}
-
-// 取当前 session id；没有就开一个（保证 session_id 永远非空）。
-function getUnifiedGachaSessionId() {
-  if (!_unifiedGachaSessionId) beginUnifiedGachaSession();
-  return _unifiedGachaSessionId;
-}
-
-// 严格取正整数 task id；不是正整数返回 null（绝不伪造 id）。
 function unifiedGachaTaskId(value) {
-  var n = (typeof value === 'number') ? value : Number(value);
-  if (!isFinite(n) || Math.floor(n) !== n || n <= 0) return null;
-  return n;
+  var owner = window.__gachaOwner;
+  if (owner) return owner.unifiedGachaTaskId(value);
+  return null;
 }
 
-// 发送一条统一抽卡行为事件。
-// eventType ∈ {card_drawn, card_shown, help_me_choose, card_replaced}
-// context  只放 **真实已知** 的实际参数。
-// eventId  由调用方在"用户动作发生的那一刻"生成一次；同一动作重发用同一个
-//           id（后端按 event_id 幂等）。
 function sendUnifiedGachaEvent(eventType, taskId, context, eventId) {
-  var tid = unifiedGachaTaskId(taskId);
-  if (tid === null) {
-    // 没有真实 task id → 绝不发送，也绝不谎称成功。
-    return Promise.resolve({ ok: false, error: 'invalid task_id' });
-  }
-  var eid = eventId || newUnifiedGachaEventId(eventType);
-  var note = {
-    schema_version: UNIFIED_GACHA_EVENT_SCHEMA_VERSION,
-    event_id: eid,
-    session_id: getUnifiedGachaSessionId(),
-    source: UNIFIED_GACHA_EVENT_SOURCE,
-    context: (context && typeof context === 'object') ? context : {}
-  };
-  _unifiedGachaEventDelivery.pending += 1;
-  var payload = {
-    task_id: tid,
-    event_type: eventType,
-    reason_category: 'other',
-    note: JSON.stringify(note)
-  };
-  return api('/api/task-feedback', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  }).then(function (res) {
-    _unifiedGachaEventDelivery.pending -= 1;
-    _unifiedGachaEventDelivery.sent += 1;
-    _unifiedGachaEventDelivery.lastFailed = null;
-    return {
-      ok: true,
-      id: res && res.id,
-      status: res && res.status,
-      duplicate: !!(res && res.duplicate)
-    };
-  }).catch(function (e) {
-    _unifiedGachaEventDelivery.pending -= 1;
-    _unifiedGachaEventDelivery.failed += 1;
-    _unifiedGachaEventDelivery.lastError = (e && e.message) ? e.message : '未知错误';
-    // 保留未送达载荷（供重试；event_id 不变）。
-    _unifiedGachaEventDelivery.lastFailed = payload;
-    // 可见的失败提示：没送达就说没送达，绝不谎称保存成功。
-    toast('行为记录未送达（' + _unifiedGachaEventDelivery.lastError + '）', 'err');
-    return { ok: false, error: e };
-  });
+  var owner = window.__gachaOwner;
+  if (!owner) return Promise.resolve({ ok: false, error: '抽卡模块尚未就绪' });
+  return owner.sendUnifiedGachaEvent(eventType, taskId, context, eventId);
 }
+
+function reportUnifiedGachaCardShown(taskId, context, actionId) {
+  var owner = window.__gachaOwner;
+  if (!owner) return Promise.resolve({ ok: false, error: '抽卡模块尚未就绪' });
+  return owner.reportUnifiedGachaCardShown(taskId, context, actionId);
+}
+
+// 只读诊断快照：投递统计（sent/failed/pending/lastError）由 owner 唯一持有。
+// `window.unifiedGachaEventDelivery` 保持同名，但改成**只读 getter**
+// （迁移前是一个可被任意写入的全局对象）。
+Object.defineProperty(window, 'unifiedGachaEventDelivery', {
+  get: function () {
+    var owner = window.__gachaOwner;
+    if (owner && typeof owner.getDeliverySnapshot === 'function') {
+      return owner.getDeliverySnapshot();
+    }
+    return { sent: 0, failed: 0, pending: 0, lastError: null, lastFailed: null };
+  },
+  configurable: true
+});
 
 // ============ 页面切换 ============
 function showPage(id) {
@@ -536,64 +467,74 @@ function buildTaskCardHtml(task, opts) {
     buildTaskCardBodyHtml(task, opts) + '</div>';
 }
 
-// ============ 抽卡 ============
-// M02-S03-G01-W04：连续换卡链。
-//   replacedTaskIds    —— 本链 **已成功换掉** 的 task id（去重数组）。
-//   allowRepeatReplaced —— 开关 A 的状态（新链默认关闭，链内保持用户选择）。
-// 链的结束点是 开始/接受卡片、跳过/拒绝、重新抽卡、离开抽卡页（showPage）。
-// hide_today（开关 B）只作用于本次被换掉的卡，每次打开表单默认不勾选，
-// 因此 **不** 存进 gachaState，而是每次从表单读取。
-var gachaState = { energy: 'medium', pool: 'fragment', canReplace: true, replacedTaskId: null, replacedTaskIds: [], allowRepeatReplaced: false, feedbackMood: 3, currentTaskId: null, selectedTag: '' };
-var isDrawing = false;
+// ============ 抽卡（薄门面，FE-2 / #108）============
+// 抽卡域的唯一实现是 `static/modules/gacha/index.js` 的 `createGachaOwner`，
+// 由 `static/app.entry.js` 创建**唯一**实例并挂到 `window.__gachaOwner`。
+// 本文件只保留：① 同名的无状态转发门面（inline handler 与既有调用点依赖
+// 这些名字）；② `#gachaBtn` 的 **classic 阶段占位状态**（disabled + loading，
+// **不注册任何 listener** —— 绑定权唯一归 owner）。
+//
+// 换卡链状态（replacedTaskIds / allowRepeatReplaced / replacedTaskId）与
+// energy / pool / canReplace / selectedTag 全部是 owner 的闭包私有状态，
+// classic 层**不留第二份**（迁移前这里的 `gachaState` 已删除）。
 
-// 结束本链：清空已换掉的卡并恢复开关 A 的默认（关闭）状态。
+// 反馈表单的当前心情：属 **反馈域** 本地状态，不属抽卡域
+// （历史原因曾寄居在 _feedbackMood）。
+var _feedbackMood = 3;
+
+// 结束本链 —— 转发到唯一 owner。
 function resetReplaceChain() {
-  if (typeof gachaState !== 'object' || !gachaState) return;
-  gachaState.replacedTaskIds = [];
-  gachaState.allowRepeatReplaced = false;
-  gachaState.replacedTaskId = null;
+  var owner = window.__gachaOwner;
+  if (owner && typeof owner.resetReplaceChain === 'function') {
+    return owner.resetReplaceChain();
+  }
 }
 window.resetReplaceChain = resetReplaceChain;
 
-// 初始化：加载标签到抽卡选择框
-async function initGachaTagSelect() {
-  var sel = document.getElementById('gachaTagSelect');
-  if (!sel) return;
-  sel.innerHTML = '<option value="">不限</option>';
-  try {
-    var tags = await api('/api/tags');
-    tags.forEach(function (t) {
-      var opt = document.createElement('option');
-      opt.value = t.name;
-      opt.textContent = t.name + ' (' + t.task_count + ')';
-      sel.appendChild(opt);
-    });
-  } catch (e) { /* ignore */ }
-}
-initGachaTagSelect();
+// classic 阶段占位：按钮不可点 + 可见「抽卡模块加载中」+ aria-disabled。
+// owner 在 deferred `app.entry.js` 里完成**唯一一次** click 绑定后才启用。
+// 这里**绝不**注册 listener（否则会出现可点但无响应、或双重绑定的白点）。
+//
+// 可见 loading 由两件东西组成（都不进 HTML 文件，纯 classic 层运行时创建）：
+//   1. 按钮内图标换成 spinner（`data-orig-icon` 记住原类名，由 owner 恢复）；
+//   2. 按钮下方一行小字 `#gachaBtnLoadingHint`（owner 绑定成功后移除）。
+// 为什么需要第 2 项：`.gacha-main-btn` 是 64px 圆形图标按钮，塞不下文案；
+// 只换 spinner 无法让「抽卡模块加载中」**可见**，也无法被冒烟断言读到。
+(function gateGachaButtonUntilOwnerReady() {
+  var btn = document.getElementById('gachaBtn');
+  if (!btn) return;
+  btn.disabled = true;
+  btn.setAttribute('aria-disabled', 'true');
+  btn.setAttribute('data-loading', '1');
+  btn.setAttribute('data-loading-label', '抽卡模块加载中');
+  // 原 title 由 index.html 提供（「抽一张卡」）—— 记下来，owner 绑定成功后还原，
+  // 而不是简单删掉（删掉会让按钮永久失去 tooltip）。
+  btn.setAttribute('data-orig-title', btn.getAttribute('title') || '');
+  btn.setAttribute('title', '抽卡模块加载中');
+  var i = btn.querySelector('i');
+  if (i) {
+    btn.setAttribute('data-orig-icon', i.className || '');
+    i.className = 'fa-solid fa-spinner fa-spin';
+  }
+  if (document.getElementById('gachaBtnLoadingHint')) return;
+  var hint = document.createElement('div');
+  hint.id = 'gachaBtnLoadingHint';
+  hint.setAttribute('role', 'status');
+  hint.setAttribute('aria-live', 'polite');
+  hint.textContent = '抽卡模块加载中';
+  hint.style.cssText =
+    'font-size:.7rem;color:var(--text-muted);text-align:center;margin-top:4px;' +
+    'font-family:var(--font-body)';
+  if (btn.parentNode) btn.parentNode.insertBefore(hint, btn.nextSibling);
+})();
 
-// 标签选择联动
-document.getElementById('gachaTagSelect').addEventListener('change', function () {
-  gachaState.selectedTag = this.value;
-  var hint = document.getElementById('gachaTagHint');
-  hint.textContent = this.value ? '🎯 ' + this.value : '';
-});
 
-// 精力和卡池选择保留 JS 逻辑（隐藏 UI 但逻辑可用）
-document.querySelectorAll('.energy-btn').forEach(function (b) {
-  b.addEventListener('click', function () {
-    document.querySelectorAll('.energy-btn').forEach(function (x) { x.classList.remove('active'); });
-    b.classList.add('active');
-    gachaState.energy = b.dataset.e;
-  });
-});
-document.querySelectorAll('.pool-btn').forEach(function (b) {
-  b.addEventListener('click', function () {
-    document.querySelectorAll('.pool-btn').forEach(function (x) { x.classList.remove('active'); });
-    b.classList.add('active');
-    gachaState.pool = b.dataset.pool;
-  });
-});
+// 初始化：加载标签到抽卡选择框（唯一实现归 owner 的 initGachaTagSelect）
+// 标签 / 精力 / 卡池三处监听同样归 owner.init()；classic 层不再注册它们
+// （否则每次页面加载都会多一套 listener，而 owner 的状态永远收不到它们）。
+//
+// 时序：classic 阶段 owner 尚未创建 ⇒ 这里只**登记意图**，由 `app.entry.js`
+// 在 owner 就绪后调用 `init()` 一次性完成（标签填充 + 三处监听 + 抽卡绑定）。
 
 // ============ 计时器Dock（主页面常驻）============
 // AR03-G08：计时状态与计时生命周期的 **唯一** 所有者是 ESM timer owner
@@ -841,324 +782,150 @@ function updateTimerDock() {
   loadTimerDockActive();
 }
 
-// ============ 抽卡主流程 ============
-document.getElementById('gachaBtn').addEventListener('click', drawGacha);
+// ============ 抽卡主流程（薄门面，FE-2 / #108）============
+// 单抽 / 关怀抽 / 换卡 / 行为事件 / 卡面渲染的唯一实现都在 ESM owner 侧
+// （`static/modules/gacha/index.js` + `static/modules/gacha/card-renderer.js`）。
+// 本节只保留同名无状态门面：
+//   * `src/index.html` 的 inline handler 与既有关怀问询调用点依赖这些名字；
+//   * 门面体内**不得**出现业务实现（无状态、无第二份 API 调用）。
+//
+// **`#gachaBtn` 的 click 绑定不在这里**：绑定权唯一归 owner 的
+// `bindDrawButton()`，由 `static/app.entry.js` 在 owner 就绪后调用一次。
 
 function getGachaAvailableMinutes() {
-  var input = document.getElementById('gachaTimeInput');
-  var raw = input ? input.value.trim() : '';
-  var minutes = Number(raw);
-  if (!/^[0-9]+$/.test(raw) || !Number.isInteger(minutes) || minutes < 1 || minutes > 480) {
-    throw new Error('可用时间请输入 1–480 之间的整数分钟');
+  var owner = window.__gachaOwner;
+  if (owner && typeof owner.getGachaAvailableMinutes === 'function') {
+    return owner.getGachaAvailableMinutes();
   }
-  return minutes;
+  throw new Error('抽卡模块尚未就绪');
 }
 
 async function drawGacha() {
-  if (isDrawing) return;
-  var btn = document.getElementById('gachaBtn');
-  if (btn) btn.disabled = true;
-  isDrawing = true;
-  // 发起新抽卡 → 本链结束。
-  resetReplaceChain();
-  // M02-S03-G02-W03：一次新的抽卡 → 开启新的行为事件 session。
-  beginUnifiedGachaSession();
-  var actionId = newUnifiedGachaActionId('draw');
-
-  var result = document.getElementById('gachaResult');
-  var deck = document.getElementById('gachaDeck');
-  var flyLayer = document.getElementById('cardFlyLayer');
-  // 清掉上一次的飞行卡片残留，防止快速二次抽卡时动画叠层（P0-3）
-  if (flyLayer) flyLayer.innerHTML = '';
-  // 清掉抽卡结果区，避免新旧卡牌同时显示
-  if (result) result.innerHTML = '';
-  // AR03-FE-P0：原本这里还有一段「切换到单抽时隐藏多抽结果」
-  // （`document.getElementById('gachaMultiResult')` + classList.add('hidden')）——
-  // 连抽 DOM 从未存在过，该元素恒为 null，那段代码是**恒不生效的死代码**，
-  // 已随连抽实现一并移除（不改变任何运行时行为）。
-  multiDrawResults = [];
-  if (deck) {
-    deck.classList.remove('is-drawing');
-    deck.classList.remove('is-revealing');
-    deck.classList.add('is-drawing');
-  }
-
-  try {
-    var availableMinutes = getGachaAvailableMinutes();
-    var r = await api('/api/gacha/draw', {
-      method: 'POST',
-      body: JSON.stringify({
-        pool: gachaState.pool,
-        energy: gachaState.energy,
-        available_time: availableMinutes,
-        preferred_tag: gachaState.selectedTag || null
-      })
-    });
-    if (r.task) {
-      if (r.pool) gachaState.pool = r.pool;
-      gachaState.canReplace = r.can_replace !== false;
-      gachaState.currentTaskId = r.task.id;
-      // M1.3A: cache the active drawn task so startTask() can find it
-      // even when allTasks has not yet been populated by /api/tasks.
-      _currentDrawnTask = r.task;
-      // M02-S03-G02-W03：服务端返回真实 task 后才记录 card_drawn。
-      var drawnTaskId = unifiedGachaTaskId(r.task.id);
-      var drawContext = {
-        source: 'single_draw',
-        pool: r.pool || gachaState.pool,
-        energy: gachaState.energy,
-        available_time: availableMinutes,
-        preferred_tag: gachaState.selectedTag || null
-      };
-      sendUnifiedGachaEvent('card_drawn', drawnTaskId, drawContext,
-        unifiedGachaEventId(actionId, 'card_drawn', drawnTaskId));
-      var stage = renderDrawnCard(r.task, 0);
-      result.appendChild(stage);
-      // 卡片真正进入结果区后才记录 card_shown。
-      reportUnifiedGachaCardShown(drawnTaskId,
-        { source: 'single_draw', surface: 'result', pool: drawContext.pool }, actionId);
-      // 播放飞行动画
-      await playCardFlyAnimation(r.task);
-      updateDiscardPileVisual();
-    } else {
-      result.innerHTML = '<div class="empty-state mt24"><i class="fa-solid fa-box-open"></i><p>' + WARM_MESSAGES.poolEmpty + '</p></div>';
-      gachaState.currentTaskId = null;
-    }
-  } catch (e) {
-    toast(e.message || '抽卡失败', 'err');
-    gachaState.currentTaskId = null;
-  }
-
-  if (deck) deck.classList.remove('is-drawing');
-  if (btn) btn.disabled = false;
-  isDrawing = false;
-  refreshGachaStats();
+  var owner = window.__gachaOwner;
+  if (!owner) throw new Error('抽卡模块尚未就绪');
+  return owner.drawGacha();
 }
 
-// ============ 多抽连抽功能 ============
-// 存储多抽结果（用于点击激活）
-//
-// AR03-FE-P0：连抽（multi-draw）在本仓库**从未是可用的功能**——
-// DOM 节点全历史从未存在、后端端点从未实现、真实 ESM owner 也不导出它。
-// 详见下方墓碑注释的完整证据链。
-//
-// `multiDrawResults` 变量**保留**（未被删除）：它被 `findDrawnTask` / `startTask`
-// 当作只读回退查找路径引用；恒为空数组，行为与移除前逐字相同。
+
+// ============ 连抽 / 卡面渲染（薄门面，FE-2 / #108）============
+// 连抽（multi-draw）在本仓库**从未是可用的功能**（DOM 节点、后端端点、
+// owner 导出全都不存在），FE-2 一并删除了 owner 侧的退役实现。
+// `multiDrawResults` 变量**保留**：`findDrawnTask` / `startTask` 把它当作
+// 只读回退查找路径引用；恒为空数组，行为与迁移前逐字相同。
 var multiDrawResults = [];
 
-// ---------------------------------------------------------------------------
-// AR03-FE-P0：连抽（multi-draw）的前端实现已移除。
-//
-// 移除依据（全部为仓库内可复核证据）：
-//   1. `src/index.html` 的六个连抽 DOM 节点（gachaMultiRow / gachaMultiBtn /
-//      gachaMultiCount / gachaMultiResult / gachaMultiSummary / gachaMultiList）
-//      **全历史从未存在**：`git log --all -S` 对三个 id 与三个 class 均为空。
-//   2. 后端**从未**实现 `/api/gacha/multi-draw`（全仓库 grep 无命中）。
-//   3. `src/index.html` 唯一相关 CSS `.gacha-multi-row { display: none; }`
-//      自 2026-08-04 index.html 首次入库起就在，且**从未**有过配套 DOM。
-//   4. `static/modules/gacha/index.js`（真实 ESM owner）**不导出**这三个函数，
-//      且它本身是**孤儿模块**（无人 import）—— 说明连抽从未完成迁移。
-//
-// 移除的是**死代码**，不是功能：
-//   - 旧 `document.getElementById('gachaMultiBtn').addEventListener(...)`
-//     对 null 调用 addEventListener ⇒ 抛未捕获 TypeError ⇒
-//     **L942 之后的全部顶层语句中止**（var 声明提升但赋值不执行）⇒
-//     `_drawnCardActionsCache` 恒为 undefined ⇒ `renderDrawnCard` 抛 TypeError ⇒
-//     被 drawGacha 的 try/catch 吞掉 ⇒ **抽卡卡片根本渲染不出来**。
-//   - 删掉后首屏 0 个未捕获异常，抽卡卡片可以正常渲染。
-//
-// `multiDrawResults` 变量**保留**（未被删除）：它被 `findDrawnTask` / `startTask`
-// 当作只读回退查找路径引用；恒为空数组，行为与移除前逐字相同。
-// ---------------------------------------------------------------------------
-
-
-async function playCardFlyAnimation(task) {
-  var deck = document.getElementById('gachaDeck');
-  var stage = document.querySelector('.drawn-card-stage');
-  var flyLayer = document.getElementById('cardFlyLayer');
-  if (!deck || !stage || !flyLayer) return;
-
-  var deckRect = deck.getBoundingClientRect();
-  var stageRect = stage.getBoundingClientRect();
-
-  // 创建飞行的卡牌（竖向尺寸，用于飞行动画）
-  var flyingCard = document.createElement('div');
-  flyingCard.className = 'flying-card';
-  flyingCard.style.left = deckRect.left + 'px';
-  flyingCard.style.top = deckRect.top + 'px';
-  flyingCard.style.width = '140px';
-  flyingCard.style.height = '98px';
-  flyingCard.style.opacity = '0.9';
-  flyLayer.appendChild(flyingCard);
-
-  // 等待下一帧
-  await new Promise(function(resolve) { requestAnimationFrame(resolve); });
-
-  // 移动到舞台中心（卡片从竖向过渡到横向）
-  var targetX = stageRect.left + stageRect.width / 2 - 125;
-  var targetY = stageRect.top;
-
-  flyingCard.style.transition = 'all 0.7s cubic-bezier(0.25, 0.46, 0.45, 0.94)';
-  flyingCard.style.left = targetX + 'px';
-  flyingCard.style.top = targetY + 'px';
-  flyingCard.style.width = '250px';
-  flyingCard.style.height = '150px';
-  flyingCard.style.transform = 'rotate(0deg)';
-
-  await new Promise(function(resolve) { setTimeout(resolve, 700); });
-
-  // 移除飞行卡牌，触发翻牌动画
-  flyingCard.remove();
+// 卡面渲染与飞行动画的唯一实现在 `static/modules/gacha/card-renderer.js`，
+// 由 `app.entry.js` 创建并注入给 gacha owner。这里只保留同名薄门面，
+// 供本文件内部（关怀抽卡回抽等）与诊断路径调用。
+function playCardFlyAnimation(task) {
+  var r = window.__cardRenderer;
+  if (!r) return Promise.resolve();
+  return r.playCardFlyAnimation(task);
 }
 
-function renderDrawnCard(task, idx) {
-  var theme = resolveTaskCardTheme(task);
-  var urgent = task.deadline && new Date(task.deadline) > new Date() &&
-    (new Date(task.deadline) - new Date()) / 86400000 < 1;
-  var isOneOff = task.repeat_type === 'none';
-
-  // 抽卡后的操作按钮（noteBtn 内含文件路径，必须双重转义：单引号 + HTML 实体）
-  // M1.2 hardening: every interpolated field must be escapeHtml'd before
-  // landing in innerHTML. task.id must be coerced to a safe integer
-  // literal so a payload of '1);alert(1)//' cannot break out of the
-  // onclick=... attribute.
-  var safeId = parseInt(task.id, 10);
-  if (!isFinite(safeId)) safeId = 0;
-  var safeNotePath = task.linked_note_path
-    ? escapeHtml(
-        task.linked_note_path
-          .replace(/\\/g, '\\\\')
-          .replace(/'/g, "\\'")
-          .replace(/"/g, '&quot;')
-      )
-    : '';
-  var noteBtn = task.linked_note_path
-    ? '<button class="btn" onclick="openNoteFromCard(\'' + safeNotePath + '\')" style="margin-bottom:6px;width:100%;background:rgba(88,166,255,0.15);border-color:rgba(88,166,255,0.4);color:#7ab8ff"><i class="fa-brands fa-markdown"></i> 在Obsidian中打开</button>'
-    : '';
-  // M02-S02-G01-W08：自由卡的主操作是"接受自由卡"（点击后由 startTask 委派到
-  // 同一张卡片内的接受表单），普通/微型/目标卡的主操作与既有计时器流程保持原样。
-  // 按钮统一走 startTask(<safeId>)：自由卡在 startTask 内部**委派**到
-  // openFreeCardAcceptForm，**绝不** 走行内估时的普通启动路径。
-  var isFreeCard = normalizeCardType(task.task_type) === 'free';
-  var freeMinutes = isFreeCard ? resolveFreeCardMinutes(task) : null;
-  var primaryActionLabel = isFreeCard ? '接受自由卡' : '开始任务';
-  var primaryActionIcon = isFreeCard ? 'fa-solid fa-check' : 'fa-solid fa-play';
-  var actions =
-    '<button class="btn pri" onclick="startTask(' + safeId + ')" style="margin-bottom:6px;width:100%"><i class="' + primaryActionIcon + '"></i> ' + primaryActionLabel + '</button>' +
-    noteBtn +
-    '<button class="btn" onclick="handleSkip(' + safeId + ')" style="margin-bottom:6px;width:100%"><i class="fa-solid fa-forward"></i> 跳过</button>' +
-    '<button class="btn danger" onclick="handleRefuse(' + safeId + ')" style="margin-bottom:6px;width:100%"><i class="fa-solid fa-xmark"></i> 拒绝</button>' +
-    (gachaState.canReplace ? '<button class="btn" onclick="showReplaceReason(' + safeId + ')" style="width:100%"><i class="fa-solid fa-shuffle"></i> 换一张</button>' : '');
-  // 记住该卡的操作栏 HTML：取消接受时用它 **原样** 恢复卡片操作。
-  _drawnCardActionsCache[safeId] = actions;
-
-  var wrap = document.createElement('div');
-  wrap.className = 'drawn-card-stage';
-  var card = document.createElement('div');
-  card.className = 'task-card card drawn-card ' + theme + (urgent ? ' urgent' : '') + (isOneOff ? ' is-oneoff' : '');
-  card.setAttribute('data-task-id', task.id);
-  // data-card-type 存的是**归一后**的合法值（standard/free/micro/goal），
-  // 绝不是用户/DB 里的原始字符串，因此不可能夹带 HTML。
-  card.setAttribute('data-card-type', normalizeCardType(task.task_type));
-  card.style.animationDelay = (idx * 0.15) + 's';
-
-  // 横向布局：左侧任务信息，右侧操作按钮
-  // corner = **内容类别**角标（原语义不变）；cardType = **独立的卡类型**角标
-  // （自由卡／微型卡／目标卡／标准卡），两者同时出现、互不替代。
-  var corner = { study: '学习', exercise: '运动', work: '工作', life: '生活', other: '其他' }[task.category] || '任务';
-  var cardType = cardTypeLabel(task.task_type);
-  var repeatLbl = { none: '单次', daily: '每日', weekly: '每周' }[task.repeat_type] || '单次';
-  var safeName = escapeHtml(task.name);
-  var safeDesc = escapeHtml((task.description || '').substring(0, 150));
-  var safeTagsHtml = (task.tags || []).map(function(x) { return '<span class="badge bg-gold">' + escapeHtml(x) + '</span>'; }).join('');
-
-  var leftHtml =
-    '<div class="task-card-header" style="width:100%;border-bottom:1px solid rgba(255,255,255,0.06);padding:8px 10px;background:linear-gradient(180deg,rgba(0,0,0,0.18),transparent)">' +
-    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-    '<span style="font-size:.68rem;padding:2px 8px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid var(--card-border);color:var(--card-accent);font-family:var(--font-heading)" title="活动类别">' + corner + '</span>' +
-    '<span style="font-size:.68rem;padding:2px 8px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid var(--card-border);color:var(--gold);font-family:var(--font-heading)" title="卡类型">' + escapeHtml(cardType) + '</span>' +
-    '<span style="font-size:.68rem;padding:2px 8px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid var(--card-border);color:var(--card-accent);font-family:var(--font-heading)">P' + escapeHtml(String(task.priority == null ? '?' : task.priority)) + '</span>' +
-    '</div></div>' +
-    '<div style="flex:1;padding:8px 10px;display:flex;flex-direction:column;justify-content:center;min-height:0">' +
-    '<div style="font-family:var(--font-heading);font-size:1.05rem;margin-bottom:6px;font-weight:600">' + safeName + '</div>' +
-    '<div style="font-size:.82rem;color:var(--text-secondary);margin-bottom:6px;line-height:1.4">' + safeDesc + '</div>' +
-    // 自由卡提示：本次发行的合法时长（25/55）来自 effective_minutes；
-    // 没有可派发时长时 **绝不** 显示误导性的行内估时。
-    // （25/55 自动时长与"接受"流程已上线；"帮我选"与结束时的顺利/中断
-    //   反馈仍属后续工单，因此这里仍如实标注其尚未上线。）
-    (isFreeCard
-      ? (freeMinutes === null
-        ? '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;line-height:1.4">自由卡：本次没有可用的已批准时长（25/55 分钟），暂不能开始。</div>'
-        : '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;line-height:1.4">自由卡：本次时长 ' + freeMinutes + ' 分钟（来自策略本次发行）；结束时的顺利/中断反馈即将上线。</div>')
-      : '') +
-    '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-    '<span style="font-size:.75rem;color:var(--text-muted);display:flex;align-items:center;gap:3px"><i class="fa-solid fa-clock" style="color:var(--gold);font-size:.7rem"></i>' +
-      (isFreeCard
-        ? (freeMinutes === null ? '时长待定' : freeMinutes + '分')
-        : escapeHtml(String(task.estimated_time == null ? '?' : task.estimated_time)) + '分') +
-    '</span>' +
-    '<span style="font-size:.75rem;color:var(--text-muted);display:flex;align-items:center;gap:3px"><i class="fa-solid fa-repeat" style="color:var(--gold);font-size:.7rem"></i>' + repeatLbl + '</span>' +
-    '</div>' +
-    (safeTagsHtml ? '<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap">' + safeTagsHtml + '</div>' : '') +
-    '</div>';
-
-  var rightHtml =
-    '<div class="drawn-card-right-panel" style="flex:1;padding:10px;display:flex;flex-direction:column;justify-content:center;align-items:stretch">' +
-    actions +
-    '</div>';
-
-  card.innerHTML =
-    '<div class="task-card-inner">' +
-    '<div class="task-card-face task-card-back"><div class="card-back-pattern"></div><div class="card-back-emblem">\u2726</div></div>' +
-    '<div class="task-card-face task-card-front">' +
-    '<div style="flex:2;display:flex;flex-direction:column">' + leftHtml + '</div>' +
-    '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;padding:8px;border-left:1px solid rgba(255,255,255,0.06)">' + rightHtml + '</div>' +
-    '</div></div>';
-  card.classList.add('is-drawing');
-  wrap.appendChild(card);
-
-  // 双 rAF 触发动画
-  requestAnimationFrame(function () {
-    requestAnimationFrame(function () { card.classList.add('is-revealing'); });
-  });
-  return wrap;
+function renderDrawnCard(task, idx, canReplace) {
+  var r = window.__cardRenderer;
+  if (!r) throw new Error('卡面渲染器尚未就绪');
+  var allow = (canReplace !== undefined)
+    ? canReplace
+    : !!(window.__gachaOwner && window.__gachaOwner.getStateSnapshot().canReplace);
+  return r.renderDrawnCard(task, idx, allow);
 }
 
-// ============ 自由卡接受（M02-S02-G01-W08）============
-// 合同要点：
-// - 自由卡时长 **只** 来自当前卡对象的 ``effective_minutes``；且要求
-//   ``free_card_dispatchable === true`` 且时长是严格整数 25 / 55。
-//   缺字段 / false / 非法值 → **fail closed**（绝不回落 ``estimated_time``，
-//   也绝不硬编码 25 / 55）。
-// - 活动内容必填（最多 200 字）；理由默认值精确为
-//   "没有什么理由，我就是想。"，空白理由按同一默认值规范化。
-// - 活动 / 理由一律通过 DOM ``value`` 读取，用户输入 **绝不** 拼进
-//   inline JavaScript 或未转义 HTML。
-// - 开始后复用 **现有** 计时启动接口（planned_minutes 严格等于
-//   effective_minutes）与现有唯一计时 session / 内嵌计时 / 暂停 / 结束流程；
-//   **绝不** 建立第二套计时器。
-var FREE_CARD_MINUTES_OPTIONS = [25, 55];
-var FREE_CARD_DEFAULT_REASON = '没有什么理由，我就是想。';
-var FREE_CARD_MAX_ACTIVITY_LENGTH = 200;
-// 自由卡接受表单的 DOM id 前缀（同一张卡片内展开，不新建页面）。
-var FREE_CARD_FORM_ID_PREFIX = 'freeCardAcceptForm_';
-// 正在提交的自由卡接受（幂等保护，避免重复启动计时）。
-var _pendingFreeCardAcceptId = null;
+// ============ 自由卡接受（薄门面，M02-S02-G01-W08 / FE-2 · #108）============
+// 自由卡接受 / 「帮我选」/ 结束反馈的**唯一实现**在
+// `static/modules/free-card/index.js` 的 `createFreeCardOwner`，由
+// `app.entry.js` 创建唯一实例并挂到 `window.__freeCardOwner`。
+//
+// 合同要点（由 owner 唯一持有，此处仅为签名与语义备忘）：
+// - 自由卡时长 **只** 来自当前卡对象的 ``effective_minutes``，且要求
+//   ``free_card_dispatchable === true`` 与严格整数 25 / 55；否则 fail closed
+//   （绝不回落 ``estimated_time``，也绝不硬编码 25 / 55）。
+// - 活动内容必填（最多 200 字）；理由缺省为产品约定文案。
+// - 活动 / 理由一律通过 DOM ``value`` 读写，用户输入 **绝不** 进入 inline JS。
+// - 计时一律经 ESM timer owner（**绝不** 建立第二套计时器）。
+//
+// 本节只保留**同名无状态门面**：inline handler 与既有调用点依赖这些名字。
+
 // 每张已渲染卡片的操作栏 HTML（取消接受时原样恢复）。
+// 仍是 classic 层的唯一缓存 —— owner 经注入的 get/setActionsCache 读写它。
 var _drawnCardActionsCache = {};
 
-// 从卡对象解析本次发行的合法自由卡时长；非法 / 缺失 → null（fail closed）。
+// 窄访问器（FE-2 / #108）：缓存本体仍归 classic（渲染器与自由卡 owner 都
+// 依赖「取消接受时原样恢复」的语义），owner 经注入的这对函数读写。
+function _getDrawnCardActionsCache(taskId) {
+  var key = String(taskId);
+  return Object.prototype.hasOwnProperty.call(_drawnCardActionsCache, key)
+    ? _drawnCardActionsCache[key]
+    : null;
+}
+
+function _setDrawnCardActionsCache(taskId, html) {
+  _drawnCardActionsCache[String(taskId)] = html;
+}
+
+
+// 从卡对象解析本次发行的合法自由卡时长（唯一实现归 owner 的导出函数）。
 function resolveFreeCardMinutes(task) {
-  if (!task || typeof task !== 'object') return null;
-  if (task.free_card_dispatchable !== true) return null;
-  var raw = task.effective_minutes;
-  if (typeof raw !== 'number' || !isFinite(raw)) return null;
-  if (Math.floor(raw) !== raw) return null;
-  if (FREE_CARD_MINUTES_OPTIONS.indexOf(raw) < 0) return null;
-  return raw;
+  var owner = window.__freeCardOwner;
+  if (owner && typeof owner.resolveFreeCardMinutes === 'function') {
+    return owner.resolveFreeCardMinutes(task);
+  }
+  return null;
+}
+
+// 校验 / 规范化用户输入的活动与理由（唯一实现归 owner 的导出函数）。
+function normalizeFreeCardInputs(activity, reason) {
+  var owner = window.__freeCardOwner;
+  if (owner && typeof owner.normalizeFreeCardInputs === 'function') {
+    return owner.normalizeFreeCardInputs(activity, reason);
+  }
+  return { ok: false, error: '自由卡模块尚未就绪', activity: '', reason: '' };
+}
+
+// 「帮我选」：只读建议（只填活动框，不提交、不启计时）。
+function suggestFreeCardActivity(taskId) {
+  var owner = window.__freeCardOwner;
+  if (!owner) return Promise.resolve();
+  return owner.suggestFreeCardActivity(taskId);
+}
+
+// 在同一张卡片内展开接受表单。
+function openFreeCardAcceptForm(taskId, values) {
+  var owner = window.__freeCardOwner;
+  if (!owner) {
+    toast('自由卡模块尚未就绪，请稍后重试', 'err');
+    return;
+  }
+  return owner.openFreeCardAcceptForm(taskId, values);
+}
+
+// 取消接受 → 恢复卡片操作。
+function cancelFreeCardAcceptForm(taskId) {
+  var owner = window.__freeCardOwner;
+  if (!owner) return;
+  return owner.cancelFreeCardAcceptForm(taskId);
+}
+
+// 提交接受：先启计时，再写 accept_task 事件（失败补偿，保留输入）。
+function submitFreeCardAccept(taskId) {
+  var owner = window.__freeCardOwner;
+  if (!owner) {
+    toast('自由卡模块尚未就绪，请稍后重试', 'err');
+    return Promise.resolve();
+  }
+  return owner.submitFreeCardAccept(taskId);
+}
+
+// 补偿：接受事件写入失败后尽力结束刚创建的计时。
+function compensateFreeCardAcceptFailure(taskId, sessionId) {
+  var owner = window.__freeCardOwner;
+  if (!owner) return Promise.resolve();
+  return owner.compensateFreeCardAcceptFailure(taskId, sessionId);
 }
 
 // 找出当前卡对象（与 startTask 使用同一套安全缓存）。
+// 这是 **classic 层唯一实现**：owner 经注入的 getDrawnTask 读它。
 function findDrawnTask(taskId) {
   var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
   if (!isFinite(numericId) || numericId <= 0) return null;
@@ -1177,213 +944,9 @@ function findDrawnTask(taskId) {
   return task;
 }
 
-// 校验 / 规范化用户输入的活动与理由（与后端规则一致的前端预检）。
-function normalizeFreeCardInputs(activity, reason) {
-  var cleanActivity = (typeof activity === 'string') ? activity.trim() : '';
-  if (!cleanActivity) {
-    return { ok: false, error: '请先填写接下来要做什么', activity: '', reason: '' };
-  }
-  if (cleanActivity.length > FREE_CARD_MAX_ACTIVITY_LENGTH) {
-    return { ok: false, error: '活动内容最多 200 字', activity: cleanActivity, reason: '' };
-  }
-  if (/[\x00-\x1f\x7f]/.test(cleanActivity)) {
-    return { ok: false, error: '活动内容包含非法字符', activity: cleanActivity, reason: '' };
-  }
-  var cleanReason = (typeof reason === 'string') ? reason.trim() : '';
-  if (!cleanReason) cleanReason = FREE_CARD_DEFAULT_REASON;
-  if (cleanReason.length > FREE_CARD_MAX_ACTIVITY_LENGTH) {
-    return { ok: false, error: '理由最多 200 字', activity: cleanActivity, reason: '' };
-  }
-  if (/[\x00-\x1f\x7f]/.test(cleanReason)) {
-    return { ok: false, error: '理由包含非法字符', activity: cleanActivity, reason: '' };
-  }
-  return { ok: true, error: null, activity: cleanActivity, reason: cleanReason };
-}
-
-// "帮我选"（M02-S02-G02）：调用现有只读接口
-// ``GET /api/gacha/free-card/suggestion``，把返回的 **一条** 建议填进活动
-// 输入框。
-//
-// 硬约束（与产品意图一致）：
-// - 只读、**无模型 API**：后端只从同一份已批准策略的候选池里取一条，
-//   **绝不** 在前端编造候选；
-// - 成功时 **只** 填活动输入框：**不** 自动提交表单、**不** 启动计时、
-//   **不** 改理由输入框（用户可继续编辑，然后自行点"开始"）；
-// - 失败（422 / 缺少合法 activity / 网络失败）→ **保留** 用户当前输入与
-//   理由，给出简短提示，让用户手动填写继续；**绝不** 追加问卷。
-async function suggestFreeCardActivity(taskId) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) return;
-
-  var formId = FREE_CARD_FORM_ID_PREFIX + numericId;
-  var activityEl = document.getElementById(formId + '_activity');
-
-  var data = null;
-  try {
-    data = await api('/api/gacha/free-card/suggestion', { method: 'GET' });
-  } catch (e) {
-    // 422 / 网络失败 / 其它错误：保留用户当前输入与理由。
-    toast('暂时拿不到建议，可以自己写一个再开始', 'err');
-    return;
-  }
-
-  var suggestion = data && data.suggestion ? data.suggestion : null;
-  var activity = suggestion && typeof suggestion.activity === 'string'
-    ? suggestion.activity.trim()
-    : '';
-  if (!activity) {
-    // 响应里没有合法活动 → 绝不编造，保留用户当前输入与理由。
-    toast('暂时没有可用的活动建议，可以自己写一个再开始', 'err');
-    return;
-  }
-  if (activity.length > FREE_CARD_MAX_ACTIVITY_LENGTH) {
-    toast('建议内容过长，请自己写一个再开始', 'err');
-    return;
-  }
-  if (/[\x00-\x1f\x7f]/.test(activity)) {
-    toast('建议内容包含非法字符，请自己写一个再开始', 'err');
-    return;
-  }
-
-  // 只写活动输入框：理由与计时流程完全不受影响。
-  if (activityEl) activityEl.value = activity;
-  toast('已填入一条建议，可以直接改成你自己的做法', 'inf');
-}
-
-// 在 **同一张卡片** 内渲染自由卡接受表单。
-// 活动 / 理由输入框用 **DOM API** 创建（value 通过属性赋值，绝不拼进
-// inline JS 或未转义 HTML）；提交时再通过 ``element.value`` 读回。
-// ``values`` 可用于失败后 **原样保留** 用户已填内容以便重试。
-function openFreeCardAcceptForm(taskId, values) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) {
-    toast('任务不存在', 'err');
-    return;
-  }
-  var card = document.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
-  if (!card) { toast('请先抽一张卡牌', 'err'); return; }
-  var rightPanel = card.querySelector('.drawn-card-right-panel');
-  if (!rightPanel) return;
-
-  var task = findDrawnTask(numericId);
-  var minutes = task ? resolveFreeCardMinutes(task) : null;
-  if (minutes === null) {
-    // Fail closed：没有已批准的可派发时长 → 不显示可执行的开始路径。
-    rightPanel.innerHTML =
-      '<div style="font-size:.78rem;color:var(--text-secondary);margin-bottom:8px">自由卡本次没有可用的已批准时长（25/55 分钟），因此不能开始计时。</div>' +
-      '<button class="btn" onclick="cancelFreeCardAcceptForm(' + numericId + ')" style="width:100%"><i class="fa-solid fa-arrow-left"></i> 返回</button>';
-    toast('这张自由卡本次没有已批准的可执行时长，无法开始', 'err');
-    return;
-  }
-
-  var prior = values || null;
-  var formId = FREE_CARD_FORM_ID_PREFIX + numericId;
-  rightPanel.innerHTML = '';
-  var box = document.createElement('div');
-  box.className = 'free-card-accept-form';
-
-  var intro = document.createElement('div');
-  intro.style.cssText = 'font-size:.76rem;color:var(--text-secondary);margin-bottom:6px';
-  intro.textContent = '接受这张自由卡，本次时长 ' + minutes + ' 分钟。';
-  box.appendChild(intro);
-
-  var activityLabel = document.createElement('label');
-  activityLabel.setAttribute('for', formId + '_activity');
-  activityLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);display:block;margin-bottom:3px';
-  activityLabel.textContent = '接下来做什么（必填，最多 200 字）';
-  box.appendChild(activityLabel);
-
-  var activityInput = document.createElement('input');
-  activityInput.setAttribute('type', 'text');
-  activityInput.setAttribute('id', formId + '_activity');
-  activityInput.setAttribute('maxlength', String(FREE_CARD_MAX_ACTIVITY_LENGTH));
-  activityInput.setAttribute('placeholder', '例如：看 20 分钟纪录片');
-  activityInput.style.cssText = 'flex:1;min-width:0;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
-  if (prior && typeof prior.activity === 'string') activityInput.value = prior.activity;
-
-  // "帮我选"（M02-S02-G02）：一次点击即得 **一个** 具体活动建议。
-  // - 只调用现有只读接口 GET /api/gacha/free-card/suggestion（它只从同一份
-  //   已批准策略的候选池里取一条）；**无模型 API**、不发行卡、不写库；
-  // - 成功时 **只** 填活动输入框；**绝不** 自动提交、**绝不** 启动计时、
-  //   **绝不** 改理由输入框（用户可继续编辑后自行点"开始"）。
-  var activityRow = document.createElement('div');
-  activityRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:6px';
-  activityRow.appendChild(activityInput);
-
-  var suggestBtn = document.createElement('button');
-  suggestBtn.className = 'btn';
-  suggestBtn.setAttribute('id', formId + '_suggest');
-  suggestBtn.setAttribute('type', 'button');
-  suggestBtn.style.cssText = 'flex:0 0 auto;white-space:nowrap;padding:6px 10px';
-  suggestBtn.textContent = '帮我选';
-  suggestBtn.addEventListener('click', function () {
-    suggestFreeCardActivity(numericId);
-  });
-  activityRow.appendChild(suggestBtn);
-  box.appendChild(activityRow);
-
-  var reasonLabel = document.createElement('label');
-  reasonLabel.setAttribute('for', formId + '_reason');
-  reasonLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);display:block;margin-bottom:3px';
-  reasonLabel.textContent = '理由（可编辑）';
-  box.appendChild(reasonLabel);
-
-  var reasonInput = document.createElement('input');
-  reasonInput.setAttribute('type', 'text');
-  reasonInput.setAttribute('id', formId + '_reason');
-  reasonInput.setAttribute('maxlength', String(FREE_CARD_MAX_ACTIVITY_LENGTH));
-  reasonInput.style.cssText = 'width:100%;margin-bottom:6px;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
-  // 默认值精确为产品约定的缺省理由（通过 DOM 属性赋值，不是 HTML 拼接）。
-  reasonInput.value = (prior && typeof prior.reason === 'string' && prior.reason)
-    ? prior.reason
-    : FREE_CARD_DEFAULT_REASON;
-  box.appendChild(reasonInput);
-
-  var reminder = document.createElement('div');
-  reminder.style.cssText = 'font-size:.7rem;color:var(--text-muted);line-height:1.4;margin-bottom:8px';
-  reminder.textContent = '开始后请同时为手机手动设置计时器；网页计时不应替代手机提醒。';
-  box.appendChild(reminder);
-
-  var startBtn = document.createElement('button');
-  startBtn.className = 'btn pri';
-  startBtn.style.cssText = 'width:100%;margin-bottom:6px';
-  startBtn.textContent = '开始';
-  startBtn.addEventListener('click', function () { submitFreeCardAccept(numericId); });
-  box.appendChild(startBtn);
-
-  var cancelBtn = document.createElement('button');
-  cancelBtn.className = 'btn';
-  cancelBtn.style.cssText = 'width:100%';
-  cancelBtn.textContent = '取消';
-  cancelBtn.addEventListener('click', function () { cancelFreeCardAcceptForm(numericId); });
-  box.appendChild(cancelBtn);
-
-  rightPanel.appendChild(box);
-
-  if (typeof activityInput.focus === 'function') {
-    try { activityInput.focus(); } catch (e) { /* ignore */ }
-  }
-}
-
-// 取消接受 → 恢复卡片操作。
-function cancelFreeCardAcceptForm(taskId) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) return;
-  var card = document.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
-  if (!card) return;
-  var rightPanel = card.querySelector('.drawn-card-right-panel');
-  if (!rightPanel) return;
-  // 原样恢复该卡渲染时的操作栏（保持既有按钮与行为逐字不变）。
-  var cached = _drawnCardActionsCache[numericId];
-  if (typeof cached === 'string') {
-    rightPanel.innerHTML = cached;
-  }
-}
-
-// 严格规范 timer/start 返回的 session_id。
-// 接受：正整数 number，或仅由数字组成且代表正整数的字符串。
-// 拒绝：missing / null / 空串 / boolean / 非数字 / 0 / 负数 / 小数 / 不安全整数。
-// **绝不** 伪造 session_id；非法一律返回 null（fail closed）。
+// 严格规范 timer/start 返回的 session_id（fail closed）。
+// 自由卡接受路径已归 owner（owner 内部作为唯一校验点）；这里保留同名的
+// 纯校验实现，供 timer 域在 FE-5（#123）收敛前继续复用。
 function normalizeTimerSessionId(raw) {
   if (typeof raw === 'boolean') return null;
   if (typeof raw === 'number') {
@@ -1405,533 +968,51 @@ function normalizeTimerSessionId(raw) {
   return null;                                     // missing / null / 对象 / 数组
 }
 
-// 提交自由卡接受：启动既有计时器 + 写 accept_task 事件。
-async function submitFreeCardAccept(taskId) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) {
-    toast('任务不存在', 'err');
-    return;
-  }
-  if (_pendingFreeCardAcceptId === numericId) return;
-  _pendingFreeCardAcceptId = numericId;
-
-  var task = findDrawnTask(numericId);
-  if (!task) {
-    _pendingFreeCardAcceptId = null;
-    toast('任务不存在', 'err');
-    return;
-  }
-  var minutes = resolveFreeCardMinutes(task);
-  if (minutes === null) {
-    _pendingFreeCardAcceptId = null;
-    toast('这张自由卡本次没有已批准的可执行时长，无法开始', 'err');
-    return;
-  }
-
-  var formId = FREE_CARD_FORM_ID_PREFIX + numericId;
-  var activityEl = document.getElementById(formId + '_activity');
-  var reasonEl = document.getElementById(formId + '_reason');
-  var activityRaw = activityEl ? activityEl.value : '';
-  var reasonRaw = reasonEl ? reasonEl.value : '';
-
-  var normalized = normalizeFreeCardInputs(activityRaw, reasonRaw);
-  if (!normalized.ok) {
-    _pendingFreeCardAcceptId = null;
-    toast(normalized.error, 'err');
-    return;
-  }
-
-  var card = document.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
-  var rightPanel = card ? card.querySelector('.drawn-card-right-panel') : null;
-
-  // AR03-G08：计时启动统一经 ESM timer owner（唯一计时生命周期所有者）。
-  // 自由卡接受路径启用 **严格 session_id 校验**。
-  var owner = null;
-  try {
-    owner = await _getTimerOwner();
-  } catch (e) {
-    _pendingFreeCardAcceptId = null;
-    toast('计时模块加载失败，启动计时失败', 'err');
-    return;
-  }
-  var started = null;
-  try {
-    started = await owner.startSession({
-      taskId: numericId,
-      plannedMinutes: minutes,
-      taskName: normalized.activity,
-      requireValidSessionId: true
-    });
-  } catch (e) {
-    _pendingFreeCardAcceptId = null;
-    toast(e.message || '启动计时失败', 'err');
-    return;
-  }
-
-  // === 严格规范 session_id（M02-S02-G01-W11）=========================
-  // timer/start 已经成功返回，但 session_id 缺失 / 非法时：
-  //   - 绝不向计时完成接口发送无效 ID；
-  //   - 绝不设置活动 session（owner 也绝不设置）；
-  //   - 绝不启动内嵌计时器、绝不显示"执行中"状态；
-  //   - 绝不声称"已停止"（我们无从确认计时是否真的停了）；
-  //   - 显示明确警告，并保留活动 / 理由供用户恢复。
-  if (!started || !started.ok) {
-    _pendingFreeCardAcceptId = null;
-    openFreeCardAcceptForm(numericId, { activity: normalized.activity, reason: normalized.reason });
-    toast('无法确认计时已停止，请检查计时状态/必要时手动处理。你的活动与理由已保留。', 'err');
-    return;
-  }
-  var sessionId = started.session ? started.session.id : null;
-
-  // 计时已启动 → 复用既有内嵌计时流程（owner 持有唯一 session）。
-  _refreshTimerViews();
-  startInlineTimer(numericId);
-
-  // 记住本次接受时填写的活动 → 结束反馈的 **可编辑预填**。
-  _freeCardAcceptedActivities[numericId] = normalized.activity;
-
-  // 右侧执行状态显示用户填写的活动。
-  if (rightPanel) {
-    // M02-S02-G03：自由卡的结束按钮走"结束并记录反馈"（先问清楚，
-    // 再停止计时、再写事件）；普通/微型/目标卡保持"确认完成任务"不变。
-    var endButton = isFreeCardTask(task)
-      ? '<button class="btn pri" onclick="openFreeCardEndForm(' + numericId + ')" style="width:100%"><i class="fa-solid fa-check"></i> 结束并记录反馈</button>'
-      : '<button class="btn pri" onclick="confirmComplete(' + numericId + ')" style="width:100%"><i class="fa-solid fa-check"></i> 确认完成任务</button>';
-    rightPanel.innerHTML =
-      '<div style="text-align:center;margin-bottom:8px">' +
-      '<div style="font-size:.78rem;color:var(--text-secondary);margin-bottom:4px">执行中...</div>' +
-      '<div class="card-timer-display" style="font-family:var(--font-heading);font-size:1.3rem;color:var(--gold);margin-bottom:6px">00:00</div>' +
-      '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;word-break:break-all">' + escapeHtml(normalized.activity) + '</div>' +
-      '<div style="font-size:.68rem;color:var(--text-muted);margin-bottom:6px">计划 ' + minutes + ' 分</div>' +
-      '<div style="font-size:.66rem;color:var(--text-muted);line-height:1.4;margin-bottom:6px">请同时为手机手动设置计时器；网页计时不应替代手机提醒。</div>' +
-      '</div>' +
-      '<button class="btn" onclick="pauseInlineTimer(' + numericId + ')" style="width:100%;margin-bottom:6px"><i class="fa-solid fa-pause"></i> 暂停</button>' +
-      endButton;
-  }
-
-  // 写 accept_task 事件（绑定返回的 session_id 与活动文本）。
-  try {
-    await api('/api/task-feedback', {
-      method: 'POST',
-      body: JSON.stringify({
-        task_id: numericId,
-        event_type: 'accept_task',
-        planned_minutes: minutes,
-        completion_status: 'accepted',
-        reason_category: 'other',
-        reason_detail: normalized.reason,
-        note: JSON.stringify({
-          schema_version: 1,
-          session_id: sessionId,
-          activity: normalized.activity
-        })
-      })
-    });
-  } catch (e) {
-    await compensateFreeCardAcceptFailure(numericId, sessionId);
-    // 保留活动 / 理由输入，便于用户重试。
-    openFreeCardAcceptForm(numericId, { activity: normalized.activity, reason: normalized.reason });
-    toast((e.message || '接受记录保存失败') + '；已尽力结束刚创建的计时，请重试', 'err');
-    _pendingFreeCardAcceptId = null;
-    return;
-  }
-  _pendingFreeCardAcceptId = null;
-  toast('计时已开始，请同时为手机设置计时器！', 'suc');
-}
-
-// 补偿：接受事件写入失败 → 尽力结束刚创建的计时 session，绝不留下
-// "静默运行且没有活动记录"的计时器。
-async function compensateFreeCardAcceptFailure(taskId, sessionId) {
-  var sid = sessionId;
-  if (sid === null || sid === undefined) {
-    var snap = _timerSnapshot();
-    sid = snap.session ? snap.session.id : null;
-  }
-  if (sid === null || sid === undefined) return;
-  try {
-    var owner = await _getTimerOwner();
-    await owner.completeSession({
-      sessionId: sid,
-      actualMinutes: 1,
-      result: 'abandoned',
-      reason: 'free_card_acceptance_event_failed'
-    });
-    owner.stopInlineTimer();
-    _refreshTimerViews();
-  } catch (e) {
-    toast('计时状态可能仍需你手动处理（自动结束失败）', 'err');
-  }
-}
-
-// ============ 自由卡结束反馈（M02-S02-G03）============
-// 合同要点：
-// - 只作用于 **正式自由卡**（沿用源码里已有的卡型判定
-//   ``normalizeCardType(task.task_type) === 'free'``）；普通 / 微型 /
-//   目标卡的完成、关怀与计时行为 **逐字不变**。
-// - 用户 **主动结束** 自由卡时，先问清楚（是否顺利 / 是否被中断 /
-//   实际活动 / 可选原因），用户确认后才停止计时并写事件：
-//   **绝不** 自动替用户选择"顺利"，**绝不** 把"打开了表单"或
-//   "计时已停止"当作反馈已保存。
-// - 反馈只复用既有 ``POST /api/task-feedback`` 与既有合法 event_type /
-//   reason_category；实际活动与本次结论放进既有 note 字段（JSON，
-//   与 accept_task 的 schema_version 约定兼容）。
-// - 中断绝不记为已完成：timer/complete 的 result 与事件的
-//   completion_status 都跟随用户的选择；计时停止失败 → 保留现状，
-//   绝不写反馈。
+// ============ 自由卡结束反馈（薄门面，M02-S02-G03 / FE-2 · #108）============
+// 结束反馈的唯一实现在 `static/modules/free-card/index.js`。
+// 合同要点（owner 唯一持有）：
+// - 只作用于 **正式自由卡**（`normalizeCardType(task.task_type) === 'free'`）；
+//   普通 / 微型 / 目标卡的完成、关怀与计时行为 **逐字不变**。
+// - 用户 **主动结束** 时先问清楚（顺利 / 中断 / 实际活动 / 可选原因），
+//   确认后才停止计时并写事件；**绝不** 替用户选「顺利」，
+//   **绝不** 把「打开了表单」或「计时已停止」当作反馈已保存。
+// - 中断绝不记为已完成；计时停止失败 → 保留现状、绝不写反馈。
 // - 保存失败 → 保留表单内容、允许重试；取消 → 绝不谎报保存成功。
-// - 成功保存 → 回到统一抽卡。
-var FREE_CARD_END_FORM_ID_PREFIX = 'freeCardEndForm_';
-// 接受自由卡时填写的活动（结束反馈的 **可编辑预填**；没有就留空）。
-var _freeCardAcceptedActivities = {};
-// 结束反馈的表单状态（面板快照 / 计时是否已停 / 时长），按 taskId 存。
-var _freeCardEndState = {};
-// 正在提交的自由卡结束反馈（避免重复提交）。
-var _pendingFreeCardEndId = null;
 
-// 是否是正式自由卡（沿用既有卡型判定，不发明新的卡型识别规则）。
+// 是否是正式自由卡（沿用既有卡型判定；唯一实现归 owner）。
 function isFreeCardTask(task) {
+  var owner = window.__freeCardOwner;
+  if (owner && typeof owner.isFreeCardTask === 'function') {
+    return owner.isFreeCardTask(task);
+  }
   return !!task && normalizeCardType(task.task_type) === 'free';
 }
 
-// 在 **同一张卡片** 内展开"结束反馈"表单（不新建页面）。
-// 是否顺利 / 是否被中断 **默认都不选中**：绝不替用户选择"顺利"。
+// 在同一张卡片内展开「结束反馈」表单。
 function openFreeCardEndForm(taskId) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) {
-    toast('任务不存在', 'err');
+  var owner = window.__freeCardOwner;
+  if (!owner) {
+    toast('自由卡模块尚未就绪，请稍后重试', 'err');
     return;
   }
-  var card = document.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
-  if (!card) { toast('请先抽一张卡牌', 'err'); return; }
-  var rightPanel = card.querySelector('.drawn-card-right-panel');
-  if (!rightPanel) return;
-
-  var formId = FREE_CARD_END_FORM_ID_PREFIX + numericId;
-  // 记住当前面板（取消时原样恢复"执行中"面板，计时继续走）。
-  // 只记第一次：再次打开（保存失败后重试）时 **不** 覆盖成表单本身。
-  var state = _freeCardEndState[numericId] || {};
-  if (typeof state.panelHtml !== 'string') {
-    state.panelHtml = rightPanel.innerHTML;
-  }
-  _freeCardEndState[numericId] = state;
-
-  rightPanel.innerHTML = '';
-
-  // 运行状态（保留计时显示：打开表单 **不代表** 计时已停止）。
-  var running = document.createElement('div');
-  running.style.cssText = 'text-align:center;margin-bottom:8px';
-  var runningText = document.createElement('div');
-  runningText.style.cssText = 'font-size:.78rem;color:var(--text-secondary);margin-bottom:4px';
-  runningText.textContent = '执行中...';
-  running.appendChild(runningText);
-  var timerDisplay = document.createElement('div');
-  timerDisplay.className = 'card-timer-display';
-  timerDisplay.style.cssText = 'font-family:var(--font-heading);font-size:1.3rem;color:var(--gold);margin-bottom:6px';
-  timerDisplay.textContent = '00:00';
-  running.appendChild(timerDisplay);
-  rightPanel.appendChild(running);
-
-  var box = document.createElement('div');
-  box.className = 'free-card-end-form';
-
-  var intro = document.createElement('div');
-  intro.style.cssText = 'font-size:.76rem;color:var(--text-secondary);margin-bottom:6px';
-  intro.textContent = '结束这张自由卡了？如实记一下，保存成功后才算数。';
-  box.appendChild(intro);
-
-  var outcomeLabel = document.createElement('div');
-  outcomeLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);margin-bottom:3px';
-  outcomeLabel.textContent = '这次是否顺利（必选，二选一）';
-  box.appendChild(outcomeLabel);
-
-  var smoothInput = document.createElement('input');
-  smoothInput.setAttribute('type', 'radio');
-  smoothInput.setAttribute('name', 'freeCardEndOutcome_' + numericId);
-  smoothInput.setAttribute('id', formId + '_smooth');
-  smoothInput.setAttribute('value', 'smooth');
-  var smoothLabel = document.createElement('label');
-  smoothLabel.setAttribute('for', formId + '_smooth');
-  smoothLabel.style.cssText = 'font-size:.78rem;display:flex;gap:6px;align-items:center;margin-bottom:4px';
-  var smoothText = document.createElement('span');
-  smoothText.textContent = '顺利完成了';
-  smoothLabel.appendChild(smoothInput);
-  smoothLabel.appendChild(smoothText);
-  box.appendChild(smoothLabel);
-
-  var interruptedInput = document.createElement('input');
-  interruptedInput.setAttribute('type', 'radio');
-  interruptedInput.setAttribute('name', 'freeCardEndOutcome_' + numericId);
-  interruptedInput.setAttribute('id', formId + '_interrupted');
-  interruptedInput.setAttribute('value', 'interrupted');
-  var interruptedLabel = document.createElement('label');
-  interruptedLabel.setAttribute('for', formId + '_interrupted');
-  interruptedLabel.style.cssText = 'font-size:.78rem;display:flex;gap:6px;align-items:center;margin-bottom:6px';
-  var interruptedText = document.createElement('span');
-  interruptedText.textContent = '中途被打断了';
-  interruptedLabel.appendChild(interruptedInput);
-  interruptedLabel.appendChild(interruptedText);
-  box.appendChild(interruptedLabel);
-
-  // 两个单选互斥（并 **不** 预选任何一项）。
-  smoothInput.addEventListener('click', function () {
-    smoothInput.checked = true;
-    interruptedInput.checked = false;
-  });
-  interruptedInput.addEventListener('click', function () {
-    interruptedInput.checked = true;
-    smoothInput.checked = false;
-  });
-
-  var activityLabel = document.createElement('label');
-  activityLabel.setAttribute('for', formId + '_activity');
-  activityLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);display:block;margin-bottom:3px';
-  activityLabel.textContent = '实际做了什么（必填，可修改）';
-  box.appendChild(activityLabel);
-
-  var activityInput = document.createElement('input');
-  activityInput.setAttribute('type', 'text');
-  activityInput.setAttribute('id', formId + '_activity');
-  activityInput.setAttribute('maxlength', String(FREE_CARD_MAX_ACTIVITY_LENGTH));
-  activityInput.setAttribute('placeholder', '例如：看了一集纪录片');
-  activityInput.style.cssText = 'width:100%;margin-bottom:6px;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
-  // 可编辑预填：接受时填写的活动（没有就留空，**绝不** 编造事实）。
-  var priorActivity = _freeCardAcceptedActivities[numericId];
-  if (typeof priorActivity === 'string' && priorActivity) activityInput.value = priorActivity;
-  box.appendChild(activityInput);
-
-  var reasonLabel = document.createElement('label');
-  reasonLabel.setAttribute('for', formId + '_reason');
-  reasonLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);display:block;margin-bottom:3px';
-  reasonLabel.textContent = '原因（可选）';
-  box.appendChild(reasonLabel);
-
-  var reasonInput = document.createElement('input');
-  reasonInput.setAttribute('type', 'text');
-  reasonInput.setAttribute('id', formId + '_reason');
-  reasonInput.setAttribute('maxlength', String(FREE_CARD_MAX_ACTIVITY_LENGTH));
-  reasonInput.setAttribute('placeholder', '例如：手机响了');
-  reasonInput.style.cssText = 'width:100%;margin-bottom:6px;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
-  box.appendChild(reasonInput);
-
-  var saveBtn = document.createElement('button');
-  saveBtn.className = 'btn pri';
-  saveBtn.setAttribute('id', formId + '_save');
-  saveBtn.style.cssText = 'width:100%;margin-bottom:6px';
-  saveBtn.textContent = '保存反馈';
-  saveBtn.addEventListener('click', function () { submitFreeCardEnd(numericId); });
-  box.appendChild(saveBtn);
-
-  var cancelBtn = document.createElement('button');
-  cancelBtn.className = 'btn';
-  cancelBtn.setAttribute('id', formId + '_cancel');
-  cancelBtn.style.cssText = 'width:100%';
-  cancelBtn.textContent = '取消';
-  cancelBtn.addEventListener('click', function () { cancelFreeCardEndForm(numericId); });
-  box.appendChild(cancelBtn);
-
-  rightPanel.appendChild(box);
+  return owner.openFreeCardEndForm(taskId);
 }
 
-// 取消结束反馈：取消 = 没有保存任何反馈，绝不谎报保存成功。
+// 取消结束反馈：取消 = 没有保存任何反馈。
 function cancelFreeCardEndForm(taskId) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) return;
-  var state = _freeCardEndState[numericId] || {};
-  if (state.timerStopped) {
-    // 计时已经停了 → 表单保留，用户可以再试一次保存。
-    toast('已取消保存，本次反馈还没有记录（可以再试一次）', 'inf');
-    return;
-  }
-  var card = document.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
-  if (card) {
-    var rightPanel = card.querySelector('.drawn-card-right-panel');
-    if (rightPanel && typeof state.panelHtml === 'string') {
-      // 原样恢复"执行中"面板（计时没有被停止，任务仍在进行）。
-      rightPanel.innerHTML = state.panelHtml;
-    }
-  }
-  delete _freeCardEndState[numericId];
-  toast('已取消，本次反馈没有保存', 'inf');
+  var owner = window.__freeCardOwner;
+  if (!owner) return;
+  return owner.cancelFreeCardEndForm(taskId);
 }
 
-// 提交自由卡结束反馈：先按用户的选择停止计时，再写既有反馈事件。
-async function submitFreeCardEnd(taskId) {
-  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
-  if (!isFinite(numericId) || numericId <= 0) {
-    toast('任务不存在', 'err');
-    return;
+// 提交结束反馈：先按用户选择停止计时，再写既有反馈事件。
+function submitFreeCardEnd(taskId) {
+  var owner = window.__freeCardOwner;
+  if (!owner) {
+    toast('自由卡模块尚未就绪，请稍后重试', 'err');
+    return Promise.resolve();
   }
-  // 避免重复提交（同一张卡在保存途中不再发起第二次提交）。
-  if (_pendingFreeCardEndId === numericId) return;
-
-  var formId = FREE_CARD_END_FORM_ID_PREFIX + numericId;
-  var smoothEl = document.getElementById(formId + '_smooth');
-  var interruptedEl = document.getElementById(formId + '_interrupted');
-  var activityEl = document.getElementById(formId + '_activity');
-  var reasonEl = document.getElementById(formId + '_reason');
-
-  // 是否顺利 / 是否被中断：必须由用户 **明确选择**（默认两者都不选中）。
-  var outcome = '';
-  if (smoothEl && smoothEl.checked) outcome = 'smooth';
-  else if (interruptedEl && interruptedEl.checked) outcome = 'interrupted';
-  if (!outcome) {
-    toast('请先选择：顺利完成了，还是中途被打断了', 'err');
-    return;
-  }
-
-  // 实际活动：必填（没填就 **绝不** 把它伪装成事实）。
-  var activityRaw = activityEl && typeof activityEl.value === 'string' ? activityEl.value : '';
-  var activity = activityRaw.trim();
-  if (!activity) {
-    toast('请填写这次实际做了什么', 'err');
-    return;
-  }
-  if (activity.length > FREE_CARD_MAX_ACTIVITY_LENGTH) {
-    toast('实际活动最多 200 字', 'err');
-    return;
-  }
-  if (/[\x00-\x1f\x7f]/.test(activity)) {
-    toast('实际活动包含非法字符', 'err');
-    return;
-  }
-  var reason = reasonEl && typeof reasonEl.value === 'string' ? reasonEl.value.trim() : '';
-  if (reason.length > FREE_CARD_MAX_ACTIVITY_LENGTH) {
-    toast('原因最多 200 字', 'err');
-    return;
-  }
-
-  var state = _freeCardEndState[numericId] || {};
-  var planned = state.planned != null ? state.planned : null;
-  var actual = state.actual != null ? state.actual : null;
-
-  _pendingFreeCardEndId = numericId;
-  try {
-    // AR03-G08：停止计时统一经 ESM timer owner（唯一生命周期所有者）。
-    var owner = await _getTimerOwner();
-    // === 停止计时（结果跟随用户的选择）===============================
-    if (!state.timerStopped) {
-      var _snap = _timerSnapshot();
-      var session = _snap.session;
-      if (session && session.id) {
-        // 计时属于别的任务 → 绝不动它，也绝不声称"结束成功"。
-        if (Number(session.task_id) !== numericId) {
-          toast('当前计时属于另一张卡，反馈没有保存，请重试', 'err');
-          return;
-        }
-        // AR03-G08：实际分钟数由 owner 统一计算（暂停时用 pausedElapsedMs，
-        // 运行时用 now-started + paused_seconds*1000，下限 1）。
-        actual = owner.getActualMinutes();
-        planned = session.planned_minutes != null ? session.planned_minutes : null;
-        var stopResult = (outcome === 'smooth') ? 'completed' : 'abandoned';
-        // 中断：绝不记为已完成（沿用既有"提前结束"的 abandoned 语义）。
-        var stopReason = (outcome === 'smooth') ? null : 'early_finish';
-        try {
-          await owner.completeSession({
-            sessionId: session.id,
-            actualMinutes: actual,
-            result: stopResult,
-            reason: stopReason
-          });
-        } catch (e) {
-          // 计时停止失败 → 保留现状：不写反馈、不清 dock、表单内容保留。
-          toast((e.message || '停止计时失败') + '；反馈没有保存，请重试', 'err');
-          return;
-        }
-        state.timerStopped = true;
-        state.outcome = outcome;
-        state.planned = planned;
-        state.actual = actual;
-        _freeCardEndState[numericId] = state;
-        // 计时已停 → 锁定结论（重试时结论不会与计时状态相矛盾）。
-        if (smoothEl) smoothEl.disabled = true;
-        if (interruptedEl) interruptedEl.disabled = true;
-        owner.stopInlineTimer();
-        _refreshTimerViews();
-      } else {
-        // 没有进行中的计时（例如计时早已被停掉）：不重复停止，
-        // 直接进入"写反馈"阶段。
-        state.timerStopped = true;
-        state.outcome = outcome;
-        _freeCardEndState[numericId] = state;
-      }
-    }
-
-    // === 写既有反馈事件（复用既有 /api/task-feedback 与合法字段）======
-    var eventType;
-    var completionStatus;
-    var reasonCategory;
-    var reasonDetail;
-    var outcomeLabel = outcome === 'smooth' ? '顺利完成' : '中途被打断';
-    if (outcome === 'smooth') {
-      eventType = (planned != null && actual != null && actual >= planned)
-        ? 'finish_on_time'
-        : 'finish_early';
-      completionStatus = 'completed';
-      reasonCategory = 'other';
-      reasonDetail = reason || '顺利完成';
-    } else {
-      eventType = 'abandon_task';
-      completionStatus = 'abandoned';
-      reasonCategory = 'external_interrupt';
-      reasonDetail = reason || '被中断';
-    }
-    // note：既有允许的 note 字段（自由事件的 note 语义保持自由），
-    // 用与 accept_task 一致的 schema_version 约定 + 一句可读摘要。
-    var note = JSON.stringify({
-      schema_version: 1,
-      outcome: outcome === 'smooth' ? 'smooth' : 'interrupted',
-      interrupted: outcome !== 'smooth',
-      activity: activity,
-      summary: outcomeLabel + '｜实际活动：' + activity
-    });
-
-    if (!state.feedbackSaved) {
-      try {
-        await api('/api/task-feedback', {
-          method: 'POST',
-          body: JSON.stringify({
-            task_id: numericId,
-            event_type: eventType,
-            planned_minutes: planned,
-            actual_minutes: actual,
-            completion_status: completionStatus,
-            reason_category: reasonCategory,
-            reason_detail: reasonDetail,
-            note: note
-          })
-        });
-      } catch (e) {
-        // 保存失败 → 保留表单内容、允许重试（绝不谎报保存成功）。
-        state.feedbackSaved = false;
-        _freeCardEndState[numericId] = state;
-        toast((e.message || '反馈保存失败') + '；已保留你填写的内容，请重试', 'err');
-        return;
-      }
-      state.feedbackSaved = true;
-      _freeCardEndState[numericId] = state;
-    }
-
-    // === 顺利结束 → 复用既有"任务完成"端点（中断绝不记为已完成）======
-    if (outcome === 'smooth' && !state.taskCompleted) {
-      try {
-        await api('/api/tasks/' + numericId + '/complete', { method: 'POST' });
-        await api('/api/tasks/' + numericId + '/move-to-discard', { method: 'POST' });
-      } catch (e) {
-        // 反馈已经保存；任务完成失败 → 如实告知，绝不谎报"全部完成"。
-        toast((e.message || '任务完成记录失败') + '；本次反馈已保存', 'err');
-        return;
-      }
-      state.taskCompleted = true;
-      _freeCardEndState[numericId] = state;
-    }
-
-    delete _freeCardEndState[numericId];
-    delete _freeCardAcceptedActivities[numericId];
-    toast('已记录这次自由卡的反馈', 'suc');
-    returnToUnifiedGachaAfterFreeCard();
-  } finally {
-    _pendingFreeCardEndId = null;
-  }
+  return owner.submitFreeCardEnd(taskId);
 }
 
 // 保存成功 → 回到统一抽卡（清理本次卡片，清空抽卡状态）。
@@ -1942,10 +1023,8 @@ function returnToUnifiedGachaAfterFreeCard() {
       '<div class="empty-state"><i class="fa-solid fa-circle-check" style="color:var(--green)"></i>' +
       '<p>已记录这次自由卡的反馈，可以继续抽卡了。</p></div>';
   }
-  if (typeof gachaState === 'object' && gachaState) {
-    gachaState.currentTaskId = null;
-    gachaState.canReplace = false;
-  }
+  var owner = window.__gachaOwner;
+  if (owner && typeof owner.resetCurrentCard === 'function') owner.resetCurrentCard();
   _currentDrawnTask = null;
   loadTasks();
   refreshGachaStats();
@@ -1959,6 +1038,17 @@ function returnToUnifiedGachaAfterFreeCard() {
 var _currentDrawnTask = null;
 // Idempotency guard for the timer-start POST reentrancy (M1.3A).
 var _pendingStartTaskId = null;
+
+// 窄 setter（FE-2 / #108）：抽卡结果缓存仍归 classic 层（`startTask` /
+// `findDrawnTask` 与计时 Dock 都读它），但写入方是 gacha owner。owner 不
+// 通过 window 偷查私有变量，而是经 `app.entry.js` 注入这两个函数。
+function _setCurrentDrawnTask(task) {
+  _currentDrawnTask = (task && typeof task === 'object') ? task : null;
+}
+
+function _setMultiDrawResults(list) {
+  multiDrawResults = Array.isArray(list) ? list : [];
+}
 
 async function startTask(taskId) {
   // Coerce taskId to a positive integer literal. The onclick= handler
@@ -2139,122 +1229,33 @@ async function checkTaskTimerStatus(taskId) {
   } catch (e) { /* ignore */ }
 }
 
+// 换卡（理由表单 / 开关 A / 提交）—— **唯一实现** 在 gacha owner 内。
+// 本节的同名函数只是无状态门面：模块未就绪时给出可见提示，绝不静默无响应。
+// 历史合同（仍生效）：理由必须用户显式选择，绝不静默回落成 other；
+// 只有换卡 **成功** 才推进换卡链并写 card_replaced/card_drawn/card_shown。
 function showReplaceReason(taskId) {
-  gachaState.replacedTaskId = taskId;
-  var bar = document.getElementById('replaceReasonBar');
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.id = 'replaceReasonBar';
-    bar.className = 'replace-reason';
-    // 理由 **没有** 默认选中项：用户必须自己明确选一个。
-    // 开关 A 复用本链状态；开关 B 每次新表单默认不勾选（不写入 gachaState）。
-    bar.innerHTML =
-      '<input type="radio" name="reason" value="low_energy" id="rr_low"><label for="rr_low">精力不足</label>' +
-      '<input type="radio" name="reason" value="no_time" id="rr_no"><label for="rr_no">时间不够</label>' +
-      '<input type="radio" name="reason" value="similar_done" id="rr_sim"><label for="rr_sim">刚做过类似</label>' +
-      '<input type="radio" name="reason" value="other" id="rr_ot"><label for="rr_ot">其他</label>' +
-      '<label class="replace-opt" for="rr_allow_repeat"><input type="checkbox" id="rr_allow_repeat"> 允许曾被更换的卡牌再次抽出</label>' +
-      '<label class="replace-opt" for="rr_hide_today"><input type="checkbox" id="rr_hide_today"> 我今天内不想再看到这张卡</label>' +
-      '<button class="btn pri sm" onclick="doReplace()">确认换牌</button>';
-    var card = document.getElementById('gachaResult').querySelector('.task-card.drawn-card');
-    if (card) card.appendChild(bar);
-  } else {
-    bar.style.display = 'flex';
-  }
-  // 每次打开表单都按链状态同步开关 A，并确保开关 B 未被勾选。
-  var allowEl = document.getElementById('rr_allow_repeat');
-  if (allowEl) allowEl.checked = !!gachaState.allowRepeatReplaced;
-  var hideEl = document.getElementById('rr_hide_today');
-  if (hideEl) hideEl.checked = false;
-}
-
-// 读取表单里的开关 A，并同步成本链状态（用户选择在链内保持）。
-function readAllowRepeatReplaced() {
-  var el = document.getElementById('rr_allow_repeat');
-  var value = !!(el && el.checked);
-  gachaState.allowRepeatReplaced = value;
-  return value;
-}
-
-async function doReplace() {
-  var rid = gachaState.replacedTaskId;
-  // M02-S03-G01-W04：理由 **必须显式选择**，绝不静默回落成 other。
-  var reasonEl = document.querySelector('#replaceReasonBar input[name="reason"]:checked');
-  if (!reasonEl) {
-    toast('请先选择换牌理由', 'err');
+  var owner = window.__gachaOwner;
+  if (!owner) {
+    toast('抽卡模块尚未就绪，请稍后重试', 'err');
     return;
   }
-  var reason = reasonEl.value;
-  var allowRepeat = readAllowRepeatReplaced();
-  var hideEl = document.getElementById('rr_hide_today');
-  var hideToday = !!(hideEl && hideEl.checked);
-  var chainIds = Array.isArray(gachaState.replacedTaskIds) ? gachaState.replacedTaskIds.slice() : [];
-  // M02-S03-G02-W03：同一条连续换卡链沿用同一个 session；
-  // 本次换牌是一个新的真实动作 → 新的 action id。
-  var actionId = newUnifiedGachaActionId('replace');
-  var replacedTaskId = unifiedGachaTaskId(rid);
-  try {
-    var availableMinutes = getGachaAvailableMinutes();
-    var r = await api('/api/gacha/replace', {
-      method: 'POST',
-      body: JSON.stringify({
-        task_id: rid,
-        reason: reason,
-        pool: gachaState.pool,
-        energy: gachaState.energy,
-        available_time: availableMinutes,
-        preferred_tag: gachaState.selectedTag || null,
-        replaced_task_ids: chainIds,
-        allow_repeat_replaced: allowRepeat,
-        hide_today: hideToday
-      })
-    });
-    if (r.task) {
-      if (r.pool) gachaState.pool = r.pool;
-      // 只有 **成功** 才把旧卡并入本链；失败时链与当前卡都保持不变。
-      if (chainIds.indexOf(rid) === -1) chainIds.push(rid);
-      gachaState.replacedTaskIds = chainIds;
-      gachaState.currentTaskId = r.task.id;
-      // 单抽路径换卡成功后 **仍可** 继续换卡（不永久关闭 canReplace）。
-      gachaState.canReplace = true;
-      // M1.3A: cache the active drawn task after a replace.
-      _currentDrawnTask = r.task;
-      document.getElementById('gachaResult').innerHTML = '';
-      document.getElementById('gachaResult').appendChild(renderDrawnCard(r.task, 0));
-      // M02-S03-G02-W03：只有成功才记录 card_replaced。
-      // task_id 指 **真实被换出的那张牌**；context 记录新牌 id、明确选择的
-      // 换牌理由、开关 A/B 与真实 pool。
-      var newTaskId = unifiedGachaTaskId(r.task.id);
-      if (replacedTaskId !== null) {
-        sendUnifiedGachaEvent('card_replaced', replacedTaskId, {
-          new_task_id: newTaskId,
-          reason: reason,
-          allow_repeat_replaced: allowRepeat,
-          hide_today: hideToday,
-          pool: r.pool || gachaState.pool,
-          replaced_task_ids: chainIds.slice()
-        }, unifiedGachaEventId(actionId, 'card_replaced', replacedTaskId));
-      }
-      // 换卡得到的 **新牌** 也是一次真实发牌 → card_drawn（新牌的真实 id）。
-      sendUnifiedGachaEvent('card_drawn', newTaskId, {
-        source: 'replace',
-        pool: r.pool || gachaState.pool,
-        energy: gachaState.energy,
-        available_time: availableMinutes,
-        preferred_tag: gachaState.selectedTag || null
-      }, unifiedGachaEventId(actionId, 'card_drawn', newTaskId));
-      // 新牌真正渲染进结果区 → 记录新牌的 card_shown。
-      reportUnifiedGachaCardShown(r.task.id, {
-        source: 'replace',
-        surface: 'result',
-        pool: r.pool || gachaState.pool
-      }, actionId);
-      toast('已换牌', 'inf');
-    }
-  } catch (e) {
-    // 失败：保留当前卡、保留表单与开关状态，显示错误并允许重试。
-    toast(e.message || '换牌失败', 'err');
+  return owner.showReplaceReason(taskId);
+}
+
+function readAllowRepeatReplaced() {
+  var owner = window.__gachaOwner;
+  if (owner) return owner.readAllowRepeatReplaced();
+  var el = document.getElementById('rr_allow_repeat');
+  return !!(el && el.checked);
+}
+
+function doReplace() {
+  var owner = window.__gachaOwner;
+  if (!owner) {
+    toast('抽卡模块尚未就绪，请稍后重试', 'err');
+    return Promise.resolve();
   }
+  return owner.doReplace();
 }
 
 // ============ 完成任务（自动反馈）============
@@ -2324,7 +1325,7 @@ function openFeedbackModalForTask(taskId, category, finishEarly) {
   var energyVal = document.getElementById('fbEnergyVal');
   if (energyVal) energyVal.textContent = '5';
   // 默认心情复位为 3（"满意"），并清除旧 .sel 标记
-  gachaState.feedbackMood = 3;
+  _feedbackMood = 3;
   document.querySelectorAll('.feedback-emoji button').forEach(function (b) {
     b.classList.remove('sel');
     if (b.getAttribute('data-mood') === '3') b.classList.add('sel');
@@ -2356,7 +1357,7 @@ function submitFeedback() {
   var energyEl = document.getElementById('fbEnergy');
   var energy = parseInt(energyEl ? energyEl.value : '5', 10);
   if (!isFinite(energy) || energy < 1 || energy > 10) energy = 5;
-  var mood = gachaState.feedbackMood;
+  var mood = _feedbackMood;
   if (!isFinite(mood) || mood < 1 || mood > 5) mood = 3;
   var body = { energy_after: energy, mood_after: mood };
   if (ctx.finishEarly) body.event_type = 'finish_early';
@@ -2432,80 +1433,14 @@ function careRest() {
     '<div class="empty-state"><i class="fa-solid fa-circle-check" style="color:var(--gold)"></i><p>休息也是一种进步，好好放松！</p></div>';
 }
 
-async function drawGachaWithCategory(includeCategory, excludeCategory) {
-  if (isDrawing) return;
-  isDrawing = true;
-  // 发起新抽卡 → 本链结束。
-  resetReplaceChain();
-  // M02-S03-G02-W03：一次新的抽卡 → 开启新的行为事件 session。
-  beginUnifiedGachaSession();
-  var actionId = newUnifiedGachaActionId('care');
-  var btn = document.getElementById('gachaBtn');
-  if (btn) btn.disabled = true;
-  var result = document.getElementById('gachaResult');
-  result.innerHTML = '<div class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i><p>正在抽卡...</p></div>';
-
-  try {
-    var availableMinutes = getGachaAvailableMinutes();
-    var r = await api('/api/gacha/care-draw', {
-      method: 'POST',
-      body: JSON.stringify({
-        pool: gachaState.pool,
-        energy: gachaState.energy,
-        available_time: availableMinutes,
-        preferred_tag: gachaState.selectedTag || null,
-        include_category: includeCategory || null,
-        exclude_category: excludeCategory || null
-      })
-    });
-    if (r.task) {
-      if (r.pool) gachaState.pool = r.pool;
-      gachaState.canReplace = r.can_replace !== false;
-      gachaState.currentTaskId = r.task.id;
-      // M1.3A: cache the active drawn task for the care-draw path.
-      _currentDrawnTask = r.task;
-      // M02-S03-G02-W03：服务端返回真实 task 后才记录 card_drawn。
-      var careTaskId = unifiedGachaTaskId(r.task.id);
-      var careContext = {
-        source: 'care_draw',
-        pool: r.pool || gachaState.pool,
-        energy: gachaState.energy,
-        available_time: availableMinutes,
-        preferred_tag: gachaState.selectedTag || null,
-        include_category: includeCategory || null,
-        exclude_category: excludeCategory || null
-      };
-      sendUnifiedGachaEvent('card_drawn', careTaskId, careContext,
-        unifiedGachaEventId(actionId, 'card_drawn', careTaskId));
-      // M02-S03-G02-W03："帮我选"（关怀模态的同科/换口味两条路径走
-      // /api/gacha/care-draw）成功返回新牌 → 记录 help_me_choose。
-      // context 只放 **实际** 的 include/exclude category 与 pool。
-      sendUnifiedGachaEvent('help_me_choose', careTaskId, {
-        include_category: includeCategory || null,
-        exclude_category: excludeCategory || null,
-        pool: careContext.pool
-      }, unifiedGachaEventId(actionId, 'help_me_choose', careTaskId));
-      result.innerHTML = '';
-      var stage = renderDrawnCard(r.task, 0);
-      result.appendChild(stage);
-      // 卡片真正进入结果区后才记录 card_shown。
-      reportUnifiedGachaCardShown(careTaskId,
-        { source: 'care_draw', surface: 'result', pool: careContext.pool }, actionId);
-      await playCardFlyAnimation(r.task);
-      updateDiscardPileVisual();
-    } else {
-      result.innerHTML = '<div class="empty-state mt24"><i class="fa-solid fa-box-open"></i><p>卡池空了，明天继续！</p></div>';
-      gachaState.currentTaskId = null;
-    }
-  } catch (e) {
-    toast(e.message || '抽卡失败', 'err');
-    result.innerHTML = '';
-    gachaState.currentTaskId = null;
+// 关怀抽卡（同科 / 换口味）—— **唯一实现** 在 gacha owner 内。
+function drawGachaWithCategory(includeCategory, excludeCategory) {
+  var owner = window.__gachaOwner;
+  if (!owner) {
+    toast('抽卡模块尚未就绪，请稍后重试', 'err');
+    return Promise.resolve();
   }
-
-  if (btn) btn.disabled = false;
-  isDrawing = false;
-  refreshGachaStats();
+  return owner.drawGachaWithCategory(includeCategory, excludeCategory);
 }
 
 // 将卡牌飞向弃牌堆
@@ -2547,7 +1482,7 @@ async function flyCardToDiscard(cardEl) {
 }
 
 function setMood(v, el) {
-  gachaState.feedbackMood = v;
+  _feedbackMood = v;
   document.querySelectorAll('.feedback-emoji button').forEach(function (b) { b.classList.remove('sel'); });
   el.classList.add('sel');
 }
@@ -2956,7 +1891,7 @@ async function openDepGraph() {
 //     closeActivityMgr / addActivity），src/index.html 的 inline onclick
 //     （shiftDate / openActivityMgr）、app.js 内的 addEventListener 调用点
 //     与导航 / INIT 调用点无需改动；
-//   - classic 层**不再**持有第二份日程业务实现，也不直连 /api/schedule/*。
+//   - classic 层**不再**持有第二份日程业务实现，也不直连日程接口。
 var _scheduleOwnerPromise = null;
 var _scheduleOwner = null;
 
@@ -3404,7 +2339,7 @@ function loadSleepPanel() {
 //   - 旧函数名全部保留（loadStateAssessmentPanel / openStateAssessmentModal /
 //     saveStateAssessment / closeStateAssessmentModal），app.js 内的
 //     addEventListener 调用点与启动调用无需改动；
-//   - classic 层**不再**持有第二份题目 / 答案状态，也不直连 /api/state/*。
+//   - classic 层**不再**持有第二份题目 / 答案状态，也不直连状态评估接口。
 var _stateAssessmentOwnerPromise = null;
 var _stateAssessmentOwner = null;
 

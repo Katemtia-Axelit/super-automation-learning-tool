@@ -234,12 +234,22 @@ class FrontendBehaviorEventStaticContractTests(unittest.TestCase):
         # 必须用服务端返回的真实 task id
         self.assertIn("unifiedGachaTaskId(r.task.id)", body)
 
-    def test_multi_draw_reports_every_valid_task(self):
-        body = _function_body(self.js, "drawGachaMulti")
-        self.assertTrue(body, "drawGachaMulti 必须存在")
-        self.assertIn("'card_drawn'", body)
-        self.assertIn("r.tasks.forEach", body)
-        self.assertIn("unifiedGachaTaskId(task && task.id)", body)
+    def test_multi_draw_is_retired_everywhere(self):
+        """连抽已退役（FE-2 / #108）：owner 不得再有实现，页面也不得接线。
+
+        迁移前本处断言「``drawGachaMulti`` 必须存在且逐个上报 card_drawn」。
+        连抽在本仓库**从未可用**（无 DOM、无 ``/api/gacha/multi-draw`` 端点），
+        FE-2 删除这份不可达实现 ⇒ 断言方向反转为「不得复活」。
+        """
+        for name in ("drawGachaMulti", "activateMultiCard", "renderMultiResults"):
+            with self.subTest(symbol=name):
+                self.assertNotIn(
+                    name,
+                    re.sub(r"(?m)^[ \t]*//[^\n]*$", "", self.js),
+                    f"{name} 属已退役的连抽，不得重新出现在 owner 内",
+                )
+        # 只读回退缓存仍然存在（findDrawnTask / startTask 引用它），但恒为空。
+        self.assertIn("var multiDrawResults = [];", self.app_js)
 
     def test_care_draw_reports_card_drawn_and_help_me_choose(self):
         body = _function_body(self.js, "drawGachaWithCategory")
@@ -333,19 +343,27 @@ class FrontendBehaviorEventStaticContractTests(unittest.TestCase):
                 )
 
     def test_multi_draw_empty_result_reports_nothing(self):
-        body = _function_body(self.js, "drawGachaMulti")
+        """连抽退役 ⇒ 不存在"空结果分支"；单抽的空结果分支仍不得上报事件。
+
+        迁移前本处断言 ``drawGachaMulti`` 的 ``else`` 分支形状。连抽已退役，
+        等价语义由**单抽**承担：卡池为空时只渲染空态，绝不写任何事件。
+        """
+        body = _function_body(self.js, "drawGacha")
         empty_branch = body.find("} else {")
-        self.assertNotEqual(empty_branch, -1, "drawGachaMulti 必须有 else 分支")
-        # 上报循环位于成功分支内（forEach 在 if (r.tasks && ...) 之后）
-        self.assertIn("r.tasks.forEach", body)
-        self.assertIn("if (r.tasks && r.tasks.length > 0)", body)
+        self.assertNotEqual(empty_branch, -1, "drawGacha 必须有 else 分支")
+        else_part = body[empty_branch:]
+        self.assertIn("empty-state", else_part, "空结果分支必须渲染空态")
+        self.assertNotIn(
+            "sendUnifiedGachaEvent(",
+            else_part,
+            "空结果分支不得上报任何抽卡事件",
+        )
 
     # -- 不阻断主操作 / 不伪造成功 ------------------------------------
     def test_reports_are_not_awaited(self):
         """上报不得 await：绝不阻断用户主操作等待事件写入。"""
         for name in (
             "drawGacha",
-            "drawGachaMulti",
             "drawGachaWithCategory",
             "doReplace",
         ):
@@ -382,7 +400,7 @@ class FrontendBehaviorEventStaticContractTests(unittest.TestCase):
 
     # -- session 生命周期 ----------------------------------------------
     def test_new_draw_starts_new_session(self):
-        for name in ("drawGacha", "drawGachaMulti", "drawGachaWithCategory"):
+        for name in ("drawGacha", "drawGachaWithCategory"):
             with self.subTest(function=name):
                 body = _function_body(self.js, name)
                 self.assertIn(

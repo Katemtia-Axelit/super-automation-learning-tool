@@ -75,18 +75,104 @@ function json(res, obj, status) {
   res.end(body);
 }
 
+// ---------------------------------------------------------------------------
+// 请求记录（合成计数断言用；全部在内存里，不落盘）
+// ---------------------------------------------------------------------------
+// `feedback` 存 POST /api/task-feedback 的解析后 body；
+// `posts` 记录每一次 POST/PUT 的方法 + 路径（用于「未选理由零写入」这类断言）。
+const records = {
+  draws: 0,
+  replaces: 0,
+  cares: 0,
+  timerStarts: 0,
+  timerCompletes: 0,
+  feedback: [],
+  posts: [],
+  taskWrites: [],
+  sleepWrites: [],
+  missing: [],
+};
+
+// 合成开关：`/__mode?free=1` 让下一次抽卡返回一张可派发的自由卡。
+const FLAGS = { free: false };
+
+function resetRecords() {
+  records.draws = 0;
+  records.replaces = 0;
+  records.cares = 0;
+  records.timerStarts = 0;
+  records.timerCompletes = 0;
+  records.feedback.length = 0;
+  records.posts.length = 0;
+  records.taskWrites.length = 0;
+  records.sleepWrites.length = 0;
+  records.missing.length = 0;
+}
+
+function syntheticTask(id, overrides) {
+  const base = {
+    id: id, name: '合成任务 ' + id, category: 'study', task_type: 'normal',
+    description: '', completed: 0, estimated_time: 25, draw_count_today: 0,
+    is_unlocked: 1, prerequisite_ids: [], tags: [], created_at: '2026-01-01T00:00:00',
+  };
+  return Object.assign(base, overrides || {});
+}
+
+function syntheticFreeCard() {
+  return syntheticTask(101, {
+    name: '合成自由卡', task_type: 'free', estimated_time: 25,
+    free_card_dispatchable: true, effective_minutes: 25,
+  });
+}
+
 // 合成响应：只保证前端「有数据可渲染」，不触任何真实存储。
-function mockApi(urlPath) {
+function mockApi(urlPath, method, body) {
+  const isWrite = method === 'POST' || method === 'PUT' || method === 'DELETE';
   if (urlPath === '/api/tasks') {
-    return [{
-      id: 1, name: '合成任务 A', category: 'study', task_type: 'normal',
-      description: '', completed: 0, estimated_time: 25, draw_count_today: 0,
-      is_unlocked: 1, prerequisite_ids: [], tags: [], created_at: '2026-01-01T00:00:00',
-    }, {
-      id: 2, name: '合成任务 B', category: 'study', task_type: 'normal',
-      description: '', completed: 0, estimated_time: 30, draw_count_today: 0,
-      is_unlocked: 1, prerequisite_ids: [], tags: [], created_at: '2026-01-01T00:00:00',
-    }];
+    if (isWrite) {
+      records.taskWrites.push({ method: method, body: body });
+      return syntheticTask(body && body.id ? body.id : 501, body || {});
+    }
+    return [syntheticTask(1), syntheticTask(2)];
+  }
+  if (/^\/api\/tasks\/\d+$/.test(urlPath) && isWrite) {
+    records.taskWrites.push({ method: method, body: body, path: urlPath });
+    return { ok: true };
+  }
+  if (/^\/api\/tasks\/\d+\/(complete|move-to-discard)$/.test(urlPath)) {
+    return { ok: true };
+  }
+  if (urlPath === '/api/state/sleep') {
+    if (method === 'POST') {
+      records.sleepWrites.push(body || {});
+      return { bed_time: (body && body.bed_time) || '', sleep_early_streak: 3 };
+    }
+    // 合成一条今日记录（面板必须有可渲染内容）。
+    const today = new Date().toISOString().slice(0, 10);
+    return [{ date: today, bed_time: '22:45', sleep_early_streak: 2, status: 'on_time' }];
+  }
+  if (urlPath === '/api/timer/start') {
+    records.timerStarts += 1;
+    return {
+      session_id: 777,
+      task_id: body && body.task_id,
+      started_at: new Date().toISOString(),
+      planned_minutes: body && body.planned_minutes,
+    };
+  }
+  if (urlPath === '/api/timer/complete') {
+    records.timerCompletes += 1;
+    return { ok: true };
+  }
+  if (urlPath === '/api/timer/pause' || urlPath === '/api/timer/resume') {
+    return { ok: true, paused_seconds: 0 };
+  }
+  if (urlPath === '/api/gacha/replace') {
+    records.replaces += 1;
+    return { task: syntheticTask(202, { name: '合成换来的卡' }), pool: 'fragment', can_replace: true };
+  }
+  if (urlPath === '/api/gacha/free-card/suggestion') {
+    return { suggestion: { activity: '看 20 分钟纪录片' } };
   }
   if (urlPath === '/api/tags') {
     return [{ id: 1, name: '合成标签', task_count: 2 }];
@@ -105,19 +191,21 @@ function mockApi(urlPath) {
     };
   }
   if (urlPath === '/api/gacha/draw') {
+    records.draws += 1;
+    records.posts.push({ method: method, path: urlPath });
+    if (FLAGS.free) {
+      FLAGS.free = false;
+      return { task: syntheticFreeCard(), pool: 'fragment', can_replace: true };
+    }
     return {
-      task: {
-        id: 101, name: '合成抽出的卡', category: 'study', task_type: 'normal',
-        description: '', estimated_time: 25, draw_count_today: 0,
-        is_unlocked: 1, prerequisite_ids: [], tags: [],
-      },
+      task: syntheticTask(101, { name: '合成抽出的卡' }),
       pool: 'fragment',
+      can_replace: true,
     };
   }
   if (urlPath === '/api/state/questions') {
     return { questions: [{ id: 'cognitive', q: '今天脑子转得动吗？', reverse: false, weight: 1 }] };
   }
-  if (urlPath === '/api/state/sleep') { return []; }
   if (urlPath === '/api/state/weekly-energy') { return []; }
   if (urlPath === '/api/timer/active') { return null; }
   if (urlPath === '/api/config') {
@@ -134,29 +222,61 @@ function mockApi(urlPath) {
   if (urlPath === '/api/discard/pile') { return []; }
   if (urlPath === '/api/schedule/slots') { return []; }
   if (urlPath === '/api/gacha/pools/detail') { return { fragment: { name: '碎片卡池', tasks: [] } }; }
-  if (urlPath === '/api/task-feedback') { return { saved: true, id: 1 }; }
+  if (urlPath === '/api/task-feedback') {
+    if (method === 'POST') { records.feedback.push(body || {}); }
+    return { saved: true, id: 1 };
+  }
   if (urlPath === '/api/tasks/1/feedback') { return { feedback_recorded: true }; }
   return {};
 }
 
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      try { resolve(raw ? JSON.parse(raw) : null); } catch (e) { resolve(null); }
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
 function startStaticServer() {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const urlPath = decodeURIComponent(req.url.split('?')[0]);
+    const method = (req.method || 'GET').toUpperCase();
+
+    if (urlPath === '/__mode') {
+      // 合成开关：/__mode?free=1 → 下一次抽卡返回可派发的自由卡。
+      const q = new URLSearchParams((req.url.split('?')[1] || ''));
+      FLAGS.free = q.get('free') === '1';
+      json(res, { ok: true, flags: FLAGS }, 200);
+      return;
+    }
 
     if (urlPath.startsWith('/api/')) {
-      // task-feedback 接受任意 POST（不校验 body），其余按 GET 语义
-      json(res, mockApi(urlPath), 200);
+      const body = (method === 'POST' || method === 'PUT') ? await readBody(req) : null;
+      if (method !== 'GET') {
+        records.posts.push({ method: method, path: urlPath });
+      }
+      json(res, mockApi(urlPath, method, body), 200);
       return;
     }
 
     let rel = urlPath === '/' ? '/src/index.html' : urlPath;
+    if (urlPath === '/favicon.ico') {
+      // 浏览器的自动请求：合成环境里直接给空图标，避免与「应用错误」混淆。
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (rel.startsWith('/static/')) { rel = rel.replace(/^\/static\//, '/static/'); }
     const abs = path.join(ROOT, rel);
     // 防目录穿越
     if (!abs.startsWith(ROOT)) { res.writeHead(403); res.end('forbidden'); return; }
 
     fs.readFile(abs, (err, buf) => {
-      if (err) { res.writeHead(404); res.end('not found'); return; }
+      if (err) { records.missing.push(rel); res.writeHead(404); res.end('not found'); return; }
       const ext = path.extname(abs).toLowerCase();
       res.writeHead(200, {
         'Content-Type': MIME[ext] || 'application/octet-stream',
@@ -219,8 +339,15 @@ async function main() {
 
   const pageErrors = [];
   const consoleErrors = [];
+  const failed404 = [];
   page.on('pageerror', (e) => { pageErrors.push(String(e && e.message ? e.message : e)); });
-  page.on('console', (m) => { if (m.type() === 'error') { consoleErrors.push(m.text()); } });
+  page.on('console', (m) => {
+    if (m.type() === 'error') {
+      const loc = m.location ? m.location() : null;
+      consoleErrors.push(m.text() + (loc && loc.url ? ' @ ' + loc.url : ''));
+    }
+  });
+  page.on('response', (r) => { if (r.status() === 404) { failed404.push(r.url()); } });
 
   try {
     await page.goto(baseUrl + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -254,8 +381,14 @@ async function main() {
 
     // --- P0-5 抽卡后卡片真的渲染出来 ---
     const btn = await page.$('#gachaBtn');
+    let clickError = null;
     if (btn) {
-      await btn.click();
+      try {
+        await btn.click({ timeout: 8000 });
+      } catch (e) {
+        // 按钮仍 disabled（例如 owner 未绑定）→ 不吞掉，记为 P0-5 失败证据。
+        clickError = String(e && e.message ? e.message.split('\n')[0] : e);
+      }
       await page.waitForTimeout(2500);
     }
     const drawState = await page.evaluate(() => {
@@ -270,9 +403,557 @@ async function main() {
       return { cards, resultLen: result ? (result.innerHTML || '').length : 0, toasts };
     });
     check('P0-5 抽卡后卡片渲染出来',
-      drawState.cards >= 1 && drawState.resultLen > 1000 && drawState.toasts.length === 0,
-      'drawn-card=' + drawState.cards + ' gachaResult.len=' + drawState.resultLen +
+      clickError === null && drawState.cards >= 1 && drawState.resultLen > 1000 &&
+      drawState.toasts.length === 0,
+      'clickError=' + (clickError === null ? 'null' : '"' + clickError + '"') +
+      ' drawn-card=' + drawState.cards + ' gachaResult.len=' + drawState.resultLen +
       ' toast=' + (drawState.toasts.length ? JSON.stringify(drawState.toasts.slice(0, 3)) : '0'));
+
+    // P0-5 未渲染 → 后续交互判定没有意义，直接收尾（负向验证时输出仍可读）。
+    if (clickError !== null) {
+      throw new Error('P0-5 之后的前置条件不成立（#gachaBtn 不可点）：' + clickError);
+    }
+
+    // =====================================================================
+    // §5.1 deferred 空窗：#gachaBtn 在 owner 就绪前不可点、零抽卡请求
+    // =====================================================================
+    // 用**独立页面**：把 `static/app.entry.js` 合成替换成空模块（合法 ESM，
+    // 不产生 console.error），classic app.js 照常执行 ⇒ 精确复现「classic 已跑、
+    // owner 尚未创建」的 deferred 空窗。
+    resetRecords();
+    const gapPage = await context.newPage();
+    const gapPageErrors = [];
+    const gapConsoleErrors = [];
+    gapPage.on('pageerror', (e) => { gapPageErrors.push(String(e && e.message ? e.message : e)); });
+    gapPage.on('console', (m) => { if (m.type() === 'error') { gapConsoleErrors.push(m.text()); } });
+    try {
+      await gapPage.route('**/static/app.entry.js', (route) => route.fulfill({
+        status: 200,
+        contentType: 'text/javascript; charset=utf-8',
+        body: '// boot-smoke: 合成空模块（阻断 owner 装配，复现 deferred 空窗）\n',
+      }));
+      await gapPage.goto(baseUrl + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await gapPage.waitForTimeout(1200);
+
+      const gapState = await gapPage.evaluate(() => {
+        const btn = document.getElementById('gachaBtn');
+        const hint = document.getElementById('gachaBtnLoadingHint');
+        const visible = (el) => {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          const cs = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+        };
+        return {
+          disabled: !!(btn && btn.disabled),
+          ariaDisabled: btn ? btn.getAttribute('aria-disabled') : null,
+          hintText: hint ? (hint.textContent || '').trim() : '',
+          hintVisible: visible(hint),
+          hasOwner: !!window.__gachaOwner,
+        };
+      });
+      check('P1-1 空窗：按钮 disabled + aria-disabled + loading 可见',
+        gapState.disabled && gapState.ariaDisabled === 'true' &&
+        gapState.hintVisible && gapState.hintText.indexOf('抽卡模块加载中') !== -1 &&
+        gapState.hasOwner === false,
+        'disabled=' + gapState.disabled + ' aria-disabled=' + gapState.ariaDisabled +
+        ' hintVisible=' + gapState.hintVisible + ' hint="' + gapState.hintText +
+        '" owner=' + gapState.hasOwner);
+
+      // 空窗期点击：**零**请求（disabled 按钮不派发 click；即便强行 dispatchEvent
+      // 也不应有 listener）。
+      await gapPage.evaluate(() => {
+        const btn = document.getElementById('gachaBtn');
+        if (btn) {
+          btn.click();
+          btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        }
+      });
+      await gapPage.waitForTimeout(600);
+      check('P1-2 空窗：click 不产生 /api/gacha/draw 也不写反馈',
+        records.draws === 0 && records.feedback.length === 0 && records.posts.length === 0,
+        'draw=' + records.draws + ' feedback=' + records.feedback.length +
+        ' posts=' + records.posts.length + ' pageerror=' + gapPageErrors.length +
+        ' console.error=' + gapConsoleErrors.length);
+    } finally {
+      await gapPage.close();
+    }
+
+    // =====================================================================
+    // §5.1 绑定后：一次真实 click → owner 调用 == 1、mock draw == 1
+    // =====================================================================
+    // spy 方式：在**页面加载前**包装 addEventListener，把 `#gachaBtn` 的 click
+    // handler 包一层计数器 ⇒ 计数的是 owner 那个 handler 的**真实调用次数**
+    // （双绑会得到 2；用 isDrawing 之类的状态位是察觉不到双绑的）。
+    resetRecords();
+    const spyPage = await context.newPage();
+    const spyErrors = [];
+    spyPage.on('pageerror', (e) => { spyErrors.push(String(e && e.message ? e.message : e)); });
+    try {
+      await spyPage.addInitScript(() => {
+        window.__gachaBtnClickBindings = 0;
+        window.__gachaDrawHandlerCalls = 0;
+        const orig = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function (type, fn, opts) {
+          if (type === 'click' && this && this.id === 'gachaBtn' && typeof fn === 'function') {
+            window.__gachaBtnClickBindings += 1;
+            const wrapped = function (ev) {
+              window.__gachaDrawHandlerCalls += 1;
+              return fn.call(this, ev);
+            };
+            return orig.call(this, type, wrapped, opts);
+          }
+          return orig.call(this, type, fn, opts);
+        };
+      });
+      await spyPage.goto(baseUrl + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+      // 等待 owner 装配完成（entry 是 deferred module）。
+      await spyPage.waitForFunction(() => !!window.__gachaOwner, null, { timeout: 15000 });
+      await spyPage.waitForTimeout(1200);
+
+      const boundState = await spyPage.evaluate(() => {
+        const btn = document.getElementById('gachaBtn');
+        return {
+          bindings: window.__gachaBtnClickBindings,
+          disabled: !!(btn && btn.disabled),
+          ariaDisabled: btn ? btn.getAttribute('aria-disabled') : null,
+          hint: !!document.getElementById('gachaBtnLoadingHint'),
+          loadingAttr: btn ? btn.getAttribute('data-loading') : null,
+        };
+      });
+      check('P1-3 绑定后：按钮已启用、loading 已清除、绑定处 == 1',
+        boundState.bindings === 1 && boundState.disabled === false &&
+        boundState.ariaDisabled === null && boundState.hint === false &&
+        boundState.loadingAttr === null,
+        'bindings=' + boundState.bindings + ' disabled=' + boundState.disabled +
+        ' aria-disabled=' + boundState.ariaDisabled + ' hint=' + boundState.hint +
+        ' data-loading=' + boundState.loadingAttr);
+
+      await spyPage.click('#gachaBtn');
+      await spyPage.waitForTimeout(2500);
+      const clickState = await spyPage.evaluate(() => ({
+        calls: window.__gachaDrawHandlerCalls,
+        cards: document.querySelectorAll('.drawn-card').length,
+        resultLen: (document.getElementById('gachaResult') || {}).innerHTML
+          ? document.getElementById('gachaResult').innerHTML.length : 0,
+      }));
+      check('P1-4 一次 click → owner handler 调用 == 1、mock draw == 1',
+        clickState.calls === 1 && records.draws === 1 &&
+        clickState.cards >= 1 && clickState.resultLen > 1000,
+        'ownerCalls=' + clickState.calls + ' mockDraw=' + records.draws +
+        ' drawn-card=' + clickState.cards + ' resultLen=' + clickState.resultLen +
+        ' pageerror=' + spyErrors.length);
+
+      // 同一次 draw 动作：card_drawn 与 card_shown 各恰 1 条，event_id 唯一。
+      const drawEvents = records.feedback.filter((x) => {
+        try { return JSON.parse(x.note || '{}').source === 'unified_gacha'; } catch (e) { return false; }
+      });
+      const byType = (t) => drawEvents.filter((x) => x.event_type === t);
+      const ids = drawEvents.map((x) => {
+        try { return JSON.parse(x.note || '{}').event_id; } catch (e) { return null; }
+      });
+      check('P1-5 单次 draw：card_drawn / card_shown 各 1 条且 event_id 唯一',
+        byType('card_drawn').length === 1 && byType('card_shown').length === 1 &&
+        new Set(ids).size === ids.length && ids.indexOf(null) === -1,
+        'drawn=' + byType('card_drawn').length + ' shown=' + byType('card_shown').length +
+        ' events=' + drawEvents.length + ' uniqueIds=' + (new Set(ids).size === ids.length));
+    } finally {
+      await spyPage.close();
+    }
+
+    // =====================================================================
+    // §5.2 换卡理由链（运行时 DOM + 零写入 / 恰一次写入）
+    // =====================================================================
+    resetRecords();
+    await page.evaluate(() => {
+      const el = document.querySelector('.drawn-card .drawn-card-right-panel');
+      if (el) el.innerHTML = '';
+    });
+    // 重新抽一张，确保有「换一张」入口（上一次点击后 can_replace=true）。
+    await page.click('#gachaBtn');
+    await page.waitForTimeout(2200);
+    await page.evaluate(() => {
+      const b = document.querySelector('.drawn-card button[onclick^="showReplaceReason"]');
+      if (b) b.click();
+    });
+    await page.waitForTimeout(300);
+    const replaceDom = await page.evaluate(() => ({
+      bar: !!document.getElementById('replaceReasonBar'),
+      allowRepeat: !!document.getElementById('rr_allow_repeat'),
+      hideToday: !!document.getElementById('rr_hide_today'),
+      checkedRadios: document.querySelectorAll('#replaceReasonBar input[name="reason"]:checked').length,
+    }));
+    check('P1-6 换卡表单：replaceReasonBar / rr_allow_repeat / rr_hide_today 运行时存在',
+      replaceDom.bar && replaceDom.allowRepeat && replaceDom.hideToday &&
+      replaceDom.checkedRadios === 0,
+      'bar=' + replaceDom.bar + ' allowRepeat=' + replaceDom.allowRepeat +
+      ' hideToday=' + replaceDom.hideToday + ' preChecked=' + replaceDom.checkedRadios);
+
+    const beforeReplace = records.posts.length;
+    await page.evaluate(() => { window.doReplace(); });
+    await page.waitForTimeout(600);
+    const afterEmptyReason = records.posts.length;
+    const emptyReasonToast = await page.evaluate(() => {
+      const t = document.querySelectorAll('[class*="toast"]');
+      const texts = [];
+      t.forEach((x) => { const v = (x.textContent || '').trim(); if (v) texts.push(v); });
+      return texts.join(' | ');
+    });
+    check('P1-7 未选理由确认 → 零写入且有提示',
+      afterEmptyReason === beforeReplace &&
+      emptyReasonToast.indexOf('请先选择换牌理由') !== -1,
+      'newPosts=' + (afterEmptyReason - beforeReplace) + ' toast="' +
+      emptyReasonToast.slice(0, 80) + '"');
+
+    resetRecords();
+    await page.evaluate(() => {
+      const r = document.getElementById('rr_low');
+      if (r) { r.checked = true; }
+      window.doReplace();
+    });
+    await page.waitForTimeout(2500);
+    const replaceEvents = records.feedback.map((x) => {
+      try { return JSON.parse(x.note || '{}'); } catch (e) { return {}; }
+    }).filter((n) => n.source === 'unified_gacha');
+    const replaceSessionIds = Array.from(new Set(replaceEvents.map((n) => n.session_id)));
+    const newCardRendered = await page.evaluate(() => {
+      const card = document.querySelector('.drawn-card[data-task-id="202"]');
+      return !!card;
+    });
+    check('P1-8 选理由确认 → replace/draw/shown 各 1 条、同 session、新卡已渲染',
+      records.replaces === 1 &&
+      records.feedback.filter((x) => x.event_type === 'card_replaced').length === 1 &&
+      replaceEvents.filter((n) => n.context && n.context.source === 'replace').length === 2 &&
+      replaceSessionIds.length === 1 && newCardRendered,
+      'replaceReq=' + records.replaces +
+      ' card_replaced=' + records.feedback.filter((x) => x.event_type === 'card_replaced').length +
+      ' sourceReplace=' + replaceEvents.filter((n) => n.context && n.context.source === 'replace').length +
+      ' sessions=' + JSON.stringify(replaceSessionIds) +
+      ' newCard=' + newCardRendered);
+
+    // =====================================================================
+    // §5.2 自由卡：接受（帮我选不提交 / 先启计时后写 accept_task）× 防重入
+    // =====================================================================
+    resetRecords();
+    // 合成开关：下一次 draw 返回可派发的自由卡（effective_minutes=25）。
+    await page.evaluate(() => fetch('/__mode?free=1'));
+    await page.evaluate(() => fetch('/__mode?free=1'));
+    await page.click('#gachaBtn');
+    await page.waitForTimeout(2200);
+    const freeCardState = await page.evaluate(() => {
+      const card = document.querySelector('.drawn-card[data-card-type="free"]');
+      let startBtn = null;
+      if (card) {
+        startBtn = card.querySelector('button[onclick^="startTask"]');
+        if (startBtn) startBtn.click();
+      }
+      return {
+        isFree: !!card,
+        primaryLabel: startBtn ? (startBtn.textContent || '').trim() : '',
+        form: !!document.querySelector('.free-card-accept-form'),
+      };
+    });
+    await page.waitForTimeout(400);
+    const acceptForm = await page.evaluate(() => {
+      const activity = document.getElementById('freeCardAcceptForm_101_activity');
+      const reason = document.getElementById('freeCardAcceptForm_101_reason');
+      return {
+        form: !!document.querySelector('.free-card-accept-form'),
+        activityId: !!activity,
+        reasonPrefilled: reason ? reason.value : '',
+      };
+    });
+    check('P1-9 自由卡：主操作是「接受自由卡」，点开同一张卡的接受表单',
+      freeCardState.isFree && freeCardState.primaryLabel.indexOf('接受自由卡') !== -1 &&
+      acceptForm.form && acceptForm.activityId &&
+      acceptForm.reasonPrefilled.indexOf('没有什么理由') !== -1,
+      'isFree=' + freeCardState.isFree + ' label="' + freeCardState.primaryLabel +
+      '" form=' + acceptForm.form + ' defaultReason="' + acceptForm.reasonPrefilled + '"');
+
+    // 「帮我选」：只填活动框，不提交、不启计时。
+    resetRecords();
+    await page.click('#freeCardAcceptForm_101_suggest');
+    await page.waitForTimeout(700);
+    const suggestState = await page.evaluate(() => {
+      const a = document.getElementById('freeCardAcceptForm_101_activity');
+      return {
+        activity: a ? a.value : '',
+        formStillOpen: !!document.querySelector('.free-card-accept-form'),
+      };
+    });
+    check('P1-10 「帮我选」只填活动、不提交、不启计时',
+      suggestState.activity === '看 20 分钟纪录片' && suggestState.formStillOpen &&
+      records.timerStarts === 0 && records.feedback.length === 0,
+      'activity="' + suggestState.activity + '" formOpen=' + suggestState.formStillOpen +
+      ' timerStart=' + records.timerStarts + ' feedback=' + records.feedback.length);
+
+    // 空活动 → 零写入（fail closed）。
+    resetRecords();
+    await page.evaluate(() => {
+      const a = document.getElementById('freeCardAcceptForm_101_activity');
+      if (a) a.value = '';
+      const btns = document.querySelectorAll('.free-card-accept-form button');
+      for (const b of btns) { if ((b.textContent || '').indexOf('开始') !== -1) { b.click(); return; } }
+    });
+    await page.waitForTimeout(500);
+    check('P1-11 空活动点开始 → 零计时、零写入',
+      records.timerStarts === 0 && records.feedback.length === 0,
+      'timerStart=' + records.timerStarts + ' feedback=' + records.feedback.length);
+
+    // 正常接受：先启计时、再写 accept_task 恰 1 条。
+    resetRecords();
+    await page.evaluate(() => {
+      const a = document.getElementById('freeCardAcceptForm_101_activity');
+      if (a) a.value = '看 20 分钟纪录片';
+      const btns = document.querySelectorAll('.free-card-accept-form button');
+      for (const b of btns) { if ((b.textContent || '').indexOf('开始') !== -1) { b.click(); return; } }
+    });
+    await page.waitForTimeout(1200);
+    const acceptResult = await page.evaluate(() => ({
+      endBtn: !!document.querySelector('.drawn-card[data-task-id="101"] button[onclick^="openFreeCardEndForm"]'),
+      panelText: (document.querySelector('.drawn-card[data-task-id="101"] .drawn-card-right-panel') || {}).textContent || '',
+    }));
+    check('P1-12 接受自由卡：先启计时、accept_task 恰 1 条、出现「结束并记录反馈」',
+      records.timerStarts === 1 &&
+      records.feedback.filter((x) => x.event_type === 'accept_task').length === 1 &&
+      acceptResult.endBtn && acceptResult.panelText.indexOf('执行中') !== -1,
+      'timerStart=' + records.timerStarts +
+      ' acceptEvents=' + records.feedback.filter((x) => x.event_type === 'accept_task').length +
+      ' endBtn=' + acceptResult.endBtn);
+
+    // 防重入：连点两次开始不双写（表单已换成执行中面板，第二次点击无入口）。
+    const beforeDouble = records.feedback.length;
+    await page.evaluate(() => {
+      if (window.__freeCardOwner) {
+        window.__freeCardOwner.submitFreeCardAccept(101);
+        window.__freeCardOwner.submitFreeCardAccept(101);
+      }
+    });
+    await page.waitForTimeout(800);
+    check('P1-13 连点接受不双写 accept_task',
+      records.feedback.filter((x) => x.event_type === 'accept_task').length === 1 &&
+      records.feedback.length === beforeDouble,
+      'acceptEvents=' + records.feedback.filter((x) => x.event_type === 'accept_task').length +
+      ' newFeedback=' + (records.feedback.length - beforeDouble));
+
+    // =====================================================================
+    // §5.2 自由卡结束：未选结论零写入 / 中断不记完成 / 顺利写入完成路径
+    // =====================================================================
+    await page.evaluate(() => {
+      const b = document.querySelector('.drawn-card[data-task-id="101"] button[onclick^="openFreeCardEndForm"]');
+      if (b) b.click();
+    });
+    await page.waitForTimeout(400);
+    const endForm = await page.evaluate(() => ({
+      form: !!document.querySelector('.free-card-end-form'),
+      smooth: !!document.getElementById('freeCardEndForm_101_smooth'),
+      interrupted: !!document.getElementById('freeCardEndForm_101_interrupted'),
+      preChecked: document.querySelectorAll('.free-card-end-form input[type=radio]:checked').length,
+      prefilledActivity: (document.getElementById('freeCardEndForm_101_activity') || {}).value || '',
+    }));
+    check('P1-14 结束表单：二选一都不预选、活动可编辑预填',
+      endForm.form && endForm.smooth && endForm.interrupted &&
+      endForm.preChecked === 0 && endForm.prefilledActivity === '看 20 分钟纪录片',
+      'form=' + endForm.form + ' preChecked=' + endForm.preChecked +
+      ' activity="' + endForm.prefilledActivity + '"');
+
+    // 未选结论 → 零停止、零写入。
+    resetRecords();
+    await page.evaluate(() => document.getElementById('freeCardEndForm_101_save').click());
+    await page.waitForTimeout(500);
+    check('P1-15 未选顺利/中断 → 零计时停止、零写入',
+      records.timerCompletes === 0 && records.feedback.length === 0,
+      'timerComplete=' + records.timerCompletes + ' feedback=' + records.feedback.length);
+
+    // 中断路径：绝不记 completed / 不写完成类事件、不记任务完成。
+    resetRecords();
+    await page.evaluate(() => {
+      const r = document.getElementById('freeCardEndForm_101_interrupted');
+      if (r) r.click();
+    });
+    await page.waitForTimeout(150);
+    await page.evaluate(() => document.getElementById('freeCardEndForm_101_save').click());
+    await page.waitForTimeout(1500);
+    const interruptedFeedback = records.feedback.filter((x) => x.event_type === 'abandon_task');
+    const completedCalls = records.posts.filter(
+      (p) => /^\/api\/tasks\/101\/(complete|move-to-discard)$/.test(p.path));
+    check('P1-16 中断保存：abandon_task 恰 1 条、result=abandoned、不记任务完成',
+      records.timerCompletes === 1 && interruptedFeedback.length === 1 &&
+      interruptedFeedback[0].completion_status === 'abandoned' &&
+      completedCalls.length === 0 &&
+      records.posts.filter((p) => p.path === '/api/timer/complete').length === 1,
+      'timerComplete=' + records.timerCompletes +
+      ' abandon=' + interruptedFeedback.length +
+      ' status=' + (interruptedFeedback[0] && interruptedFeedback[0].completion_status) +
+      ' completeCalls=' + completedCalls.length);
+
+    // 顺利路径：完成 + 弃牌各一次，事件是完成类。
+    resetRecords();
+    await page.evaluate(() => fetch('/__mode?free=1'));
+    await page.click('#gachaBtn');
+    await page.waitForTimeout(2200);
+    await page.evaluate(() => {
+      const startBtn = document.querySelector('.drawn-card[data-task-id="101"] button[onclick^="startTask"]');
+      if (startBtn) startBtn.click();
+    });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const a = document.getElementById('freeCardAcceptForm_101_activity');
+      if (a) a.value = '看 20 分钟纪录片';
+      const btns = document.querySelectorAll('.free-card-accept-form button');
+      for (const b of btns) { if ((b.textContent || '').indexOf('开始') !== -1) { b.click(); return; } }
+    });
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => {
+      const b = document.querySelector('.drawn-card[data-task-id="101"] button[onclick^="openFreeCardEndForm"]');
+      if (b) b.click();
+    });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const r = document.getElementById('freeCardEndForm_101_smooth');
+      if (r) r.click();
+    });
+    await page.waitForTimeout(150);
+    await page.evaluate(() => document.getElementById('freeCardEndForm_101_save').click());
+    await page.waitForTimeout(1800);
+    const smoothEvents = records.feedback.filter(
+      (x) => x.event_type === 'finish_early' || x.event_type === 'finish_on_time');
+    const smoothComplete = records.posts.filter((p) => p.path === '/api/tasks/101/complete');
+    const smoothDiscard = records.posts.filter((p) => p.path === '/api/tasks/101/move-to-discard');
+    const backToGacha = await page.evaluate(() => {
+      const r = document.getElementById('gachaResult');
+      return r ? (r.textContent || '').indexOf('可以继续抽卡了') !== -1 : false;
+    });
+    check('P1-17 顺利保存：完成类事件 1 条 + 完成/弃牌各 1 次 + 回到抽卡',
+      records.timerCompletes === 1 && smoothEvents.length === 1 &&
+      smoothEvents[0].completion_status === 'completed' &&
+      smoothComplete.length === 1 && smoothDiscard.length === 1 && backToGacha,
+      'timerComplete=' + records.timerCompletes + ' finishEvents=' + smoothEvents.length +
+      ' complete=' + smoothComplete.length + ' discard=' + smoothDiscard.length +
+      ' backToGacha=' + backToGacha);
+
+    // 交互阶段收尾：把到此刻为止的 pageerror / console.error 汇总成一条判定
+    // （负向验证时能明确看到是哪一段开始报错，而不是一个异常栈）。
+    // 静态 404 单独列出：它是「引用了不存在的静态文件」，与 JS 运行时错误不同，
+    // 也不能靠 mock 掩盖（缺的就是真文件）。
+    const uniqueMissing = Array.from(new Set(records.missing));
+    check('P1-24 交互全程 pageerror=0 / console.error=0',
+      pageErrors.length === 0 && consoleErrors.length === 0 && uniqueMissing.length === 0,
+      'pageerror=' + pageErrors.length +
+      (pageErrors.length ? ' [' + pageErrors.slice(0, 3).join(' | ') + ']' : '') +
+      ' console.error=' + consoleErrors.length +
+      (consoleErrors.length ? ' [' + consoleErrors.slice(0, 3).join(' | ') + ']' : '') +
+      ' 静态404=' + JSON.stringify(uniqueMissing) +
+      ' 404urls=' + JSON.stringify(Array.from(new Set(failed404))));
+
+    // =====================================================================
+    // §5.3 #94 必验：睡眠面板（打开 / 读取合成记录 / 保存）真实可交互
+    // =====================================================================
+    resetRecords();
+    await page.click('.nav-btn[data-page="schedule"]');
+    await page.waitForTimeout(1500);
+    const sleepPanelState = await page.evaluate(() => ({
+      active: (document.getElementById('page-schedule') || {}).className || '',
+      bedDisplay: (document.getElementById('sleepBedTimeDisplay') || {}).textContent || '',
+      streak: (document.getElementById('sleepStreakDisplay') || {}).textContent || '',
+      energyTableLen: ((document.getElementById('weeklyEnergyTable') || {}).innerHTML || '').length,
+    }));
+    check('P1-18 睡眠面板：切到日程页并渲染合成记录',
+      sleepPanelState.active.indexOf('active') !== -1 &&
+      sleepPanelState.bedDisplay === '22:45' && sleepPanelState.streak === '2',
+      'bed="' + sleepPanelState.bedDisplay + '" streak="' + sleepPanelState.streak +
+      '" energyLen=' + sleepPanelState.energyTableLen);
+
+    await page.evaluate(() => {
+      const inp = document.getElementById('sleepBedTimeInput');
+      if (inp) inp.value = '23:15';
+      document.getElementById('sleepSaveBtn').click();
+    });
+    await page.waitForTimeout(1000);
+    const sleepSaved = await page.evaluate(() => ({
+      display: (document.getElementById('sleepBedTimeDisplay') || {}).textContent || '',
+      streak: (document.getElementById('sleepStreakDisplay') || {}).textContent || '',
+    }));
+    check('P1-19 睡眠保存：#sleepSaveBtn → POST /api/state/sleep 并更新显示',
+      records.sleepWrites.length === 1 &&
+      records.sleepWrites[0].bed_time === '23:15' &&
+      records.sleepWrites[0].status === 'on_time' &&
+      sleepSaved.display === '23:15' && sleepSaved.streak === '3',
+      'writes=' + records.sleepWrites.length +
+      ' body=' + JSON.stringify(records.sleepWrites[0] || null) +
+      ' display="' + sleepSaved.display + '" streak="' + sleepSaved.streak + '"');
+
+    // 非法时间 → 零写入（fail closed，保留原显示）。
+    resetRecords();
+    await page.evaluate(() => {
+      const inp = document.getElementById('sleepBedTimeInput');
+      if (inp) inp.value = '';
+      document.getElementById('sleepSaveBtn').click();
+    });
+    await page.waitForTimeout(500);
+    check('P1-20 空入睡时间保存 → 零写入',
+      records.sleepWrites.length === 0,
+      'writes=' + records.sleepWrites.length);
+
+    // =====================================================================
+    // §5.3 #94 必验：任务卡类型选择与保存（新建 + 编辑两路）
+    // =====================================================================
+    resetRecords();
+    await page.click('.nav-btn[data-page="tasks"]');
+    await page.waitForTimeout(1200);
+    const cardTypes = ['free', 'micro', 'goal', 'standard'];
+    const typeResults = [];
+    for (const t of cardTypes) {
+      await page.evaluate((cardType) => {
+        window.openTaskEdit();
+        const name = document.getElementById('tfName');
+        if (name) name.value = '合成卡类型任务 ' + cardType;
+        const sel = document.getElementById('tfCardType');
+        if (sel) sel.value = cardType;
+        window.saveTask();
+      }, t);
+      await page.waitForTimeout(700);
+      typeResults.push(t);
+    }
+    const postedTypes = records.taskWrites
+      .filter((w) => w.method === 'POST')
+      .map((w) => w.body && w.body.task_type);
+    check('P1-21 新建任务：四种卡类型选择后保存，请求体携带所选类型',
+      postedTypes.length === 4 &&
+      cardTypes.every((t) => postedTypes.indexOf(t) !== -1),
+      'posted=' + JSON.stringify(postedTypes));
+
+    // 编辑已存在任务并改类型 → PUT 携带新类型。
+    resetRecords();
+    await page.evaluate(() => {
+      window.openTaskEdit(1);
+      const sel = document.getElementById('tfCardType');
+      if (sel) sel.value = 'micro';
+      window.saveTask();
+    });
+    await page.waitForTimeout(700);
+    const putWrite = records.taskWrites.filter((w) => w.method === 'PUT');
+    check('P1-22 编辑任务改类型 → PUT /api/tasks/1 携带 micro',
+      putWrite.length === 1 && putWrite[0].body && putWrite[0].body.task_type === 'micro' &&
+      putWrite[0].path === '/api/tasks/1',
+      'puts=' + putWrite.length + ' body.task_type=' +
+      (putWrite[0] && putWrite[0].body ? putWrite[0].body.task_type : null));
+
+    // 编辑但不改类型 → PUT 省略 task_type（绝不把旧值静默改写）。
+    resetRecords();
+    await page.evaluate(() => {
+      window.openTaskEdit(1);
+      window.saveTask();
+    });
+    await page.waitForTimeout(700);
+    const putUnchanged = records.taskWrites.filter((w) => w.method === 'PUT');
+    check('P1-23 编辑任务不改类型 → PUT 省略 task_type',
+      putUnchanged.length === 1 &&
+      Object.prototype.hasOwnProperty.call(putUnchanged[0].body || {}, 'task_type') === false,
+      'puts=' + putUnchanged.length +
+      ' hasTaskType=' + (putUnchanged[0]
+        ? Object.prototype.hasOwnProperty.call(putUnchanged[0].body || {}, 'task_type')
+        : null));
   } finally {
     await context.close();
     await browser.close();

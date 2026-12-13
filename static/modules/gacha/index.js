@@ -35,6 +35,9 @@
 //: 应用级启动标志：保证 initAppScoped() 的全局接线只做一次。
 var _appScopedInitialized = false;
 
+//: `#gachaBtn` 绑定标志：保证全页 **恰好一次** click 绑定（见 bindDrawButton）。
+var _drawBound = false;
+
 /**
  * 应用级（app-scoped）启动钩子。
  *
@@ -86,13 +89,10 @@ export function createGachaOwner(deps) {
   var timerRunning = deps._timerRunning;
   var setCurrentDrawnTask = deps.setCurrentDrawnTask;
   var setMultiDrawResults = deps.setMultiDrawResults;
-  // AR03-FE-P0：renderMultiResults / playCardFlyAnimation 改为**依赖注入**
+  // AR03-FE-P0：playCardFlyAnimation 改为**依赖注入**
   // （此前是从 ./presentation.js 的静态 import，但 presentation.js 并不导出
-  // 它们 ⇒ ESM 链接期失败 ⇒ 整个模块无法加载）。缺省实现是**安全的 no-op**，
+  // 它 ⇒ ESM 链接期失败 ⇒ 整个模块无法加载）。缺省实现是**安全的 no-op**，
   // 保证未注入时也不会抛错（与本模块「缺依赖就不崩」的既有风格一致）。
-  var renderMultiResults = typeof deps.renderMultiResults === 'function'
-    ? deps.renderMultiResults
-    : function () { return 0; };
   var playCardFlyAnimation = typeof deps.playCardFlyAnimation === 'function'
     ? deps.playCardFlyAnimation
     : function () { return Promise.resolve(); };
@@ -431,6 +431,59 @@ export function createGachaOwner(deps) {
     initGachaTagSelect();
   }
 
+  // `#gachaBtn` 的**唯一**一次 click 绑定（FE-2 / #108 · Plan 契约 A）。
+  //
+  // 背景：`init()` 只接管标签 / 精力 / 卡池，**不**绑定抽卡按钮；迁移前该绑定
+  // 的唯一位置是 classic `app.js` 顶层。迁移后绑定权收归 owner，本函数是
+  // 全页 **唯一** 给 `#gachaBtn` 加 listener 的地方。
+  //
+  // 幂等：`_drawBound` 标志 + 同一个 handler 引用 ⇒ 重复调用绝不产生第二个
+  // listener（否则一次点击会打两次 `/api/gacha/draw`）。
+  //
+  // 启用时机：绑定**成功之后**才把按钮从 classic 阶段的
+  // `disabled` + `aria-disabled="true"` + 「抽卡模块加载中」恢复成可点。
+  // 绑定失败（元素缺失 / 抛错）时按钮**保持** disabled + loading 并
+  // `console.error`，绝不静默变成「可点但无响应」的白点。
+  function bindDrawButton() {
+    if (_drawBound) return true;
+    var btn = documentRef.getElementById('gachaBtn');
+    if (!btn) {
+      console.error('[gacha] #gachaBtn 不存在，抽卡按钮保持禁用');
+      return false;
+    }
+    try {
+      btn.addEventListener('click', drawGacha);
+      _drawBound = true;
+      btn.disabled = false;
+      if (btn.removeAttribute) btn.removeAttribute('aria-disabled');
+      btn.classList.remove('is-loading');
+      if (btn.removeAttribute) btn.removeAttribute('data-loading');
+      // classic 占位写入的三样东西必须**一起**撤掉，否则会留下
+      // 「可点但仍在喊加载中」的自相矛盾状态：
+      //   1. `data-loading-label`（「抽卡模块加载中」文案来源）
+      //   2. 按钮图标（spinner → 原图标，原类名存在 `data-orig-icon`）
+      //   3. `#gachaBtnLoadingHint`（按钮下方那行可见提示）
+      if (btn.removeAttribute) {
+        btn.removeAttribute('data-loading-label');
+        btn.removeAttribute('title');
+      }
+      // 恢复 classic 占位前的原始 title（空字符串 ⇒ 不加）。
+      var origTitle = btn.getAttribute && btn.getAttribute('data-orig-title');
+      if (origTitle && btn.setAttribute) btn.setAttribute('title', origTitle);
+      if (btn.removeAttribute) btn.removeAttribute('data-orig-title');
+      var origIcon = btn.getAttribute && btn.getAttribute('data-orig-icon');
+      var icon = btn.querySelector ? btn.querySelector('i') : null;
+      if (icon && origIcon) icon.className = origIcon;
+      if (btn.removeAttribute) btn.removeAttribute('data-orig-icon');
+      var hint = documentRef.getElementById('gachaBtnLoadingHint');
+      if (hint && hint.parentNode) hint.parentNode.removeChild(hint);
+      return true;
+    } catch (e) {
+      console.error('[gacha] 绑定 #gachaBtn 失败', e);
+      return false;
+    }
+  }
+
   // ------------------------------------------------------------------
   // 单抽
   // ------------------------------------------------------------------
@@ -511,170 +564,6 @@ export function createGachaOwner(deps) {
     if (btn) btn.disabled = false;
     state.isDrawing = false;
     refreshGachaStats();
-  }
-
-  // ------------------------------------------------------------------
-  // 连抽
-  // ------------------------------------------------------------------
-  async function drawGachaMulti() {
-    // 检查共享锁
-    if (state.isDrawing) return;
-
-    // 检查计时器状态（唯一 session 来自 ESM timer owner）。
-    var _snap = timerSnapshot();
-    if (_snap.session && timerRunning()) {
-      var taskId = _snap.session.task_id;
-      var activeCard = documentRef.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"]');
-      if (activeCard) {
-        toast('请先完成当前计时任务', 'inf');
-        return;
-      }
-    }
-
-    var multiBtn = documentRef.getElementById('gachaMultiBtn');
-    var singleBtn = documentRef.getElementById('gachaBtn');
-    var countSelect = documentRef.getElementById('gachaMultiCount');
-
-    if (multiBtn) multiBtn.disabled = true;
-    if (singleBtn) singleBtn.disabled = true;
-
-    state.isDrawing = true;
-
-    var result = documentRef.getElementById('gachaResult');
-    var deck = documentRef.getElementById('gachaDeck');
-
-    // 清空单抽结果区（发起新连抽 → 本链结束）
-    resetReplaceChain();
-    if (result) result.innerHTML = '';
-    // 一次新的连抽 → 开启新的行为事件 session。
-    beginUnifiedGachaSession();
-    var actionId = newUnifiedGachaActionId('multi');
-
-    try {
-      var count = parseInt(countSelect ? countSelect.value : '3', 10);
-      count = Math.max(2, Math.min(5, count));
-      var availableMinutes = getGachaAvailableMinutes();
-
-      var r = await api('/api/gacha/multi-draw', {
-        method: 'POST',
-        body: JSON.stringify({
-          available_time: availableMinutes,
-          count: count,
-          energy: state.energy,
-          preferred_tag: state.selectedTag || null
-        })
-      });
-
-      if (r.tasks && r.tasks.length > 0) {
-        setMultiDrawResults(r.tasks);
-        // renderMultiResults 已迁至 ESM presentation owner；必须 await，
-        // 确保 DOM 确实渲染完成后才继续上报 card_shown。
-        var renderedCount = await renderMultiResults(r, activateMultiCard);
-        // 每张 **有效** 卡（真实 task id）各记一次 card_drawn。
-        r.tasks.forEach(function (task) {
-          var tid = unifiedGachaTaskId(task && task.id);
-          if (tid === null) return;  // 没有真实 task id → 不记录
-          sendUnifiedGachaEvent('card_drawn', tid, {
-            source: 'multi_draw',
-            pool: r.pool || state.pool,
-            energy: state.energy,
-            available_time: availableMinutes,
-            preferred_tag: state.selectedTag || null,
-            multi_count: count
-          }, unifiedGachaEventId(actionId, 'card_drawn', tid));
-        });
-        // 结果列表 **确实渲染** 出来 → 这些卡已进入结果区 → card_shown。
-        if (renderedCount > 0) {
-          r.tasks.forEach(function (task) {
-            var tid = unifiedGachaTaskId(task && task.id);
-            if (tid === null) return;
-            reportUnifiedGachaCardShown(tid, {
-              source: 'multi_draw',
-              surface: 'multi_list',
-              pool: r.pool || state.pool
-            }, actionId);
-          });
-        }
-        toast('抽到 ' + r.tasks.length + ' 张卡牌', 'suc');
-      } else {
-        // 空池或404
-        var multiResultArea = documentRef.getElementById('gachaMultiResult');
-        if (multiResultArea) {
-          multiResultArea.classList.add('hidden');
-        }
-        setMultiDrawResults([]);
-        toast('没有合适的任务', 'inf');
-      }
-    } catch (e) {
-      toast(e.message || '连抽失败', 'err');
-      // 清空多抽结果
-      var multiResultArea = documentRef.getElementById('gachaMultiResult');
-      if (multiResultArea) {
-        multiResultArea.classList.add('hidden');
-      }
-      setMultiDrawResults([]);
-    } finally {
-      if (multiBtn) multiBtn.disabled = false;
-      if (singleBtn) singleBtn.disabled = false;
-      state.isDrawing = false;
-      refreshGachaStats();
-    }
-  }
-
-  // 激活连抽中的一张卡（不再发任何 POST）。
-  function activateMultiCard(task, idx) {
-    // 检查是否有计时器正在运行（唯一 session 来自 ESM timer owner）。
-    var _snap = timerSnapshot();
-    if (_snap.session && timerRunning()) {
-      var activeTaskId = _snap.session.task_id;
-      if (activeTaskId && activeTaskId !== task.id) {
-        var activeCard = documentRef.querySelector('.task-card.drawn-card[data-task-id="' + activeTaskId + '"]');
-        if (activeCard) {
-          toast('请先完成当前计时任务', 'inf');
-          return;
-        }
-      }
-    }
-
-    // 更新选中状态UI + aria-pressed 同步
-    var items = documentRef.querySelectorAll('.gacha-multi-item');
-    items.forEach(function (item) {
-      item.classList.remove('activated');
-      if (item.setAttribute) {
-        item.setAttribute('aria-pressed', 'false');
-      }
-    });
-    var selectedItem = documentRef.querySelector('.gacha-multi-item[data-task-id="' + task.id + '"]');
-    if (selectedItem) {
-      selectedItem.classList.add('activated');
-      if (selectedItem.setAttribute) {
-        selectedItem.setAttribute('aria-pressed', 'true');
-      }
-      // 保持键盘焦点在选中项上，键盘用户不会丢失位置。
-      selectedItem.focus({ preventScroll: true });
-    }
-
-    // 清除单抽结果区
-    var result = documentRef.getElementById('gachaResult');
-    if (result) result.innerHTML = '';
-
-    // 激活卡牌 - 使用现有 renderDrawnCard
-    state.currentTaskId = task.id;
-    state.canReplace = false; // 多抽激活的卡牌不允许换卡
-
-    // 写回 classic 的 task cache（startTask / findDrawnTask 的唯一来源）。
-    setCurrentDrawnTask(task);
-
-    var stage = renderDrawnCard(task, 0, state.canReplace);
-    if (result && stage) {
-      result.appendChild(stage);
-      // 激活的卡真正进入结果区 → card_shown（沿用当前 session）。
-      reportUnifiedGachaCardShown(task.id, {
-        source: 'multi_draw',
-        surface: 'multi_activated',
-        pool: state.pool
-      });
-    }
   }
 
   // ------------------------------------------------------------------
@@ -765,6 +654,8 @@ export function createGachaOwner(deps) {
   return {
     // 初始化（标签 / 精力 / 卡池监听）
     init: init,
+    // `#gachaBtn` 的唯一一次 click 绑定（FE-2 / #108 契约 A）
+    bindDrawButton: bindDrawButton,
     // 换卡链
     resetReplaceChain: resetReplaceChain,
     readAllowRepeatReplaced: readAllowRepeatReplaced,
@@ -784,8 +675,8 @@ export function createGachaOwner(deps) {
     // 抽卡
     getGachaAvailableMinutes: getGachaAvailableMinutes,
     drawGacha: drawGacha,
-    drawGachaMulti: drawGachaMulti,
-    activateMultiCard: activateMultiCard,
+    // FE-2 / #108：连抽已退役（`drawGachaMulti` / `activateMultiCard` 已删除，
+    // 它们调用的 `/api/gacha/multi-draw` 与连抽 DOM 从来不存在）。
     drawGachaWithCategory: drawGachaWithCategory,
     resetCurrentCard: resetCurrentCard,
     // 只读状态快照（诊断用；不暴露内部可变对象）
