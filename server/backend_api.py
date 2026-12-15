@@ -2317,26 +2317,12 @@ def api_timer_complete():
     reason = data.get('reason', '')
     if not session_id:
         return jsonify({'error': 'session_id required'}), 400
+    from server.services import timer as timer_service
     conn = get_db_connection()
     try:
-        if result == 'abandoned':
-            from server.services import timer as timer_service
-            try:
-                return jsonify(timer_service.complete(
-                    conn, session_id, actual_minutes, result, reason
-                ))
-            except timer_service.TimerError as exc:
-                return jsonify({'error': exc.message}), exc.status
-        cur = conn.cursor()
-        now = datetime.now().isoformat()
-        # P3-Bug-B: 允许结束 running 或 paused 状态的会话
-        cur.execute('''UPDATE timer_sessions SET ended_at=?, actual_minutes=?, status="ended", result=?, reason=?
-                       WHERE id=? AND status IN ("running", "paused")''',
-                   (now, actual_minutes, result, reason, session_id))
-        conn.commit()
-        if cur.rowcount == 0:
-            return jsonify({'error': '计时会话未找到或已结束'}), 404
-        return jsonify({'ended': True, 'session_id': session_id, 'result': result})
+        return jsonify(timer_service.complete(conn, session_id, actual_minutes, result, reason))
+    except timer_service.TimerError as exc:
+        return jsonify({'error': exc.message}), exc.status
     finally:
         conn.close()
 
