@@ -2319,6 +2319,14 @@ def api_timer_complete():
         return jsonify({'error': 'session_id required'}), 400
     conn = get_db_connection()
     try:
+        if result == 'abandoned':
+            from server.services import timer as timer_service
+            try:
+                return jsonify(timer_service.complete(
+                    conn, session_id, actual_minutes, result, reason
+                ))
+            except timer_service.TimerError as exc:
+                return jsonify({'error': exc.message}), exc.status
         cur = conn.cursor()
         now = datetime.now().isoformat()
         # P3-Bug-B: 允许结束 running 或 paused 状态的会话

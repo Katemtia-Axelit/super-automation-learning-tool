@@ -57,7 +57,9 @@ def insert_completion_feedback(
 # task_feedback_events table
 # =============================================================================
 
-def insert_event(conn, event_data: Dict[str, Any]) -> int:
+def insert_event(
+    conn, event_data: Dict[str, Any], *, commit: bool = True
+) -> int:
     """Insert a row into task_feedback_events and return the new row id.
 
     Required keys in `event_data`: task_id, event_type, reason_category.
@@ -83,7 +85,8 @@ def insert_event(conn, event_data: Dict[str, Any]) -> int:
             now,
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.lastrowid
 
 

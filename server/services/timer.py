@@ -11,6 +11,7 @@ Migration source: backend_api.py L3054-3181.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -70,9 +71,60 @@ def complete(
     if not session_id:
         raise TimerError("session_id required", status=400)
     now_iso = datetime.now().isoformat()
-    ok = timer_repo.mark_completed(conn, session_id, now_iso, actual_minutes, result, reason)
-    if not ok:
-        raise TimerError("计时会话未找到或已结束", status=404)
+    if result == "abandoned":
+        # The session transition is the idempotency gate: only the request that
+        # changes a live row to ended may append its one abandonment event.
+        from server.repositories import feedback_repo
+
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT task_id, planned_minutes FROM timer_sessions "
+                "WHERE id=? AND status IN ('running', 'paused')",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                raise TimerError("计时会话未找到或已结束", status=404)
+            task_id, planned_minutes = row[0], row[1]
+            ok = timer_repo.mark_completed(
+                conn, session_id, now_iso, actual_minutes, result, reason,
+                commit=False,
+            )
+            if not ok:
+                raise TimerError("计时会话未找到或已结束", status=404)
+            feedback_repo.insert_event(
+                conn,
+                {
+                    "task_id": task_id,
+                    "event_type": "abandon_task",
+                    "planned_minutes": planned_minutes,
+                    "actual_minutes": actual_minutes,
+                    "completion_status": "abandoned",
+                    "reason_category": "other",
+                    "reason_detail": "用户选择放弃 / 中断",
+                    "note": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "event_id": f"timer-abandon-{session_id}",
+                            "session_id": session_id,
+                            "source": "timer_outcome",
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ),
+                },
+                commit=False,
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    else:
+        ok = timer_repo.mark_completed(
+            conn, session_id, now_iso, actual_minutes, result, reason
+        )
+        if not ok:
+            raise TimerError("计时会话未找到或已结束", status=404)
     return {"ended": True, "session_id": session_id, "result": result}
 
 
