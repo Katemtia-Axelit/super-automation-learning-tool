@@ -388,8 +388,12 @@ const classicDeps = vm.runInContext(`({
   loadTasks: loadTasks,
   loadTags: loadTags,
   deleteTask: deleteTask,
-  getTasks: function () { return allTasks; },
-  getTags: function () { return allTags; }
+  getTasks: function () {
+    return window.__tasksOwner ? window.__tasksOwner.getTaskViews() : (allTasks || []);
+  },
+  getTags: function () {
+    return window.__tasksOwner ? window.__tasksOwner.getTagViews() : (allTags || []);
+  }
 })`, ctx);
 
 const editorOwner = editorModule.createTaskEditorOwner(Object.assign({

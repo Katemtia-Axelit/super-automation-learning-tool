@@ -1138,7 +1138,8 @@ class _SandboxCase(unittest.TestCase):
         // 通过 owner 的窄 setter 写回 classic 缓存（生产路径同样如此）。
         gachaOwner.resetCurrentCard();
         app._setCurrentDrawnTask(task);
-        app.allTasks = [task];
+        if (app.__tasksOwner) app.__tasksOwner.setTasks([task]);
+        else app.allTasks = [task];
         // 自由卡不可换卡（`canReplace=false`）：渲染器第三参显式传入。
         const stage = app.renderDrawnCard(task, 0, false);
         const result = dom.getElementById('gachaResult');

@@ -1103,7 +1103,12 @@ function getM13aBundle() {
     // array after the bundle is ready.
     await page.evaluate(() => {
       var t = { id: 2, name: 'Solve 5 algebra problems', estimated_time: 25, is_unlocked: true, tags: ['math'] };
-      window.allTasks = (window.allTasks || []).concat([t]);
+      // FE-4 / #110：allTasks 已是只读投影 ⇒ 经 owner 窄 setter 注入。
+      if (window.__tasksOwner) {
+        window.__tasksOwner.setTasks(window.__tasksOwner.getTaskViews().concat([t]));
+      } else {
+        window.allTasks = (window.allTasks || []).concat([t]);
+      }
     });
 
     await page.click('#gachaMultiBtn');
@@ -2418,7 +2423,9 @@ window.__gachaOwner = {
 
 // === wire the owner with synthetic (DOM-backed) dependencies ===
 var __m13dLifecycleOwner = createTaskLifecycleOwner({
-  getTasks: function () { return window.allTasks || []; },
+  getTasks: function () {
+    return window.__tasksOwner ? window.__tasksOwner.getTaskViews() : (window.allTasks || []);
+  },
   flyDrawnCardToDiscard: flyDrawnCardToDiscard,
   loadTasks: loadTasks,
   refreshGachaStats: refreshGachaStats,
@@ -2619,9 +2626,11 @@ window.__harness_ready_m13d = true;
     // Seed allTasks so completeWithFeedback passes the unlocked gate
     // (the test uses an in-memory task list, not /api/tasks).
     await page.evaluate(() => {
-      window.allTasks = [{
+      var seeded = [{
         id: 2, name: 'M1.3D test task', is_unlocked: true, category: 'study',
       }];
+      if (window.__tasksOwner) window.__tasksOwner.setTasks(seeded);
+      else window.allTasks = seeded;
     });
 
     // (A.1) Trigger completeWithFeedback(2). The real function must:
@@ -2771,7 +2780,9 @@ window.__harness_ready_m13d = true;
     });
 
     await page.evaluate(() => {
-      window.allTasks = [{ id: 2, name: 'B test', is_unlocked: true, category: 'study' }];
+      var seeded = [{ id: 2, name: 'B test', is_unlocked: true, category: 'study' }];
+      if (window.__tasksOwner) window.__tasksOwner.setTasks(seeded);
+      else window.allTasks = seeded;
     });
 
     await page.evaluate(async () => { await completeWithFeedback(2); });

@@ -474,19 +474,23 @@ const APP_JS_GLOBAL_WHITELIST = {
   //   __getTasksOwnerSync / __getFreeCardOwnerSync    → 仅命中 **过时的测试断言**
   //   renderDrawnCardResult                          → 仅命中 **注入形参**
   //                                                    （modules/tasks/lifecycle.js 的 dep(...)）
-  //   __tasksOwner                                   → 仅命中 **一处只读探针**
-  //                                                    （modules/tasks/index.js:318，
-  //                                                     且 `window.__tasksOwner`
-  //                                                     **从未被写** ⇒ 恒为 null）
+  //   __tasksOwner                                   → 仅命中 **装配根**
+  //                                                    （static/app.entry.js
+  //                                                     的只读 getter 写入）
+  //                                                    与一处只读探针
+  //                                                    （modules/tasks/index.js）
   //
   // ⇒ 它们都 **不是** app.js 的可写全局 ⇒ 登记它们只会让白名单腐化
   //    （门禁的「条目已不存在」告警正是为此设计）。
 
-  // --- AR03-FE-G04（批次 C-4）：登记 3 条 **确实存在** 的可写全局 ---
+  // AR03-FE-G04（批次 C-4）：登记 3 条 **确实存在** 的可写全局 ---
   //
   // 这三条是 **真实存在** 的可写全局（不是「门禁误报」），此前未登记。
-  '_renderLock': '渲染调度状态：renderTasks() 的重入锁（防重入 + 折叠重绘）',
-  '_renderPending': '渲染调度状态：重入期间挂起的「需要再渲染一次」标记',
+  //
+  // FE-4 / #110（任务列表 owner 归位）：``renderTasks`` 的防重入锁已随实现
+  // 迁入 tasks owner 的闭包（``static/modules/tasks/index.js``）⇒ classic
+  // 层不再写 ``window._renderLock`` / ``window._renderPending``，两条白名单
+  // 条目同时删除（否则门禁会报「条目已不存在」）。
 
   // --- FE-2 / #108（抽卡与自由卡收敛）：**删除** 1 条已腐化条目 ---
   //

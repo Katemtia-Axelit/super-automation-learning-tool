@@ -39,6 +39,7 @@ import {
 } from './modules/gacha/presentation.js';
 import { createFreeCardOwner } from './modules/free-card/index.js';
 import {
+  createTasksOwner,
   meta as tasksMeta,
   mount as tasksMount,
   unmount as tasksUnmount
@@ -91,6 +92,53 @@ if (registry) {
 }
 
 // ---------------------------------------------------------------------------
+// 任务列表 owner（FE-4 / #110）
+// ---------------------------------------------------------------------------
+// 任务列表 / 标签 / 筛选的 **唯一权威状态** 归 tasks owner 的闭包
+// （`static/modules/tasks/index.js`）。装配根是唯一装配位：
+//   * 依赖全部从 classic 层 **读取并注入**（不新建 API client / Store / 总线）；
+//   * 只读 getter 暴露 owner（`window.__tasksOwner`），外部无法替换实例；
+//   * owner 的公开方法只返回原始值 / 冻结状态 / 冻结投影，
+//     setter 输入在 owner 边界被复制 ⇒ 不存在第二份可写快照。
+function createTasksOwnerFromClassic() {
+  return createTasksOwner({
+    api: window.api,
+    toast: window.toast,
+    escapeHtml: window.escapeHtml,
+    documentRef: document,
+    prereqHint: window.prereqHint,
+    buildTaskCardHtml: window.buildTaskCardHtml,
+    onTasksChanged: function () { window.populateTimerTaskSelect(); }
+  });
+}
+
+const tasksOwner = createTasksOwnerFromClassic();
+
+// 只读 getter：任何外部代码都无法把它替换成第二个实例。
+Object.defineProperty(window, '__tasksOwner', {
+  get: function () { return tasksOwner; },
+  configurable: true
+});
+
+// classic app.js 的顶层 `loadTasks(); loadTags();`（本轮移出）发生在
+// owner 创建 **之前**。这里在 owner 就绪后补一次，保证任务页与标签栏
+// 最终一定被加载，而不依赖首次调用的时机。
+function loadTasksOnce() {
+  Promise.resolve(tasksOwner.loadTags()).catch(function (err) {
+    console.error('[tasks] initial loadTags', err);
+  });
+  Promise.resolve(tasksOwner.loadTasks()).catch(function (err) {
+    console.error('[tasks] initial loadTasks', err);
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', loadTasksOnce);
+} else {
+  loadTasksOnce();
+}
+
+// ---------------------------------------------------------------------------
 // 任务编辑器 owner（AR03-G13）
 // ---------------------------------------------------------------------------
 // 依赖全部从 classic 层**读取并注入**（不新建 API client / Store / 事件总线）：
@@ -110,8 +158,8 @@ function createEditorOwnerFromClassic() {
     closeModal: window.closeModal,
     escapeHtml: window.escapeHtml,
     normalizeCardType: window.normalizeCardType,
-    getTasks: function () { return window.allTasks || []; },
-    getTags: function () { return window.allTags || []; },
+    getTasks: function () { return window.__tasksOwner ? window.__tasksOwner.getTaskViews() : []; },
+    getTags: function () { return window.__tasksOwner ? window.__tasksOwner.getTagViews() : []; },
     loadTasks: window.loadTasks,
     loadTags: window.loadTags,
     deleteTask: window.deleteTask
