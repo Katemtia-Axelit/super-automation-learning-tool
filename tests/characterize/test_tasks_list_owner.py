@@ -1,0 +1,246 @@
+"""FE-4 / #110：任务列表、标签与筛选的 **唯一 owner** 契约测试。
+
+背景（2026-12-14，基线 ``main@cbc2034``）
+----------------------------------------
+``static/app.js`` 仍持有可写三连 ``var allTasks/allTags/selectedTagFilter``；
+``static/modules/tasks/index.js`` 另有一份闭包状态，但 **从未被装配**
+（全仓无 ``createTasksOwner(`` 调用点）。本文件把 FE-4 的目标不变式写成
+**静态** 断言：
+
+1. classic 层不再持有可写任务/标签/筛选状态（无 ``var allTasks`` 声明、
+   无 ``allTasks =`` 赋值）；
+2. classic 兼容面是 **只读 getter**（有 ``get``、无 ``set``），且返回的是
+   owner 的 **投影**，不是权威数组；
+3. owner 的公开 API **不返回** 权威数组 / 内部任务对象
+   （``getTasks`` / ``getTags`` / ``findTaskById`` 不再公开）；
+4. owner 读 API 全部返回原始值或冻结投影
+   （``getTaskCount`` / ``getTaskViews`` / ``getTagViews`` / ``findTaskView`` /
+   ``forEachTaskView``）；
+5. ``setTasks`` / ``setTags`` 在 **输入边界** 复制调用方数据
+   （输入数组/对象不再被按引用保留），返回值是状态对象而不是数组；
+6. ``loadTasks`` / ``loadTags`` 返回值不是权威数组；
+7. ``createTasksOwner`` 的调用点 **全仓库唯一**，且在唯一装配根
+   ``static/app.entry.js``；
+8. 响应形状的嵌套容器清单与投影的深拷贝字段一致
+   （``tags`` / ``prerequisite_ids``）。
+
+保护边界
+--------
+本文件 **只读** 仓库；不写任何文件；不触碰生产 DB / config / notes。
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+STATIC_ROOT = PROJECT_ROOT / "static"
+APP_JS = STATIC_ROOT / "app.js"
+APP_ENTRY_JS = STATIC_ROOT / "app.entry.js"
+TASKS_JS = STATIC_ROOT / "modules" / "tasks" / "index.js"
+
+#: 任务响应里真实存在的嵌套容器列
+#: （``server/blueprints/tasks_bp.py::_row_to_dict`` 只解析 ``prerequisite_ids``；
+#: ``tags`` 由编辑器在任务对象上附加）。
+NESTED_TASK_FIELDS = ("tags", "prerequisite_ids")
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _function_body(source: str, name: str) -> str:
+    """按花括号配平抽取 ``function <name>(...) { ... }`` 的源码体。"""
+    match = re.search(
+        r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
+        source,
+    )
+    if not match:
+        return ""
+    start = match.end() - 1
+    depth = 0
+    for i in range(start, len(source)):
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : i + 1]
+    return ""
+
+
+class TasksListOwnerContractTests(unittest.TestCase):
+    """FE-4 的目标不变式（实现前应为 RED）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app_js = _read(APP_JS)
+        cls.entry = _read(APP_ENTRY_JS)
+        cls.tasks_js = _read(TASKS_JS)
+
+    # --- 1. classic 层零可写状态 --------------------------------------
+    def test_classic_app_js_has_no_writable_task_state(self):
+        self.assertNotRegex(
+            self.app_js,
+            r"\bvar\s+allTasks\b",
+            "static/app.js 不得再声明可写 allTasks（唯一权威在 tasks owner）",
+        )
+        self.assertNotRegex(
+            self.app_js,
+            r"(?<![\w.$])allTasks\s*=(?!=)",
+            "static/app.js 不得再赋值 allTasks（第二份可写快照）",
+        )
+        self.assertNotRegex(
+            self.app_js,
+            r"\bvar\s+allTags\b",
+            "static/app.js 不得再声明可写 allTags",
+        )
+        self.assertNotRegex(
+            self.app_js,
+            r"\bvar\s+selectedTagFilter\b",
+            "static/app.js 不得再声明可写 selectedTagFilter",
+        )
+
+    # --- 2. 兼容面：只读 getter + 投影 ---------------------------------
+    def test_compat_surface_is_read_only_projection(self):
+        self.assertIn(
+            "['allTasks', 'allTags', 'selectedTagFilter']",
+            self.app_js,
+            "兼容全局必须在同一处统一声明为只读 getter",
+        )
+        self.assertRegex(
+            self.app_js,
+            r"Object\.defineProperty\(\s*window\s*,\s*name\s*,",
+            "兼容全局必须经 Object.defineProperty 定义",
+        )
+        # 兼容 getter 必须返回 owner 的投影方法，而不是私有数组。
+        self.assertIn("getTaskViews()", self.app_js,
+                      "window.allTasks 必须返回 owner 的冻结投影 getTaskViews()")
+        self.assertIn("getTagViews()", self.app_js,
+                      "window.allTags 必须返回 owner 的冻结投影 getTagViews()")
+        # 整个 defineProperty 块内不得出现 setter。
+        blocks = re.findall(
+            r"Object\.defineProperty\(\s*window\s*,\s*name\s*,.*?\n\s*\}\s*\}\);",
+            self.app_js,
+            re.S,
+        )
+        self.assertTrue(blocks, "找不到兼容 getter 的 defineProperty 块")
+        for block in blocks:
+            self.assertNotRegex(block, r"\bset\s*:", "兼容 getter 不得带 setter")
+
+    # --- 3. owner 公开 API 不返回权威 ----------------------------------
+    def test_owner_public_api_does_not_expose_authority(self):
+        public_block = self.tasks_js[self.tasks_js.rindex("return {"):]
+        for banned in ("getTasks:", "getTags:", "findTaskById:"):
+            self.assertNotIn(
+                banned,
+                public_block,
+                "owner 公开 API 不得导出 %s（会外泄权威数组/内部对象）" % banned,
+            )
+
+    def test_owner_exposes_projection_read_api(self):
+        public_block = self.tasks_js[self.tasks_js.rindex("return {"):]
+        for name in (
+            "getTaskCount",
+            "getTaskViews",
+            "getTagViews",
+            "findTaskView",
+            "forEachTaskView",
+        ):
+            self.assertIn(
+                name + ":",
+                public_block,
+                "owner 必须公开投影读方法 %s" % name,
+            )
+
+    # --- 4. 读方法返回冻结投影 ----------------------------------------
+    def test_read_methods_return_frozen_projections(self):
+        for name in ("getTaskViews", "getTagViews", "findTaskView"):
+            body = _function_body(self.tasks_js, name)
+            self.assertTrue(body, "缺少函数 %s" % name)
+            self.assertRegex(
+                body,
+                r"Object\.freeze|frozenCopy",
+                "%s 必须返回冻结值（调用方不可改权威）" % name,
+            )
+        copy_body = _function_body(self.tasks_js, "frozenCopy")
+        self.assertRegex(copy_body, r"Object\.freeze", "frozenCopy 必须冻结返回值")
+        for field in NESTED_TASK_FIELDS:
+            self.assertIn(
+                "'" + field + "'",
+                self.tasks_js,
+                "投影必须显式处理嵌套容器 %s" % field,
+            )
+
+    # --- 5. setter 输入边界复制 ---------------------------------------
+    def test_setters_copy_input_at_boundary(self):
+        for name in ("setTasks", "setTags"):
+            body = _function_body(self.tasks_js, name)
+            self.assertTrue(body, "缺少函数 %s" % name)
+            self.assertNotRegex(
+                body,
+                r"=\s*Array\.isArray\((\w+)\)\s*\?\s*\1\s*:",
+                "%s 不得按引用保留调用方数组（必须复制）" % name,
+            )
+            self.assertRegex(
+                body,
+                r"(normalizeInput|\.slice\(\)|\.map\()",
+                "%s 必须在输入边界复制/归一" % name,
+            )
+            self.assertRegex(
+                body,
+                r"return\s+Object\.freeze\(",
+                "%s 必须返回冻结状态对象（不是数组）" % name,
+            )
+
+    # --- 6. load 方法不返回权威数组 -----------------------------------
+    def test_load_methods_do_not_return_authority(self):
+        for name in ("loadTasks", "loadTags"):
+            body = _function_body(self.tasks_js, name)
+            self.assertTrue(body, "缺少函数 %s" % name)
+            self.assertNotRegex(
+                body,
+                r"return\s+all(Tasks|Tags)\s*;",
+                "%s 不得返回权威数组" % name,
+            )
+            self.assertRegex(
+                body,
+                r"return\s+Object\.freeze\(",
+                "%s 必须返回冻结状态对象" % name,
+            )
+
+    # --- 7. 装配点唯一 ------------------------------------------------
+    def test_create_tasks_owner_call_site_is_unique(self):
+        call_sites = []
+        for path in sorted(STATIC_ROOT.rglob("*.js")):
+            text = _read(path)
+            # 去掉注释，避免文档里的 ``createTasksOwner(deps)`` 被当成调用。
+            code = re.sub(r"//[^\n]*", "", text)
+            code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+            for _ in re.finditer(r"(?<!function )createTasksOwner\s*\(", code):
+                call_sites.append(path.relative_to(PROJECT_ROOT).as_posix())
+        self.assertEqual(
+            ["static/app.entry.js"],
+            call_sites,
+            "createTasksOwner 必须只在唯一装配根调用一次（发现 %r）" % (call_sites,),
+        )
+        self.assertIn(
+            "Object.defineProperty(window, '__tasksOwner'",
+            self.entry,
+            "装配根必须以只读 getter 暴露 __tasksOwner",
+        )
+
+    # --- 8. 嵌套容器清单与投影字段一致 --------------------------------
+    def test_projection_covers_all_nested_task_containers(self):
+        for field in NESTED_TASK_FIELDS:
+            self.assertIn(
+                "'" + field + "'",
+                self.tasks_js,
+                "投影必须显式处理嵌套容器 %s" % field,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

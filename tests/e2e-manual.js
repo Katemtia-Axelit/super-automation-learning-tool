@@ -1170,9 +1170,10 @@ async function runTests() {
     );
 
     // 8. 刷新任务列表，断言任务仍可用（completed=false）
+    //    FE-4 / #110：window.allTasks 已是只读投影 ⇒ 经 owner 的窄 setter 写入。
     await page.evaluate(async (name) => {
       const tasks = await fetch('/api/tasks').then(r => r.json());
-      window.allTasks = tasks;
+      if (window.__tasksOwner) window.__tasksOwner.setTasks(tasks);
     }, taskName);
     await page.waitForTimeout(500);
     const finalTask = await page.evaluate((id) => {

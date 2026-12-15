@@ -94,7 +94,10 @@ const records = {
 };
 
 // 合成开关：`/__mode?free=1` 让下一次抽卡返回一张可派发的自由卡。
-const FLAGS = { free: false };
+const FLAGS = { free: false, tagged: false, variant: null, delayTasksOnce: false };
+// PUT /api/tasks/<id> 的名称覆盖（模拟服务端已保存编辑）。
+const TASK_NAME_OVERRIDES = {};
+let releaseDelayedTasks = null;
 
 function resetRecords() {
   records.draws = 0;
@@ -133,10 +136,25 @@ function mockApi(urlPath, method, body) {
       records.taskWrites.push({ method: method, body: body });
       return syntheticTask(body && body.id ? body.id : 501, body || {});
     }
-    return [syntheticTask(1), syntheticTask(2)];
+    if (FLAGS.variant === 'old') return [syntheticTask(1, { name: '旧快照任务' })];
+    if (FLAGS.variant === 'new') return [syntheticTask(2, { name: '新快照任务' })];
+    if (FLAGS.tagged) {
+      // FE-4 场景：任务 1 带标签，任务 2 不带 ⇒ 标签筛选可区分。
+      return [
+        syntheticTask(1, { name: TASK_NAME_OVERRIDES[1] || '合成任务 1', tags: ['合成标签'] }),
+        syntheticTask(2, { name: '合成任务 2' }),
+      ];
+    }
+    return [
+      syntheticTask(1, { name: TASK_NAME_OVERRIDES[1] || '合成任务 1' }),
+      syntheticTask(2, { name: '合成任务 2' }),
+    ];
   }
   if (/^\/api\/tasks\/\d+$/.test(urlPath) && isWrite) {
     records.taskWrites.push({ method: method, body: body, path: urlPath });
+    if (body && body.name) {
+      TASK_NAME_OVERRIDES[urlPath.split('/').pop()] = body.name;
+    }
     return { ok: true };
   }
   if (/^\/api\/tasks\/\d+\/(complete|move-to-discard)$/.test(urlPath)) {
@@ -175,6 +193,12 @@ function mockApi(urlPath, method, body) {
     return { suggestion: { activity: '看 20 分钟纪录片' } };
   }
   if (urlPath === '/api/tags') {
+    if (FLAGS.tagged) {
+      return [
+        { id: 1, name: '合成标签', task_count: 1 },
+        { id: 2, name: '另一标签', task_count: 0 },
+      ];
+    }
     return [{ id: 1, name: '合成标签', task_count: 2 }];
   }
   if (urlPath === '/api/gacha/pools') {
@@ -250,6 +274,10 @@ function startStaticServer() {
       // 合成开关：/__mode?free=1 → 下一次抽卡返回可派发的自由卡。
       const q = new URLSearchParams((req.url.split('?')[1] || ''));
       FLAGS.free = q.get('free') === '1';
+      if (q.get('tagged') === '1') FLAGS.tagged = true;
+      if (q.get('tagged') === '0') FLAGS.tagged = false;
+      if (q.get('tasks')) FLAGS.variant = q.get('tasks');
+      if (q.get('delayTasks') === '1') FLAGS.delayTasksOnce = true;
       json(res, { ok: true, flags: FLAGS }, 200);
       return;
     }
@@ -259,7 +287,21 @@ function startStaticServer() {
       if (method !== 'GET') {
         records.posts.push({ method: method, path: urlPath });
       }
-      json(res, mockApi(urlPath, method, body), 200);
+      const isDelayedTasks = urlPath === '/api/tasks' && method === 'GET' && FLAGS.delayTasksOnce;
+      if (isDelayedTasks) FLAGS.delayTasksOnce = false;
+      const payload = mockApi(urlPath, method, body);
+      if (isDelayedTasks) {
+        // 迟到快照：旧响应先挂起，等下一次 /api/tasks 请求到达后才放行。
+        await new Promise((resolve) => {
+          releaseDelayedTasks = resolve;
+          setTimeout(resolve, 5000);
+        });
+      } else if (urlPath === '/api/tasks' && releaseDelayedTasks) {
+        const release = releaseDelayedTasks;
+        releaseDelayedTasks = null;
+        release();
+      }
+      json(res, payload, 200);
       return;
     }
 
@@ -954,6 +996,212 @@ async function main() {
       ' hasTaskType=' + (putUnchanged[0]
         ? Object.prototype.hasOwnProperty.call(putUnchanged[0].body || {}, 'task_type')
         : null));
+
+    // =====================================================================
+    // §5.4 FE-4 / #110：任务列表、标签与筛选的唯一 owner
+    // =====================================================================
+    // 真实场景：选非默认标签 → 编辑并保存 → 切到别的页面再返回。
+    resetRecords();
+    await page.evaluate(() => fetch('/__mode?tagged=1'));
+    await page.click('.nav-btn[data-page="tasks"]');
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.loadTasks());
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.filterByTag(1));
+    await page.waitForTimeout(700);
+    const tagState = await page.evaluate(() => {
+      const bar = document.getElementById('tagsBar');
+      const badges = Array.from(bar ? bar.querySelectorAll('.badge') : []);
+      return {
+        gold: badges.filter((b) => b.className.indexOf('bg-gold') !== -1).length,
+        clear: badges.some((b) => (b.textContent || '').indexOf('清除') !== -1),
+        cards: Array.from(document.querySelectorAll('#taskGrid .task-card'))
+          .map((c) => (c.textContent || '').slice(0, 40)),
+        selected: window.selectedTagFilter,
+        ownerSelected: window.__tasksOwner.getSelectedTagFilter(),
+      };
+    });
+    check('P2-1 选非默认标签：高亮 + 清除徽章 + 网格只剩该标签任务',
+      tagState.gold === 1 && tagState.clear && tagState.cards.length === 1 &&
+      tagState.selected === 1 && tagState.ownerSelected === 1,
+      'gold=' + tagState.gold + ' clear=' + tagState.clear +
+      ' cards=' + JSON.stringify(tagState.cards) + ' selected=' + tagState.selected);
+
+    await page.evaluate(() => {
+      window.openTaskEdit(1);
+      const name = document.getElementById('tfName');
+      if (name) name.value = '合成任务 1（已编辑）';
+      window.saveTask();
+    });
+    await page.waitForTimeout(900);
+    const afterSave = await page.evaluate(() => ({
+      name: (window.__tasksOwner.findTaskView(1) || {}).name || '',
+      cards: document.querySelectorAll('#taskGrid .task-card').length,
+    }));
+    check('P2-2 编辑并保存：owner 内任务名已更新且筛选列表未丢',
+      afterSave.name.indexOf('已编辑') !== -1 && afterSave.cards === 1,
+      'name="' + afterSave.name + '" cards=' + afterSave.cards);
+
+    await page.click('.nav-btn[data-page="gacha"]');
+    await page.waitForTimeout(400);
+    await page.click('.nav-btn[data-page="tasks"]');
+    await page.waitForTimeout(900);
+    const backState = await page.evaluate(() => {
+      const bar = document.getElementById('tagsBar');
+      const badges = Array.from(bar ? bar.querySelectorAll('.badge') : []);
+      return {
+        gold: badges.filter((b) => b.className.indexOf('bg-gold') !== -1).length,
+        cards: document.querySelectorAll('#taskGrid .task-card').length,
+        selected: window.selectedTagFilter,
+        ownerSelected: window.__tasksOwner.getSelectedTagFilter(),
+        count: window.__tasksOwner.getTaskCount(),
+      };
+    });
+    check('P2-3 切页返回：筛选与列表仍一致（不回退）',
+      backState.gold === 1 && backState.cards === 1 &&
+      backState.selected === 1 && backState.ownerSelected === 1 && backState.count === 2,
+      JSON.stringify(backState));
+
+    // --- 篡改面：任何外泄路径都不得改变 owner 或页面 -------------------
+    const tamper = await page.evaluate(async () => {
+      const o = window.__tasksOwner;
+      const before = {
+        count: o.getTaskCount(),
+        name: (o.findTaskView(1) || {}).name,
+        tags: JSON.stringify(o.getTagViews()),
+        grid: (document.getElementById('taskGrid') || {}).innerHTML,
+        bar: (document.getElementById('tagsBar') || {}).innerHTML,
+      };
+      const thrown = [];
+      const attempt = (fn) => { try { fn(); } catch (e) { thrown.push(String(e && e.name)); } };
+      const v = o.getTaskViews();
+      attempt(() => v.push({ id: 99 }));
+      attempt(() => v.splice(0, 1));
+      attempt(() => { v[0].name = 'MUT'; });
+      attempt(() => { v[0].prerequisite_ids.push(99); });
+      const tg = o.getTagViews();
+      attempt(() => tg.push({ id: 99 }));
+      attempt(() => { tg[0].name = 'MUT'; });
+      attempt(() => { tg[0].task_count = 999; });
+      const f = o.findTaskView(1);
+      attempt(() => { f.name = 'MUT'; });
+      attempt(() => { window.allTasks = []; });
+      attempt(() => { window.allTags = []; });
+      attempt(() => { window.allTasks.push({ id: 99 }); });
+      // setter 输入别名：调用后继续改原数组/对象
+      const input = [{ id: 7, name: 'A', tags: ['t1'], prerequisite_ids: [2] }];
+      const r1 = o.setTasks(input);
+      attempt(() => { r1.count = 999; r1.applied = false; });
+      input[0].name = 'MUT';
+      input[0].tags.push('MUT');
+      input[0].prerequisite_ids[0] = 99;
+      input.push({ id: 8, name: 'B' });
+      const alias = {
+        count: o.getTaskCount(),
+        name: (o.findTaskView(7) || {}).name,
+        tags: JSON.stringify((o.findTaskView(7) || {}).tags),
+        prereq: JSON.stringify((o.findTaskView(7) || {}).prerequisite_ids),
+        status: JSON.stringify(r1),
+      };
+      const tagInput = [{ id: 1, name: 'T', task_count: 1 }];
+      const r2 = o.setTags(tagInput);
+      attempt(() => { r2.count = 999; });
+      tagInput[0].name = 'MUT';
+      tagInput.push({ id: 2, name: 'X' });
+      const tagAlias = {
+        first: o.getTagViews()[0],
+        length: o.getTagViews().length,
+        status: JSON.stringify(r2),
+      };
+      const after = {
+        name: (o.findTaskView(7) || {}).name,
+        tags: (o.findTaskView(7) || {}).tags,
+      };
+      // 恢复真实数据，避免影响后续检查
+      o.setTasks([{ id: 1, name: before.name, tags: ['合成标签'] }, { id: 2, name: '合成任务 2' }]);
+      o.setTags([{ id: 1, name: '合成标签', task_count: 1 }, { id: 2, name: '另一标签', task_count: 0 }]);
+      await o.renderTasks();
+      return {
+        before, alias, tagAlias, thrown, after,
+        frozen: Object.isFrozen(window.allTasks) && Object.isFrozen(window.allTasks[0]) &&
+          Object.isFrozen(window.allTasks[0].prerequisite_ids),
+      };
+    });
+    check('P2-4 外泄面全部只读：投影/全局/返回值篡改均无效',
+      tamper.alias.count === 1 && tamper.alias.name === 'A' &&
+      tamper.alias.tags === '["t1"]' && tamper.alias.prereq === '[2]' &&
+      tamper.tagAlias.first.name === 'T' && tamper.tagAlias.length === 1 &&
+      tamper.after.name === 'A' && tamper.thrown.length >= 3,
+      JSON.stringify({
+        alias: tamper.alias, tagAlias: tamper.tagAlias,
+        after: tamper.after, thrown: tamper.thrown,
+      }));
+    check('P2-5 兼容 getter 返回冻结投影',
+      tamper.frozen,
+      'frozen=' + tamper.frozen);
+
+    // --- owner 认可的写入必须仍更新真实页面 ---------------------------
+    await page.evaluate(async () => {
+      await window.__tasksOwner.filterByTag(null);
+      window.__tasksOwner.setTasks([{ id: 3, name: 'owner 写入任务', tags: [] }]);
+      window.__tasksOwner.setTags([{ id: 9, name: 'owner 标签', task_count: 1 }]);
+      await window.__tasksOwner.renderTasks();
+    });
+    await page.waitForTimeout(500);
+    const approved = await page.evaluate(() => ({
+      grid: (document.getElementById('taskGrid') || {}).textContent || '',
+      hasCard: Array.from(document.querySelectorAll('#taskGrid .task-card'))
+        .some((c) => (c.textContent || '').indexOf('owner 写入任务') !== -1),
+      select: Array.from(document.querySelectorAll('#timerTaskSelect option'))
+        .map((o) => o.textContent),
+      bar: (document.getElementById('tagsBar') || {}).textContent || '',
+    }));
+    check('P2-6 owner 认可的写入仍更新真实页面',
+      approved.hasCard &&
+      approved.select.join('|').indexOf('owner 写入任务') !== -1 &&
+      approved.bar.indexOf('owner 标签') !== -1,
+      'hasCard=' + approved.hasCard +
+      ' select=' + JSON.stringify(approved.select.slice(0, 5)) +
+      ' bar=' + approved.bar.slice(0, 40));
+
+    // --- 反例 1：迟到旧快照不得覆盖新结果 -----------------------------
+    // 服务端侧制造迟到：第一个 /api/tasks 响应挂起（旧数据），
+    // 第二次请求（新数据）到达后才放行旧响应。
+    await page.evaluate(() => fetch('/__mode?tasks=old&delayTasks=1'));
+    const stale = await page.evaluate(async () => {
+      const o = window.__tasksOwner;
+      const p1 = o.loadTasks();                       // 旧的、被服务端挂起的请求
+      await new Promise((r) => setTimeout(r, 300));
+      await fetch('/__mode?tasks=new');
+      const p2 = o.loadTasks();                       // 新请求：到达时放行旧响应
+      await new Promise((r) => setTimeout(r, 300));
+      const r2 = await p2;
+      const r1 = await p1;
+      return {
+        staleFlag: r1 && r1.stale === true,
+        names: o.getTaskViews().map((t) => t.name),
+        grid: (document.getElementById('taskGrid') || {}).textContent || '',
+        r2ok: r2 && r2.ok === true,
+      };
+    });
+    check('P2-7 迟到旧快照：被丢弃且标记 stale',
+      stale.staleFlag && stale.r2ok && stale.names.join('|') === '新快照任务' &&
+      stale.grid.indexOf('旧快照任务') === -1,
+      JSON.stringify(stale));
+    // 恢复默认数据，避免影响后续检查
+    await page.evaluate(() => fetch('/__mode?tagged=0&tasks=0'));
+
+    // --- 反例 2：旧可写全局回写 ---------------------------------------
+    const oldWrite = await page.evaluate(() => {
+      window.__tasksOwner.setTasks([{ id: 1, name: '回写基准' }]);
+      const before = window.__tasksOwner.getTaskCount();
+      window.allTasks = [];
+      window.allTags = [];
+      return { before, after: window.__tasksOwner.getTaskCount() };
+    });
+    check('P2-8 旧可写全局回写无效',
+      oldWrite.before === 1 && oldWrite.after === 1,
+      JSON.stringify(oldWrite));
   } finally {
     await context.close();
     await browser.close();

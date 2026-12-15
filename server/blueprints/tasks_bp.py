@@ -60,6 +60,32 @@ def _row_to_dict(row):
     return d
 
 
+def _attach_task_tags(conn, tasks):
+    """Attach tag-name arrays to task dictionaries with one batch query."""
+    if not tasks:
+        return tasks
+
+    task_ids = [task["id"] for task in tasks]
+    placeholders = ",".join("?" for _ in task_ids)
+    rows = conn.execute(
+        f"""
+        SELECT tt.task_id, t.name
+        FROM task_tags tt
+        JOIN tags t ON t.id = tt.tag_id
+        WHERE tt.task_id IN ({placeholders})
+        ORDER BY tt.task_id, t.name
+        """,
+        task_ids,
+    ).fetchall()
+
+    tag_names = {task_id: [] for task_id in task_ids}
+    for row in rows:
+        tag_names[row["task_id"]].append(row["name"])
+    for task in tasks:
+        task["tags"] = tag_names[task["id"]]
+    return tasks
+
+
 def _validate_prereqs_no_cycle(conn, task_id, prereq_ids):
     """Idempotent cycle detection: returns error string or None.
 
@@ -172,7 +198,8 @@ def list_tasks():
         cur = conn.cursor()
         cur.execute(f"SELECT * FROM tasks {where} ORDER BY created_at DESC")
         rows = cur.fetchall()
-        return jsonify([_row_to_dict(r) for r in rows])
+        tasks = [_row_to_dict(r) for r in rows]
+        return jsonify(_attach_task_tags(conn, tasks))
     finally:
         conn.close()
 
@@ -186,7 +213,9 @@ def get_task(task_id):
         row = cur.fetchone()
         if not row:
             return jsonify({"error": "Task not found"}), 404
-        return jsonify(_row_to_dict(row))
+        task = _row_to_dict(row)
+        _attach_task_tags(conn, [task])
+        return jsonify(task)
     finally:
         conn.close()
 

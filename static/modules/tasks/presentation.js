@@ -13,9 +13,9 @@
 // _renderPending 语义），**不再有任何第二份实现**。
 //
 // 依赖注入约定（本模块 **不通过 window 查找任何私有 helper**）：
-//   getTasks()                    -> classic 层维护的 allTasks（唯一任务数组来源）
-//   getTags()                     -> classic 层维护的 allTags
-//   getSelectedTagFilter()        -> classic 层维护的 selectedTagFilter
+//   getTasks()                    -> 冻结任务投影（tasks owner 提供）
+//   getTags()                     -> 冻结标签投影（tasks owner 提供）
+//   getSelectedTagFilter()        -> 当前标签筛选（原始值）
 //   prereqHint(task)              -> classic 层的前置阻塞提示
 //   buildTaskCardHtml(task, opts) -> classic 层的任务卡 HTML
 //   escapeHtml(s)                 -> classic 层的严格转义

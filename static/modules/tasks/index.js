@@ -77,31 +77,78 @@ export function createTasksOwner(deps) {
   var renderLock = false;
   var renderPending = false;
   var renderGeneration = 0;
+  var loadGeneration = 0;
+  var tagsGeneration = 0;
 
   function requireApi() {
     if (!api) throw new Error('任务 owner 缺少 api 依赖');
     return api;
   }
 
-  // ---- 只读访问器（供其它 owner 注入）----------------------------------
+  // ---- 只读访问器（全部返回原始值或冻结投影）---------------------------
+  //
+  // FE-4 / #110：装配根把整个 owner 暴露为 `window.__tasksOwner` ⇒
+  // **每个** 公开方法的返回值都是外部可达的。因此：
+  //   * 绝不返回私有 allTasks / allTags 数组或内部任务对象；
+  //   * 只返回原始值（number / null / id / boolean）或 **冻结投影**；
+  //   * 投影每次都是新拷贝（调用方改它不影响权威）。
+
+  /** 任务响应里真实存在的嵌套容器列（见 server/blueprints/tasks_bp.py）。 */
+  var NESTED_TASK_FIELDS = ['tags', 'prerequisite_ids'];
+
   /**
-   * 当前任务数组（**权威**，不是副本）。
-   * @returns {Array}
+   * 深一层拷贝并冻结一个任务/标签对象（只复制真实存在的嵌套容器）。
+   * @param {Object} o
+   * @returns {Object} 冻结副本
    */
-  function getTasks() {
-    return allTasks;
+  function frozenCopy(o) {
+    var c = Object.assign({}, o);
+    NESTED_TASK_FIELDS.forEach(function (k) {
+      if (Array.isArray(c[k])) c[k] = Object.freeze(c[k].slice());
+    });
+    return Object.freeze(c);
   }
 
   /**
-   * 当前标签数组（**权威**）。
-   * @returns {Array}
+   * 输入边界的归一复制：调用方的数组/对象**不再被保留**。
+   * @param {*} list
+   * @returns {Array} 自有对象组成的普通数组（权威内部使用）
    */
-  function getTags() {
-    return allTags;
+  function normalizeInput(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && typeof list[i] === 'object') out.push(frozenCopy(list[i]));
+    }
+    return out;
   }
 
   /**
-   * 当前标签筛选（null = 不过滤）。
+   * 任务数量（原始值）。
+   * @returns {number}
+   */
+  function getTaskCount() {
+    return allTasks.length;
+  }
+
+  /**
+   * 当前任务列表的冻结投影（每次新拷贝）。
+   * @returns {Array}
+   */
+  function getTaskViews() {
+    return Object.freeze(allTasks.map(frozenCopy));
+  }
+
+  /**
+   * 当前标签列表的冻结投影（每次新拷贝）。
+   * @returns {Array}
+   */
+  function getTagViews() {
+    return Object.freeze(allTags.map(function (t) { return Object.freeze(Object.assign({}, t)); }));
+  }
+
+  /**
+   * 当前标签筛选（null = 不过滤）。原始值，可安全外泄。
    * @returns {*}
    */
   function getSelectedTagFilter() {
@@ -109,17 +156,26 @@ export function createTasksOwner(deps) {
   }
 
   /**
-   * 按 id 找任务（在权威数组内查找）。
+   * 按 id 取任务的冻结投影（不返回内部对象）。
    * @param {number|string} taskId
    * @returns {Object|null}
    */
-  function findTaskById(taskId) {
+  function findTaskView(taskId) {
     var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
     if (!isFinite(numericId) || numericId <= 0) return null;
     for (var i = 0; i < allTasks.length; i += 1) {
-      if (allTasks[i] && Number(allTasks[i].id) === numericId) return allTasks[i];
+      if (allTasks[i] && Number(allTasks[i].id) === numericId) return frozenCopy(allTasks[i]);
     }
     return null;
+  }
+
+  /**
+   * 只读遍历任务（回调收到冻结投影）。
+   * @param {Function} fn
+   */
+  function forEachTaskView(fn) {
+    if (typeof fn !== 'function') return;
+    for (var i = 0; i < allTasks.length; i += 1) fn(frozenCopy(allTasks[i]));
   }
 
   // ---- 窄 setter（计划 §3.2 B-3）--------------------------------------
@@ -138,19 +194,20 @@ export function createTasksOwner(deps) {
    * @returns {Array} 设置后的权威数组
    */
   function setTasks(list) {
-    allTasks = Array.isArray(list) ? list : [];
+    allTasks = normalizeInput(list);
     onTasksChanged();
-    return allTasks;
+    return Object.freeze({ applied: true, count: allTasks.length });
   }
 
   /**
-   * **窄**写入入口：设置权威标签数组。
+   * **窄**写入入口：设置权威标签数组（输入在边界被复制）。
    * @param {Array} list
-   * @returns {Array}
+   * @returns {Object} 冻结状态对象
    */
   function setTags(list) {
-    allTags = Array.isArray(list) ? list : [];
-    return allTags;
+    allTags = normalizeInput(list);
+    renderTagBar();
+    return Object.freeze({ applied: true, count: allTags.length });
   }
 
   // ---- 加载 -------------------------------------------------------------
@@ -159,25 +216,39 @@ export function createTasksOwner(deps) {
    * @returns {Promise<Array>} 加载到的任务数组（失败时为原数组）
    */
   async function loadTasks() {
+    var generation = ++loadGeneration;
     try {
-      allTasks = await requireApi()('/api/tasks?unlocked_only=false');
+      var raw = await requireApi()('/api/tasks?unlocked_only=false');
+      if (generation !== loadGeneration) {
+        // 迟到的旧快照：绝不覆盖更新的结果。
+        return Object.freeze({ ok: false, count: allTasks.length, stale: true });
+      }
+      allTasks = normalizeInput(raw);
       await renderTasks();
       onTasksChanged();
     } catch (e) {
       toast('加载任务失败: ' + (e.message || ''), 'err');
+      return Object.freeze({ ok: false, count: allTasks.length });
     }
-    return allTasks;
+    return Object.freeze({ ok: true, count: allTasks.length });
   }
 
   /**
    * 加载标签并重绘标签栏。
    */
   async function loadTags() {
+    var generation = ++tagsGeneration;
     try {
-      allTags = await requireApi()('/api/tags');
+      var raw = await requireApi()('/api/tags');
+      if (generation !== tagsGeneration) {
+        return Object.freeze({ ok: false, count: allTags.length, stale: true });
+      }
+      allTags = normalizeInput(raw);
       renderTagBar();
-    } catch (e) { /* ignore */ }
-    return allTags;
+    } catch (e) {
+      return Object.freeze({ ok: false, count: allTags.length });
+    }
+    return Object.freeze({ ok: true, count: allTags.length });
   }
 
   /**
@@ -205,6 +276,7 @@ export function createTasksOwner(deps) {
     selectedTagFilter = id;
     await loadTags();
     await renderTasks();
+    return Object.freeze({ selected: selectedTagFilter });
   }
 
   // ---- 渲染（防重入 + 代际防过期）--------------------------------------
@@ -227,8 +299,8 @@ export function createTasksOwner(deps) {
     try {
       if (generation === renderGeneration) {
         rendered = !!renderTaskGrid({
-          getTasks: getTasks,
-          getTags: getTags,
+          getTasks: getTaskViews,
+          getTags: getTagViews,
           getSelectedTagFilter: getSelectedTagFilter,
           prereqHint: prereqHint,
           buildTaskCardHtml: buildTaskCardHtml,
@@ -291,15 +363,14 @@ export function createTasksOwner(deps) {
   }
 
   return {
-    // --- 数据权威 ---
-    getTasks: getTasks,
-    getTags: getTags,
+    // --- 只读数据面（原始值或冻结投影，绝不返回权威）---
+    getTaskCount: getTaskCount,
+    getTaskViews: getTaskViews,
+    getTagViews: getTagViews,
     getSelectedTagFilter: getSelectedTagFilter,
-    findTaskById: findTaskById,
-    // --- 窄 setter（唯一权威数据的注入入口，不产生第二份副本）---
-    setTasks: setTasks,
-    setTags: setTags,
-    // --- 窄 setter（唯一权威数据的注入入口，不产生第二份副本）---
+    findTaskView: findTaskView,
+    forEachTaskView: forEachTaskView,
+    // --- 窄 setter（唯一权威数据的注入入口，输入在边界被复制）---
     setTasks: setTasks,
     setTags: setTags,
     // --- 加载 / 渲染 ---
@@ -328,9 +399,9 @@ export function createTasksOwner(deps) {
 // AR03-FE-0 撤销那一层顾虑（登记为「契约名回归」），但 **保留旧名别名**，
 // 使任何既有引用（含仅存在于本文件内的引用）继续可用。
 //
-// 下面的 ``mount`` 里的 ``window.__tasksOwner`` 探针：
-// 该全局 **从未被写**（全仓库 0 处写入）⇒ 恒为 ``null`` ⇒
-// 「读不到 owner 就跳过刷新」是这条路径的既有行为，**本批不改**。
+// FE-4 / #110：`window.__tasksOwner` 现在由唯一装配根（``app.entry.js``）
+// 以只读 getter 写入 ⇒ 本探针读到的是同一个 owner 实例。
+// owner 缺失时 **必须可见地报错**，绝不把空列表当成「加载成功」。
 //
 // 本模块的 mount 语义：任务页可见时挂载，离开时卸载。
 // unmount 只释放 **本模块自己的** 监听 / 待补渲染标记，
@@ -342,7 +413,9 @@ function mount(rootEl, ctx) {
   if (_mounted) return;
   _mounted = true;
   var owner = (typeof window !== 'undefined' && window.__tasksOwner) ? window.__tasksOwner : null;
-  if (owner) {
+  if (!owner) {
+    console.error('[tasks] owner 未就绪：tasks owner 尚未装配，跳过初始加载');
+  } else {
     try {
       owner.loadTags();
       owner.loadTasks();

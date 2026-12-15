@@ -148,7 +148,8 @@ function cancelTaskFeedbackModal() {
 }
 
 function getTaskFeedbackContext(taskId) {
-  var task = allTasks.find(function (x) { return x.id === taskId; });
+  var owner = window.__tasksOwner;
+  var task = owner ? owner.findTaskView(taskId) : null;
   return {
     taskId: taskId,
     plannedMinutes: task ? task.estimated_time : null,
@@ -284,7 +285,8 @@ function showPage(id) {
 }
 
 function taskNameById(id) {
-  var t = allTasks.find(function (x) { return x.id === id; });
+  var owner = window.__tasksOwner;
+  var t = owner ? owner.findTaskView(id) : null;
   return t ? t.name : ('ID=' + id);
 }
 
@@ -938,8 +940,9 @@ function findDrawnTask(taskId) {
       if (m && Number(m.id) === numericId) { task = m; break; }
     }
   }
-  if (!task && Array.isArray(allTasks)) {
-    task = allTasks.find(function (x) { return x.id === numericId; }) || null;
+  if (!task) {
+    var owner = window.__tasksOwner;
+    task = owner ? owner.findTaskView(numericId) : null;
   }
   return task;
 }
@@ -1078,8 +1081,9 @@ async function startTask(taskId) {
   }
   // 2) Fall back to the loaded catalog (legacy / single-draw / care-draw
   //    after /api/tasks has loaded).
-  if (!task && Array.isArray(allTasks)) {
-    task = allTasks.find(function (x) { return x.id === numericId; }) || null;
+  if (!task) {
+    var tasksOwnerRef = window.__tasksOwner;
+    task = tasksOwnerRef ? tasksOwnerRef.findTaskView(numericId) : null;
   }
   if (!task) {
     toast('任务不存在', 'err');
@@ -1263,7 +1267,8 @@ function doReplace() {
 async function completeWithFeedback(id, opts) {
   opts = opts || {};
   var finishEarly = !!opts.finishEarly;
-  var task = allTasks.find(function (x) { return x.id === id; });
+  var tasksOwnerRef = window.__tasksOwner;
+  var task = tasksOwnerRef ? tasksOwnerRef.findTaskView(id) : null;
   if (task && !task.is_unlocked) {
     toast(prereqHint(task) || '任务被前置依赖阻塞', 'err');
     return;
@@ -1555,95 +1560,47 @@ document.getElementById('cardSizeRange').addEventListener('input', function () {
 });
 
 // ============ TASKS ============
-var allTasks = [], allTags = [], selectedTagFilter = null;
+// FE-4 / #110：任务列表、标签与筛选的 **唯一权威状态** 归 tasks owner
+// （static/modules/tasks/index.js），由唯一装配根 static/app.entry.js 创建
+// 并以只读 getter 暴露为 window.__tasksOwner。
+//
+// classic 层只保留：
+//   * 同名薄门面（inline handler 依赖这些全局名）；
+//   * 只读兼容 getter（window.allTasks / allTags / selectedTagFilter），
+//     返回 owner 的 **冻结投影**，绝不可写。
+// 本文件不再持有任何任务 / 标签 / 筛选状态副本。
 
-async function loadTasks() {
-  try {
-    allTasks = await api('/api/tasks?unlocked_only=false');
-    renderTasks();
-    populateTimerTaskSelect();
-  } catch (e) {
-    toast('加载任务失败: ' + (e.message || ''), 'err');
-  }
+['allTasks', 'allTags', 'selectedTagFilter'].forEach(function (name) {
+  Object.defineProperty(window, name, {
+    configurable: true,
+    get: function () {
+      var o = window.__tasksOwner;
+      if (!o) return name === 'selectedTagFilter' ? null : Object.freeze([]);
+      if (name === 'allTasks') return o.getTaskViews();
+      if (name === 'allTags') return o.getTagViews();
+      return o.getSelectedTagFilter();
+    }
+  });
+});
+
+function loadTasks() {
+  var o = window.__tasksOwner;
+  return o ? o.loadTasks() : Promise.resolve(Object.freeze({ ok: false, count: 0 }));
 }
 
-async function loadTags() {
-  try {
-    allTags = await api('/api/tags');
-    var bar = document.getElementById('tagsBar');
-    bar.innerHTML = allTags.map(function (t) {
-      return '<span class="badge ' + (selectedTagFilter === t.id ? 'bg-gold' : 'bg-blue') +
-        '" onclick="filterByTag(' + escapeHtml(String(t.id)) + ')">' + escapeHtml(t.name) + ' (' + escapeHtml(String(t.task_count)) + ')</span>';
-    }).join('');
-    if (selectedTagFilter) {
-      bar.innerHTML += '<span class="badge bg-red" onclick="filterByTag(null)">清除</span>';
-    }
-  } catch (e) { /* ignore */ }
+function loadTags() {
+  var o = window.__tasksOwner;
+  return o ? o.loadTags() : Promise.resolve(Object.freeze({ ok: false, count: 0 }));
 }
 
 function filterByTag(id) {
-  selectedTagFilter = id;
-  loadTags();
-  renderTasks();
+  var o = window.__tasksOwner;
+  return o ? o.filterByTag(id) : Promise.resolve(Object.freeze({ selected: id }));
 }
 
 function renderTasks() {
-  if (window._renderLock) { window._renderPending = true; return; }
-  window._renderLock = true;
-  if (!allTasks) { window._renderLock = false; return; }
-  var search = document.getElementById('taskSearch').value.toLowerCase();
-  var filter = document.getElementById('taskFilter').value;
-  var tasks = allTasks;
-  if (search) tasks = tasks.filter(function (t) { return (t.name || '').toLowerCase().indexOf(search) >= 0; });
-  if (filter === 'unlocked') tasks = tasks.filter(function (t) { return !t.completed && t.is_unlocked !== false; });
-  if (filter === 'all') { /* no extra filter */ }
-  if (filter === 'daily') tasks = tasks.filter(function (t) { return t.repeat_type === 'daily'; });
-  if (filter === 'weekly') tasks = tasks.filter(function (t) { return t.repeat_type === 'weekly'; });
-  if (filter === 'urgent') {
-    tasks = tasks.filter(function (t) {
-      return t.deadline && (new Date(t.deadline) - new Date()) / 86400000 < 3;
-    });
-  }
-  if (selectedTagFilter) {
-    tasks = tasks.filter(function (t) {
-      return t.tags && allTags.find(function (at) {
-        return at.id === selectedTagFilter && t.tags.indexOf(at.name) >= 0;
-      });
-    });
-  }
-  var grid = document.getElementById('taskGrid');
-  if (tasks.length === 0) {
-    grid.innerHTML = '<div class="empty-state"><i class="fa-solid fa-inbox"></i><p>没有匹配的任务</p></div>';
-    window._renderLock = false;
-    return;
-  }
-  var html = '', batch = '';
-  for (var i = 0; i < tasks.length; i++) {
-    var t = tasks[i];
-    var statusIcons = [];
-    if (t.completed) statusIcons.push('<span class="badge bg-green">已完成</span>');
-    if (t.in_discard_pile) statusIcons.push('<span class="badge bg-red">弃牌堆</span>');
-    if (!t.is_unlocked) statusIcons.push('<span class="badge bg-purple">阻塞</span>');
-    var hint = prereqHint(t);
-    var blockedNote = hint ? '<div class="card-meta mt8" style="color:var(--purple)">' + hint + '</div>' : '';
-    var canAct = t.is_unlocked !== false && !t.completed;
-    var actions =
-      '<button class="btn sm" onclick="openTaskEdit(' + t.id + ')"><i class="fa-solid fa-pen"></i> 编辑</button>' +
-      (canAct ? '<button class="btn pri sm" onclick="completeWithFeedback(' + t.id + ')"><i class="fa-solid fa-check"></i> 完成</button>' : '') +
-      (canAct ? '<button class="btn sm" onclick="taskSkip(' + t.id + ')"><i class="fa-solid fa-forward"></i> 跳过</button>' : '') +
-      (canAct ? '<button class="btn sm" onclick="taskRefuse(' + t.id + ')"><i class="fa-solid fa-xmark"></i> 拒绝</button>' : '') +
-      (!t.in_discard_pile && !t.completed ? '<button class="btn sm" onclick="moveToDiscard(' + t.id + ')"><i class="fa-solid fa-box-archive"></i> 弃牌</button>' : '') +
-      '<button class="btn danger sm" onclick="deleteTask(' + t.id + ')"><i class="fa-solid fa-trash"></i> 删除</button>';
-    batch += buildTaskCardHtml(t, {
-      statusHtml: statusIcons.join(''),
-      blockedNote: blockedNote,
-      actionsHtml: actions
-    });
-    if (batch.length > 8000) { html += batch; batch = ''; }
-  }
-  grid.innerHTML = html + batch;
-  window._renderLock = false;
-  if (window._renderPending) { window._renderPending = false; renderTasks(); }
+  var o = window.__tasksOwner;
+  return o ? o.renderTasks() : false;
 }
 
 async function taskSkip(id) {
@@ -1815,8 +1772,8 @@ function closeDiscardPileModal() {
 //
 // 仍由 classic 层持有（owner **注入调用**，不复制）：
 //   normalizeCardType —— 唯一实现（展示侧归一）；
-//   allTasks / allTags —— 唯一任务 / 标签数据来源；
-//   loadTasks / loadTags —— 唯一任务数据加载；
+//   任务 / 标签数据 —— 由 tasks owner 持有，经 window.__tasksOwner 的
+//     冻结投影读取（findTaskView / getTagViews）；
 //   deleteTask —— 唯一任务删除（含 dependents 确认）。
 
 async function deleteTask(id) {
@@ -2404,10 +2361,13 @@ function populateTimerTaskSelect() {
   if (!sel) return;
   var current = sel.value;
   var opts = '<option value="">选择任务...</option>';
-  (allTasks || []).forEach(function (t) {
-    if (t.completed || t.in_discard_pile) return;
-    opts += '<option value="' + t.id + '">' + escapeHtml(t.name) + '</option>';
-  });
+  var owner = window.__tasksOwner;
+  if (owner) {
+    owner.forEachTaskView(function (t) {
+      if (t.completed || t.in_discard_pile) return;
+      opts += '<option value="' + t.id + '">' + escapeHtml(t.name) + '</option>';
+    });
+  }
   sel.innerHTML = opts;
   if (current) sel.value = current;
 }
@@ -2583,8 +2543,8 @@ document.querySelectorAll('.agent-ro-tab').forEach(function (btn) {
 document.getElementById('sleepSaveBtn').addEventListener('click', saveSleep);
 
 // ============ 启动加载 ============
-loadTasks();
-loadTags();
+// 任务 / 标签的初始加载由装配根在 owner 就绪后补一次
+// （static/app.entry.js 的 loadTasksOnce）—— classic 层不再直接调用。
 refreshGachaStats();
 renderSchedule();
 loadSleepPanel();
