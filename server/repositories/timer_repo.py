@@ -115,6 +115,8 @@ def mark_completed(
     actual_minutes,
     result: str,
     reason: str,
+    *,
+    commit: bool = True,
 ) -> bool:
     """UPDATE session to ended. Accepts running OR paused sessions (P3-Bug-B).
 
@@ -129,7 +131,8 @@ def mark_completed(
         """,
         (ended_at_iso, actual_minutes, result, reason, session_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 
