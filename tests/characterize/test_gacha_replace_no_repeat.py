@@ -424,6 +424,77 @@ class FactoryReplacementNoRepeat(unittest.TestCase):
             self.assertEqual(len(gacha_rows), 2, gacha_rows)
 
 
+class SharedReplacementChain(unittest.TestCase):
+    """(a)(b)(c) on **both** real Flask launchers, minimal comparisons.
+
+    PR #135 already recorded the shared health/gacha owner, invalid-method
+    zero side effects, current-card exclusion and the ``allow_repeat``
+    switch. Only the three unverified behaviours are compared here:
+
+    * a) an exhausted chain leaves task state and both ledgers untouched;
+    * b) ``hide_today=false`` leaves the hide surfaces unchanged;
+    * c) ``hide_today=true`` hides **only** after a successful extraction.
+    """
+
+    def test_exhausted_chain_writes_nothing_on_both_launchers(self):
+        for mode in ("legacy", "factory"):
+            with self.subTest(mode=mode), TemporaryDirectory(prefix="lt_chain_both_") as temp:
+                port = available_port()
+                root = make_fixture(Path(temp), port)
+                db_path = only_eligible(root, [10, 11])
+                with server(root, mode, port) as base:
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 10, "pool": "tomato", "reason": "other",
+                        "replaced_task_ids": [], "allow_repeat_replaced": False,
+                    })
+                    self.assertEqual(code, 200, (mode, body))
+                    self.assertEqual(body["task"]["id"], 11, (mode, body))
+                    before = read_ledger(db_path)
+                    hide_before = read_hide_today_state(db_path)
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 11, "pool": "tomato", "reason": "no_time",
+                        "replaced_task_ids": [10],
+                        "allow_repeat_replaced": False, "hide_today": True,
+                    })
+                    self.assertEqual(code, 404, (mode, body))
+                    self.assertEqual(body["error"], "No replacement available")
+                self.assertEqual(read_ledger(db_path), before, mode)
+                self.assertEqual(read_hide_today_state(db_path), hide_before, mode)
+
+    def test_hide_today_false_and_true_on_both_launchers(self):
+        for mode in ("legacy", "factory"):
+            with self.subTest(mode=mode), TemporaryDirectory(prefix="lt_hide_both_") as temp:
+                port = available_port()
+                root = make_fixture(Path(temp), port)
+                db_path = only_eligible(root, [10, 11])
+                before = read_hide_today_state(db_path)
+                with server(root, mode, port) as base:
+                    # b) hide_today=false -> success, no hide side effect.
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 10, "pool": "tomato", "reason": "other",
+                        "hide_today": False, "allow_repeat_replaced": True,
+                    })
+                    self.assertEqual(code, 200, (mode, body))
+                    self.assertEqual(read_hide_today_state(db_path), before, mode)
+                    # c) hide_today=true -> the replaced card is hidden after
+                    # the successful extraction, so the next chain replace
+                    # cannot return it.
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 11, "pool": "tomato", "reason": "other",
+                        "replaced_task_ids": [10], "allow_repeat_replaced": True,
+                        "hide_today": True,
+                    })
+                    self.assertEqual(code, 200, (mode, body))
+                    self.assertEqual(body["task"]["id"], 10, (mode, body))
+                after = read_hide_today_state(db_path)
+                self.assertEqual(after[11][0], 1, (mode, "replaced card must be hidden"))
+                self.assertIsNotNone(after[11][1], mode)
+                # Hiding is not completing.
+                self.assertEqual(after[11][2:], before[11][2:], mode)
+                # The newly issued card is untouched.
+                self.assertEqual(after[10], before[10], mode)
+
+
 # ---------------------------------------------------------------------------
 # B-3 / B-11（方向文档 §5.2）：换卡链的 **前后端契约面**
 # ---------------------------------------------------------------------------
