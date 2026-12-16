@@ -1708,8 +1708,9 @@ function renderDiscardPileItems(items) {
       repeat + ' · ' + formatDiscardTime(t.last_completed_at || t.updated_at) + '</div>' +
       (tags ? '<div class="flex gap8 wrap mt4">' + tags + '</div>' : '') +
       '</div>' +
-      '<button type="button" class="btn pri sm discard-restore-btn" data-id="' + t.id + '" data-name="' + safeName + '">' +
-      '<i class="fa-solid fa-rotate-left"></i> 恢复</button></div>';
+      (t.restore_block_reason ? '<span class="text-muted">' + escapeHtml(t.restore_block_reason) + '</span>' :
+        '<button type="button" class="btn pri sm discard-restore-btn" data-id="' + t.id + '" data-name="' + safeName + '">' +
+        '<i class="fa-solid fa-rotate-left"></i> 恢复</button>') + '</div>';
   }).join('');
   wrap.querySelectorAll('.discard-restore-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {

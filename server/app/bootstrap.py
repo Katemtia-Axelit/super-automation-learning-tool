@@ -40,6 +40,17 @@ __all__ = [
 ]
 
 
+def recover_discard_on_startup(conn: sqlite3.Connection) -> None:
+    """Restore due cards in both launchers, without blocking a usable app on failure."""
+    from server.services.discard import recover_discard_cycle
+
+    try:
+        with conn:
+            recover_discard_cycle(conn)
+    except sqlite3.Error as exc:
+        print(f"[DISCARD] cycle recovery skipped: {exc}")
+
+
 def run_startup_migrations(
     conn: sqlite3.Connection,
     *,

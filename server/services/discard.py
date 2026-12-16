@@ -128,9 +128,51 @@ def effective_due_at(
 # 弃牌 / 恢复
 # ---------------------------------------------------------------------------
 
+def _restore_blocker(record: Dict[str, Any], now: datetime) -> Optional[Dict[str, Any]]:
+    """One eligibility rule for the discard list and restore endpoint."""
+    next_dt = parse_local_ts(record.get("next_available_at"))
+
+    # 1) 未来 next_available_at → 409，零副作用。
+    if next_dt is not None and next_dt > now:
+        return {
+            "error": "任务尚未到期，暂时不能恢复到卡池",
+            "next_available_at": record.get("next_available_at"),
+        }
+
+    if record.get("completed"):
+        repeat_type = (record.get("repeat_type") or "").strip().lower()
+        # 2) 已完成的非周期任务不得通过手动恢复绕过完成状态。
+        if repeat_type not in RECURRING_REPEAT_TYPES:
+            return {
+                "error": "该任务为一次性/非周期任务，无法手动恢复到卡池",
+            }
+        # 3) 已完成的周期任务：仅在有效自然到期时间 <= now 时可恢复。
+        due_dt = effective_due_at(
+            repeat_type,
+            record.get("last_completed_at"),
+            record.get("next_available_at"),
+        )
+        if due_dt is None:
+            return {
+                "error": "无法确定该周期任务的到期时间，暂不能恢复；"
+                "请稍后重试或检查完成记录",
+            }
+        if due_dt > now:
+            return {
+                "error": "周期尚未到期，暂时不能恢复到卡池",
+                "next_available_at": due_dt.isoformat(),
+            }
+    return None
+
+
 def list_discard_pile(conn) -> List[Dict[str, Any]]:
     """列出弃牌堆中的任务。"""
-    return discard_repo.list_discard_pile(conn)
+    now = datetime.now()
+    tasks = discard_repo.list_discard_pile(conn)
+    for task in tasks:
+        blocker = _restore_blocker(task, now)
+        task["restore_block_reason"] = blocker["error"] if blocker else None
+    return tasks
 
 
 def move_to_discard(conn, task_id: int, now: Optional[datetime] = None) -> None:
@@ -204,38 +246,10 @@ def restore_from_discard(
     if not record.get("in_discard_pile"):
         return "not_in_pile", {"error": "Task is not in discard pile"}
 
-    next_dt = parse_local_ts(record.get("next_available_at"))
-
-    # 1) 未来 next_available_at → 409，零副作用。
-    if next_dt is not None and next_dt > now:
-        return "not_due", {
-            "error": "任务尚未到期，暂时不能恢复到卡池",
-            "next_available_at": record.get("next_available_at"),
-        }
-
+    blocker = _restore_blocker(record, now)
+    if blocker is not None:
+        return "not_due", blocker
     if record.get("completed"):
-        repeat_type = (record.get("repeat_type") or "").strip().lower()
-        # 2) 已完成的非周期任务不得通过手动恢复绕过完成状态。
-        if repeat_type not in RECURRING_REPEAT_TYPES:
-            return "not_due", {
-                "error": "该任务为一次性/非周期任务，无法手动恢复到卡池",
-            }
-        # 3) 已完成的周期任务：仅在有效自然到期时间 <= now 时可恢复。
-        due_dt = effective_due_at(
-            repeat_type,
-            record.get("last_completed_at"),
-            record.get("next_available_at"),
-        )
-        if due_dt is None:
-            return "not_due", {
-                "error": "无法确定该周期任务的到期时间，暂不能恢复；"
-                "请稍后重试或检查完成记录",
-            }
-        if due_dt > now:
-            return "not_due", {
-                "error": "周期尚未到期，暂时不能恢复到卡池",
-                "next_available_at": due_dt.isoformat(),
-            }
         # 到期：恢复并清空完成状态（绝不改 completed_count / last_completed_at）。
         discard_repo.restore_to_gacha_pile(
             conn,
@@ -252,7 +266,7 @@ def restore_from_discard(
 
     # 4) 未完成的手动弃牌：到期或没有未来屏蔽即可恢复；
     #    若 next_available_at 已过期则清除该过期值。
-    clear_next = next_dt is not None
+    clear_next = parse_local_ts(record.get("next_available_at")) is not None
     discard_repo.restore_to_gacha_pile(
         conn,
         task_id,

@@ -30,4 +30,10 @@ if __name__ == "__main__":
     host = cfg["server"]["host"]
     print(f"[CONFIG] Using port: {port}")
     print(f"[CONFIG] Notes directory: {cfg['obsidian']['notes_directory']}")
+    from contextlib import closing
+    from server.app.extensions import get_db_connection
+    from server.app.bootstrap import recover_discard_on_startup
+
+    with closing(get_db_connection(cfg)) as conn:
+        recover_discard_on_startup(conn)
     app.run(host=host, port=port, debug=False)
