@@ -95,6 +95,24 @@ def read_hide_today_state(db_path):
         }
 
 
+class SharedReplacementRejectsBeforeWriting(unittest.TestCase):
+    def test_invalid_pool_and_missing_task_do_not_change_either_ledger(self):
+        for mode in ("legacy", "factory"):
+            with self.subTest(mode=mode), TemporaryDirectory(prefix="lt_invalid_replace_") as temp:
+                port = available_port()
+                root = make_fixture(Path(temp), port)
+                db_path = only_eligible(root, [10])
+                with server(root, mode, port) as base:
+                    before = read_ledger(db_path)
+                    for payload, message in (
+                        ({"task_id": 10, "pool": "invalid", "reason": "other"}, "Invalid pool"),
+                        ({"pool": "tomato", "reason": "other"}, "task_id required"),
+                    ):
+                        code, body = request_json(base, "/api/gacha/replace", payload)
+                        self.assertEqual((code, body.get("error")), (400, message))
+                        self.assertEqual(read_ledger(db_path), before)
+
+
 class FactoryReplacementNoRepeat(unittest.TestCase):
     def test_single_candidate_exhausted_returns_404_without_any_ledger_write(self):
         """No replacement candidate -> 404 and NO ledger side effects.
@@ -404,6 +422,77 @@ class FactoryReplacementNoRepeat(unittest.TestCase):
             self.assertEqual(draw_counts.get(11), 1, draw_counts)
             self.assertEqual(rejection_log, [(10, "other")], rejection_log)
             self.assertEqual(len(gacha_rows), 2, gacha_rows)
+
+
+class SharedReplacementChain(unittest.TestCase):
+    """(a)(b)(c) on **both** real Flask launchers, minimal comparisons.
+
+    PR #135 already recorded the shared health/gacha owner, invalid-method
+    zero side effects, current-card exclusion and the ``allow_repeat``
+    switch. Only the three unverified behaviours are compared here:
+
+    * a) an exhausted chain leaves task state and both ledgers untouched;
+    * b) ``hide_today=false`` leaves the hide surfaces unchanged;
+    * c) ``hide_today=true`` hides **only** after a successful extraction.
+    """
+
+    def test_exhausted_chain_writes_nothing_on_both_launchers(self):
+        for mode in ("legacy", "factory"):
+            with self.subTest(mode=mode), TemporaryDirectory(prefix="lt_chain_both_") as temp:
+                port = available_port()
+                root = make_fixture(Path(temp), port)
+                db_path = only_eligible(root, [10, 11])
+                with server(root, mode, port) as base:
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 10, "pool": "tomato", "reason": "other",
+                        "replaced_task_ids": [], "allow_repeat_replaced": False,
+                    })
+                    self.assertEqual(code, 200, (mode, body))
+                    self.assertEqual(body["task"]["id"], 11, (mode, body))
+                    before = read_ledger(db_path)
+                    hide_before = read_hide_today_state(db_path)
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 11, "pool": "tomato", "reason": "no_time",
+                        "replaced_task_ids": [10],
+                        "allow_repeat_replaced": False, "hide_today": True,
+                    })
+                    self.assertEqual(code, 404, (mode, body))
+                    self.assertEqual(body["error"], "No replacement available")
+                self.assertEqual(read_ledger(db_path), before, mode)
+                self.assertEqual(read_hide_today_state(db_path), hide_before, mode)
+
+    def test_hide_today_false_and_true_on_both_launchers(self):
+        for mode in ("legacy", "factory"):
+            with self.subTest(mode=mode), TemporaryDirectory(prefix="lt_hide_both_") as temp:
+                port = available_port()
+                root = make_fixture(Path(temp), port)
+                db_path = only_eligible(root, [10, 11])
+                before = read_hide_today_state(db_path)
+                with server(root, mode, port) as base:
+                    # b) hide_today=false -> success, no hide side effect.
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 10, "pool": "tomato", "reason": "other",
+                        "hide_today": False, "allow_repeat_replaced": True,
+                    })
+                    self.assertEqual(code, 200, (mode, body))
+                    self.assertEqual(read_hide_today_state(db_path), before, mode)
+                    # c) hide_today=true -> the replaced card is hidden after
+                    # the successful extraction, so the next chain replace
+                    # cannot return it.
+                    code, body = request_json(base, "/api/gacha/replace", {
+                        "task_id": 11, "pool": "tomato", "reason": "other",
+                        "replaced_task_ids": [10], "allow_repeat_replaced": True,
+                        "hide_today": True,
+                    })
+                    self.assertEqual(code, 200, (mode, body))
+                    self.assertEqual(body["task"]["id"], 10, (mode, body))
+                after = read_hide_today_state(db_path)
+                self.assertEqual(after[11][0], 1, (mode, "replaced card must be hidden"))
+                self.assertIsNotNone(after[11][1], mode)
+                # Hiding is not completing.
+                self.assertEqual(after[11][2:], before[11][2:], mode)
+                # The newly issued card is untouched.
+                self.assertEqual(after[10], before[10], mode)
 
 
 # ---------------------------------------------------------------------------

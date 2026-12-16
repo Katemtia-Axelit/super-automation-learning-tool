@@ -4,7 +4,6 @@ import sqlite3
 import json
 from datetime import datetime, timedelta
 from enum import Enum
-import random
 import math
 import os
 import re
@@ -62,6 +61,8 @@ from server.blueprints.agent_bp import agent_bp as _agent_bp
 # （不依赖 legacy 的 ``Task`` 类 / 全局函数），故 legacy 入口 **不再**
 # 持有任务域的任何视图函数。
 from server.blueprints.tasks_bp import tasks_bp as _tasks_bp
+from server.blueprints.health_bp import health_bp as _health_bp
+from server.blueprints.gacha_bp import gacha_bp as _gacha_bp
 
 # 让 Blueprint 读到与 legacy 相同的配置子对象（否则 ``GET /api/config``
 # 会自己再去读 ``config/config.json``）。
@@ -75,7 +76,10 @@ app.register_blueprint(_prompts_bp)
 app.register_blueprint(_discard_bp)
 app.register_blueprint(_agent_bp)
 app.register_blueprint(_tasks_bp)
-del _config_bp, _prompts_bp, _discard_bp, _agent_bp, _tasks_bp, _section, _value
+app.config["_project_root"] = _PROJECT_ROOT
+app.register_blueprint(_health_bp)
+app.register_blueprint(_gacha_bp)
+del _gacha_bp, _health_bp, _config_bp, _prompts_bp, _discard_bp, _agent_bp, _tasks_bp, _section, _value
 
 # Service 层（``server/repositories/db.py``）按 **app 作用域** 解析 DB 路径
 # ⇒ legacy 入口也必须把 DB 路径登记到 **自己的** app 对象上，否则走
@@ -296,51 +300,6 @@ class Task:
             is_unlocked=bool(safe_get(row, "is_unlocked", True)),
             linked_note_path=safe_get(row, "linked_note_path")
         )
-
-class GachaPool(Enum):
-    FRAGMENT = "fragment"
-    TOMATO = "tomato"
-    DEEP = "deep"
-
-class GachaSessionContext:
-    def __init__(self):
-        self.last_drawn_task_id = None
-        self.last_drawn_category = None
-        self.category_history = []
-        self.replace_count = 0
-        self.max_replace_count = 1
-        self.replace_used = False
-        self.replaced_task_id = None
-        self.replace_timestamp = None
-
-    def record_draw(self, task):
-        self.last_drawn_task_id = task.id
-        self.last_drawn_category = task.category
-        self.category_history.append(task.category)
-        if len(self.category_history) > 3:
-            self.category_history.pop(0)
-
-    def can_replace(self):
-        return not self.replace_used
-
-    def use_replace(self, task_id):
-        self.replace_used = True
-        self.replaced_task_id = task_id
-        self.replace_timestamp = datetime.now()
-
-    @property
-    def category_count_in_last_3(self):
-        counts = {}
-        for cat in self.category_history:
-            counts[cat] = counts.get(cat, 0) + 1
-        return counts
-
-class DrawResult:
-    def __init__(self, task=None, pool=None, can_replace=False, is_replacement=False):
-        self.task = task
-        self.pool = pool
-        self.can_replace = can_replace
-        self.is_replacement = is_replacement
 
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
@@ -924,288 +883,6 @@ def chain_unlock(conn, task_id):
 
     return unlocked_names
 
-def record_refusal(task_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute('UPDATE tasks SET refusal_count = refusal_count + 1 WHERE id = ?', (task_id,))
-        conn.commit()
-    finally:
-        conn.close()
-
-def _calculate_full_weight(task, current_energy, session_context=None):
-    weight = 1.0
-    weight *= task.priority / 5.0
-    weight *= _calculate_deadline_urgency(task)
-    weight *= _calculate_energy_match(task, current_energy)
-    weight *= _calculate_resistance_factor(task)
-    weight *= 0.5 + task.success_rate * 0.5
-    weight *= max(0.3, 1.0 - task.refusal_count * 0.1)
-    weight *= _calculate_profile_strategy_weight(task)
-
-    if session_context:
-        weight *= _calculate_cooldown_factor(task, session_context)
-
-    return max(0.01, float(weight))
-
-def _calculate_deadline_urgency(task):
-    if not task.deadline:
-        return 1.0
-    try:
-        deadline_dt = datetime.fromisoformat(task.deadline)
-        now = datetime.now()
-        if deadline_dt <= now:
-            return 3.0
-        days_left = (deadline_dt - now).days
-        if days_left <= 1:
-            return 2.5
-        elif days_left <= 3:
-            return 1.5
-        elif days_left <= 7:
-            return 1.0 + (7.0 - days_left) * 0.1
-        else:
-            return 0.5
-    except:
-        return 1.0
-
-def _calculate_energy_match(task, current_energy):
-    energy_score = {"low": 0, "medium": 1, "high": 2}
-    task_energy = energy_score.get(task.energy_required, 1)
-    current_energy_score = energy_score.get(current_energy, 1)
-    energy_diff = abs(task_energy - current_energy_score)
-    return max(0.5, 1.5 - energy_diff * 0.3)
-
-def _calculate_resistance_factor(task):
-    resistance_penalty = {"low": 1.0, "medium": 0.8, "high": 0.6}
-    return resistance_penalty.get(task.resistance, 1.0)
-
-def _calculate_profile_strategy_weight(task):
-    profile = task.task_profile
-    now = datetime.now()
-
-    if profile == TaskProfile.DAILY_HABIT.value:
-        return 0.0
-    elif profile == TaskProfile.WEEKLY_ROUTINE.value:
-        weekday = now.weekday()
-        if weekday <= 3:
-            return 0.3
-        elif weekday <= 5:
-            return 1.5
-        else:
-            return 3.0
-    elif profile == TaskProfile.DEADLINE_FLEXIBLE.value:
-        if not task.deadline:
-            return 1.0
-        try:
-            deadline_dt = datetime.fromisoformat(task.deadline)
-            days_left = (deadline_dt - now).days
-            if days_left > 7:
-                return 0.5
-            elif days_left > 3:
-                return 1.0
-            elif days_left > 1:
-                return 1.5
-            else:
-                return 2.5
-        except:
-            return 1.0
-    elif profile == TaskProfile.DEADLINE_PROGRESSIVE.value:
-        return 1.0
-    return 1.0
-
-def _calculate_cooldown_factor(task, session_context):
-    if session_context is None:
-        return 1.0
-    factor = 1.0
-    if session_context.last_drawn_task_id is not None and task.id == session_context.last_drawn_task_id:
-        return 0.0
-    if session_context.last_drawn_category is not None and task.category == session_context.last_drawn_category:
-        factor *= 0.3
-    cat_count = session_context.category_count_in_last_3
-    if cat_count.get(task.category, 0) >= 2:
-        factor *= 0.5
-
-    if task.draw_count_today >= 3:
-        factor *= 0.2
-
-    return factor
-
-def select_weighted_random_task(current_energy="medium", session_context=None):
-    tasks = get_all_tasks(include_completed=False)
-    tasks = [t for t in tasks if t.task_profile != TaskProfile.DAILY_HABIT.value]
-
-    if not tasks:
-        return None
-
-    weights = []
-    for task in tasks:
-        weight = _calculate_full_weight(task, current_energy, session_context)
-        weights.append(weight)
-
-    total_weight = sum(weights)
-    if total_weight <= 0:
-        return random.choice(tasks)
-
-    random_val = random.random() * total_weight
-    cumulative = 0.0
-    for task, weight in zip(tasks, weights):
-        cumulative += weight
-        if cumulative >= random_val:
-            return task
-    return tasks[-1]
-
-def get_available_tasks_for_gacha():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        now = datetime.now().isoformat()
-        cursor.execute('''
-            SELECT * FROM tasks 
-            WHERE completed = 0 
-            AND (next_available_at IS NULL OR next_available_at <= ?)
-            AND (in_discard_pile = 0 OR in_discard_pile IS NULL)
-            AND is_unlocked = 1
-            ORDER BY priority DESC, id ASC
-        ''', (now,))
-        rows = cursor.fetchall()
-        tasks = [dict(r) for r in rows]
-        _attach_tags(conn, tasks)
-        return tasks
-    finally:
-        conn.close()
-
-def draw_single(tasks, pool, energy="medium", session_context=None, preferred_tag=None, include_category=None, exclude_category=None):
-    if session_context is None:
-        session_context = GachaSessionContext()
-
-    time_ranges = {GachaPool.FRAGMENT: (0, 15), GachaPool.TOMATO: (15, 45), GachaPool.DEEP: (45, 999)}
-    lo, hi = time_ranges.get(pool, (0, 999))
-
-    # 1. 按时间范围过滤
-    pool_tasks = [t for t in tasks if lo <= (t.get('estimated_time', 0) or 0) < hi]
-    if not pool_tasks:
-        pool_tasks = tasks  # fallback: allow all
-
-    # 2. 按 preferred_tag 优先过滤
-    if preferred_tag:
-        tagged = [t for t in pool_tasks if preferred_tag in (t.get('tags') or [])]
-        if tagged:
-            pool_tasks = tagged
-        # 无匹配标签 → 回退到全卡池（不强制报错）
-
-    # 3. 按 include_category 过滤（"继续抽同科"）
-    if include_category:
-        same_cat = [t for t in pool_tasks if t.get('category') == include_category]
-        if same_cat:
-            pool_tasks = same_cat
-
-    # 4. 按 exclude_category 过滤（"换换口味"）
-    if exclude_category:
-        pool_tasks = [t for t in pool_tasks if t.get('category') != exclude_category]
-        if not pool_tasks:
-            pool_tasks = [t for t in tasks if t.get('category') != exclude_category]
-
-    if not pool_tasks:
-        return None
-
-    task_objects = [Task.from_dict(t) if isinstance(t, dict) else t for t in pool_tasks]
-
-    selected = _weighted_pick(task_objects, energy, session_context)
-    if not selected:
-        return None
-
-    session_context.record_draw(selected)
-    update_draw_count(selected.id)
-
-    return DrawResult(
-        task=selected,
-        pool=pool,
-        can_replace=session_context.can_replace() and not session_context.replace_used,
-        is_replacement=session_context.replace_used
-    )
-
-def _weighted_pick(tasks, energy, session):
-    """加权随机选择（内联，避免额外 DB 查询）"""
-    if not tasks:
-        return None
-    weights = [_calculate_full_weight(t, energy, session) for t in tasks]
-    total = sum(weights)
-    if total <= 0:
-        return random.choice(tasks)
-    r = random.uniform(0, total)
-    cum = 0
-    for i, w in enumerate(weights):
-        cum += w
-        if r <= cum:
-            return tasks[i]
-    return tasks[-1]
-
-def update_draw_count(task_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        now = datetime.now().isoformat()
-        cursor.execute('''
-            UPDATE tasks
-            SET draw_count_today = draw_count_today + 1,
-                last_drawn_at = ?,
-                updated_at = ?
-            WHERE id = ?
-        ''', (now, now, task_id))
-        conn.commit()
-    finally:
-        conn.close()
-
-def get_discard_pile_tasks():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute('''
-            SELECT * FROM tasks
-            WHERE in_discard_pile = 1
-            ORDER BY updated_at DESC, id DESC
-        ''')
-        rows = cursor.fetchall()
-        tasks = []
-        for row in rows:
-            task = Task.from_row(row)
-            task.tags = get_task_tags(conn, task.id)
-            tasks.append(task.to_dict())
-        return tasks
-    finally:
-        conn.close()
-
-def move_task_to_discard_pile(task_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        now = datetime.now().isoformat()
-        cursor.execute('''
-            UPDATE tasks 
-            SET in_discard_pile = 1, 
-                last_completed_at = ?,
-                completed_count = completed_count + 1,
-                updated_at = ?
-            WHERE id = ?
-        ''', (now, now, task_id))
-        conn.commit()
-    finally:
-        conn.close()
-
-def move_task_to_gacha_pile(task_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    try:
-        now = datetime.now().isoformat()
-        cursor.execute('''
-            UPDATE tasks 
-            SET in_discard_pile = 0, updated_at = ?
-            WHERE id = ?
-        ''', (now, task_id))
-        conn.commit()
-    finally:
-        conn.close()
-
 # ============================================================================
 # AR03-ROUTE-G03（#59-b）B-b-4：任务域路由已退役。
 #
@@ -1218,97 +895,12 @@ def move_task_to_gacha_pile(task_id):
 # ⇒ 任务域在 **两个入口**下都只有 **一个** HTTP 事实源
 # （``tests/characterize/test_legacy_route_full_parity.py`` 锁定）。
 #
-# ⚠️ 下面这些 **数据层辅助函数** 仍被抽卡域 / 任务反馈域 **内部**使用
-# （``select_weighted_random_task`` / ``api_task_feedback``），
-# 因此 **保留** —— 它们不再是路由的实现，只是不再经过 HTTP 边界。
 # ============================================================================
-
-def _task_blocked_message(task):
-    """返回任务被阻塞时的说明"""
-    if task.is_unlocked or task.completed:
-        return None
-    prereqs = task.prerequisite_ids or []
-    if not prereqs:
-        return '任务当前不可执行'
-    names = []
-    for pid in prereqs:
-        t = get_task_by_id(pid)
-        names.append(t.name if t else f'ID={pid}')
-    return '前置任务未完成：' + '、'.join(names)
-
-@app.route('/api/gacha/pools', methods=['GET'])
-def api_get_gacha_pools():
-    pools = [
-        {"id": "fragment", "name": "碎片卡池", "description": "0-15分钟"},
-        {"id": "tomato", "name": "番茄卡池", "description": "15-45分钟"},
-        {"id": "deep", "name": "深度卡池", "description": "45分钟以上"}
-    ]
-    return jsonify(pools)
-
-@app.route('/api/gacha/draw', methods=['POST'])
-def api_draw_task():
-    data = request.json
-    pool_id = data.get('pool', 'fragment')
-    energy = data.get('energy', 'medium')
-    preferred_tag = data.get('preferred_tag')  # Optional[str]: 优先标签名
-
-    try:
-        pool = GachaPool(pool_id)
-    except ValueError:
-        return jsonify({'error': 'Invalid pool'}), 400
-
-    tasks = get_available_tasks_for_gacha()
-    session_context = GachaSessionContext()
-    result = draw_single(tasks, pool, energy, session_context, preferred_tag=preferred_tag)
-
-    if result and result.task:
-        return jsonify({
-            'task': result.task.to_dict(),
-            'pool': pool.value,
-            'can_replace': result.can_replace,
-            'is_replacement': result.is_replacement
-        })
-    return jsonify({'error': 'No tasks available'}), 404
-
-@app.route('/api/gacha/care-draw', methods=['POST'])
-def api_care_gacha_draw():
-    """关怀模式抽卡：支持 include_category（继续抽同科）或 exclude_category（换口味）"""
-    data = request.json
-    pool_id = data.get('pool', 'fragment')
-    energy = data.get('energy', 'medium')
-    preferred_tag = data.get('preferred_tag')
-    include_category = data.get('include_category')   # 只抽此 category
-    exclude_category = data.get('exclude_category')   # 排除此 category
-
-    try:
-        pool = GachaPool(pool_id)
-    except ValueError:
-        return jsonify({'error': 'Invalid pool'}), 400
-
-    tasks = get_available_tasks_for_gacha()
-    session_context = GachaSessionContext()
-    result = draw_single(tasks, pool, energy, session_context,
-                        preferred_tag=preferred_tag,
-                        include_category=include_category,
-                        exclude_category=exclude_category)
-
-    if result and result.task:
-        return jsonify({
-            'task': result.task.to_dict(),
-            'pool': pool.value,
-            'can_replace': result.can_replace,
-            'is_replacement': result.is_replacement
-        })
-    return jsonify({'error': 'No tasks available'}), 404
 
 # AR03-ROUTE-G03（#59-b，批次 B-b-2）：弃牌域的 3 条路由已迁到
 # ``server/blueprints/discard_bp.py``（业务逻辑在
 # ``server/services/discard.py``）⇒ legacy 单体 **不再** 持有这三条路由
 # （单一路由提供者）。
-
-@app.route('/api/health', methods=['GET'])
-def api_health_check():
-    return jsonify({'status': 'healthy', 'timestamp': datetime.now().isoformat()})
 
 @app.route('/api/knowledge/categories', methods=['GET'])
 def api_get_knowledge_categories():
@@ -2084,93 +1676,6 @@ def api_list_task_feedback():
         conn.close()
 
 # ========== API: 增强抽卡 ==========
-@app.route('/api/gacha/pools/detail', methods=['GET'])
-def api_get_pool_detail():
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        pools = {
-            "fragment": {"name": "碎片卡池", "time_range": "0-15分钟", "min": 0, "max": 15, "tasks": []},
-            "tomato": {"name": "番茄卡池", "time_range": "15-45分钟", "min": 15, "max": 45, "tasks": []},
-            "deep": {"name": "深度卡池", "time_range": "45分钟以上", "min": 45, "max": 999, "tasks": []}
-        }
-        cur.execute("SELECT * FROM tasks WHERE completed=0 AND in_discard_pile=0 AND is_unlocked=1")
-        for row in cur.fetchall():
-            task = dict(row)
-            task['tags'] = get_task_tags(conn, task['id'])
-            et = task.get('estimated_time') or 0
-            if et <= 15:
-                pools["fragment"]["tasks"].append(task)
-            elif et <= 45:
-                pools["tomato"]["tasks"].append(task)
-            else:
-                pools["deep"]["tasks"].append(task)
-        return jsonify(pools)
-    finally:
-        conn.close()
-
-@app.route('/api/gacha/statistics', methods=['GET'])
-def api_get_gacha_statistics():
-    conn = get_db_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) as total FROM gacha_records")
-        total = cur.fetchone()['total']
-        cur.execute("SELECT COUNT(*) as accepted FROM gacha_records WHERE accepted=1")
-        accepted = cur.fetchone()['accepted']
-        cur.execute("SELECT pool_name, COUNT(*) as cnt FROM gacha_records GROUP BY pool_name ORDER BY cnt DESC")
-        by_pool = [dict(r) for r in cur.fetchall()]
-        cur.execute("SELECT COUNT(*) as cnt FROM task_rejection_log")
-        rejections = cur.fetchone()['cnt']
-        cur.execute('''SELECT reason, COUNT(*) as cnt FROM task_rejection_log 
-                       WHERE timestamp >= date('now','-30 days') GROUP BY reason ORDER BY cnt DESC''')
-        reject_reasons = [dict(r) for r in cur.fetchall()]
-        return jsonify({
-            'total_draws': total, 'accepted': accepted, 'rejections': rejections,
-            'acceptance_rate': round(accepted / total * 100, 1) if total > 0 else 0,
-            'by_pool': by_pool, 'reject_reasons': reject_reasons
-        })
-    finally:
-        conn.close()
-
-@app.route('/api/gacha/replace', methods=['POST'])
-def api_gacha_replace():
-    data = request.json
-    task_id = data.get('task_id')
-    reason = data.get('reason', 'other')
-    pool_id = data.get('pool', 'fragment')
-    energy = data.get('energy', 'medium')
-    preferred_tag = data.get('preferred_tag')
-    exclude_category = data.get('exclude_category')
-
-    conn = get_db_connection()
-    try:
-        from server.repositories import gacha_repo
-
-        now = datetime.now().isoformat()
-        gacha_repo.insert_rejection_log(conn, task_id, reason, now)
-        gacha_repo.increment_refusal_count(conn, task_id)
-        gacha_repo.insert_gacha_record(
-            conn, now, pool_id, 30, task_id, False, reason
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    # Redraw
-    tasks = get_available_tasks_for_gacha()
-    try:
-        pool = GachaPool(pool_id)
-    except ValueError:
-        return jsonify({'error': 'Invalid pool'}), 400
-    session_context = GachaSessionContext()
-    session_context.use_replace(task_id)
-    result = draw_single(tasks, pool, energy, session_context,
-                         preferred_tag=preferred_tag, exclude_category=exclude_category)
-    if result and result.task:
-        return jsonify({'task': result.task.to_dict(), 'replaced': task_id, 'reason': reason})
-    return jsonify({'error': 'No replacement available'}), 404
-
 # ========== API: 依赖图数据 ==========
 # AR03-ROUTE-G03（#59-b）B-b-4：``GET /api/dependencies`` 已迁到
 # ``server/blueprints/tasks_bp.py``（业务实现位于
@@ -2254,23 +1759,6 @@ def api_agent_policy_status():
             "reason": "unexpected_error",
         }
     return jsonify(status)
-
-@app.route('/api/gacha/free-card/suggestion', methods=['GET'])
-def api_gacha_free_card_suggestion():
-    """薄转发壳 —— 自由卡「帮我选」端点的唯一实现是 ``gacha_bp``。
-
-    AR03-ROUTE-G02 / Issue #59-a：legacy 模块入口与 Factory 的路由集必须
-    **完全一致**。
-
-    **只读**端点：不写库、不碰 vault、不调用模型。
-    """
-    from server.services import free_card_suggest
-
-    project_root = os.path.dirname(os.path.dirname(__file__))
-    payload, status = free_card_suggest.suggest_activity(
-        free_card_suggest.resolve_policy_dir(project_root=project_root)
-    )
-    return jsonify(payload), status
 
 # ========== AI Agent 系统 ==========
 #

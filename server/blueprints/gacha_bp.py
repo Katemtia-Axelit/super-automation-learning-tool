@@ -10,17 +10,14 @@
 - GET /api/gacha/statistics
 - POST /api/gacha/replace
 
-设计：
-- 抽卡权重计算**不**走 DefaultGachaAlgo（保持与 backend_api.py 实现一致；
-  真正切换由 Phase 2 接管）
-- 抽卡最小化实现：直接 SELECT + weighted_choice（random.choice 退路）
-- 旧 backend_api.py 的 6 个 gacha route 仍保留（不影响 36/36 E2E）
+两个启动入口注册同一个蓝图；抽样权重复用 DefaultGachaAlgo。
+本次归位保留 Factory 的分池、权重、标签过滤和返回形状。
 """
 
 import os
 import random
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from server.services.gacha import DefaultGachaAlgo, WeightInputs
@@ -294,7 +291,14 @@ def gacha_statistics():
 
 @gacha_bp.route("/gacha/replace", methods=["POST"])
 def gacha_replace():
-    """Record refusal/history, then perform the legacy weighted redraw."""
+    """Redraw a replacement, recording refusal/history only on success.
+
+    Ordering contract (M02-S03-G01): the candidate is resolved **before**
+    any ledger write. A failed replacement (chain exhausted, pool/time
+    budget, category filters) returns 404 with zero side effects, and the
+    optional ``hide_today`` switch is applied only after a card was
+    actually extracted.
+    """
     data = request.json or {}
     task_id = data.get("task_id")
     if not task_id:
@@ -304,15 +308,35 @@ def gacha_replace():
     if pool_id not in _TIME_RANGES:
         return jsonify({"error":"Invalid pool"}), 400
     energy = data.get("energy", "medium")
+    # Only an explicit JSON ``true`` hides the replaced card for today.
+    hide_today = data.get("hide_today") is True
     conn = _conn()
     try:
+        tasks = _available_tasks(conn)
+        # A replace request must never redraw the card it is replacing. Cards
+        # from earlier in the chain are excluded unless the user explicitly
+        # allows them to come back.
+        excluded_ids = {task_id}
+        if not data.get("allow_repeat_replaced", False):
+            replaced_task_ids = data.get("replaced_task_ids", [])
+            if isinstance(replaced_task_ids, list):
+                excluded_ids.update(replaced_task_ids)
+        tasks = [task for task in tasks if task["id"] not in excluded_ids]
+        selected = _draw(
+            conn, tasks, pool_id, energy=energy,
+            preferred_tag=data.get("preferred_tag"),
+            exclude_category=data.get("exclude_category"),
+        )
+        if not selected:
+            # No candidate -> nothing is logged, counted or hidden.
+            return jsonify({"error":"No replacement available"}), 404
         now = datetime.now().isoformat()
         conn.execute(
             "INSERT INTO task_rejection_log (task_id,reason,timestamp) VALUES (?,?,?)",
             (task_id, reason, now),
         )
         conn.execute(
-            "UPDATE tasks SET refusal_count=refusal_count+1 WHERE id=?",
+            "UPDATE tasks SET refusal_count=COALESCE(refusal_count,0)+1 WHERE id=?",
             (task_id,),
         )
         conn.execute(
@@ -320,16 +344,24 @@ def gacha_replace():
             "VALUES (?,?,?,?,?,?)",
             (now, pool_id, 30, task_id, 0, reason),
         )
-        conn.commit()
-        tasks = _available_tasks(conn)
-        selected = _draw(
-            conn, tasks, pool_id, energy=energy,
-            preferred_tag=data.get("preferred_tag"),
-            exclude_category=data.get("exclude_category"),
+        conn.execute(
+            "UPDATE tasks SET draw_count_today=COALESCE(draw_count_today,0)+1, "
+            "last_drawn_at=?, updated_at=? WHERE id=?",
+            (now, now, selected["id"]),
         )
-        if not selected:
-            return jsonify({"error":"No replacement available"}), 404
-        _record_draw(conn, selected["id"])
+        if hide_today:
+            # Hide the replaced card until the next local day. This is a
+            # temporary shield, NOT a completion: completed/completed_count/
+            # last_completed_at are left untouched.
+            until = (datetime.now() + timedelta(days=1)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ).isoformat()
+            conn.execute(
+                "UPDATE tasks SET in_discard_pile=1, next_available_at=?, "
+                "updated_at=? WHERE id=?",
+                (until, now, task_id),
+            )
+        conn.commit()
         return jsonify({
             "task":_row_to_dict(selected),"replaced":task_id,"reason":reason,
         })

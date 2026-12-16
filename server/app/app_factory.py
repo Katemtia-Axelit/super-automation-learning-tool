@@ -20,6 +20,7 @@ from server.extensions import init_extensions
 from server.schema import ensure_all as ensure_all_schema
 from server.blueprints.tasks_bp import tasks_bp
 from server.blueprints.gacha_bp import gacha_bp
+from server.blueprints.health_bp import health_bp
 from server.blueprints.tags_bp import tags_bp
 from server.blueprints.state_bp import state_bp  # Phase 2 / Todo 1
 from server.blueprints.timer_bp import timer_bp  # Phase 2 / Todo 4
@@ -63,6 +64,7 @@ REGISTERED_BLUEPRINTS = (
     prompts_bp,
     discard_bp,
     agent_bp,
+    health_bp,
 )
 
 
@@ -156,9 +158,7 @@ def create_app(config=None):
     # ``server/app/legacy_compat.py``）。装配流程 **不再** import 它。
     # 全部 14 个域都已迁成真 Blueprint ⇒ 单一路由提供者成立。
 
-    @app.route("/api/health")
-    def _health():
-        return {"status": "ok", "phase": 1}
+    app.register_blueprint(health_bp)
 
     return app
 
