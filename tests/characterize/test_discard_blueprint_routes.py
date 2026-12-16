@@ -138,6 +138,25 @@ class DiscardDomainTests(unittest.TestCase):
         self.assertEqual(names, ["inside"])
         self.assertEqual(body[0]["id"], inside)
 
+    def test_list_explains_exactly_which_cards_restore_will_block(self):
+        completed = self._insert_task(completed=1, in_discard_pile=1)
+        future = self._insert_task(in_discard_pile=1, next_available_at="2090-01-01T00:00:00")
+        due = self._insert_task(completed=1, in_discard_pile=1, repeat_type="daily",
+                                last_completed_at="2020-01-01T08:00:00")
+        manual = self._insert_task(in_discard_pile=1)
+        ids = (completed, future, due, manual)
+        before = {tid: self._fetch(tid) for tid in ids}
+        items = {item["id"]: item for item in self.client.get("/api/discard-pile").get_json()}
+        self.assertEqual({tid: self._fetch(tid) for tid in ids}, before)
+        for tid in (completed, future):
+            response = self.client.post(f"/api/discard-pile/{tid}/restore")
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(items[tid]["restore_block_reason"], response.get_json()["error"])
+            self.assertEqual(self._fetch(tid), before[tid])
+        for tid in (due, manual):
+            self.assertIsNone(items[tid]["restore_block_reason"])
+            self.assertEqual(self.client.post(f"/api/discard-pile/{tid}/restore").status_code, 200)
+
     # -- POST /api/tasks/<id>/move-to-discard ---------------------------
 
     def test_move_to_discard_marks_the_task(self):

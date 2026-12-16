@@ -2598,6 +2598,8 @@ if __name__ == '__main__':
 
         _ensure_all_schema(conn)
         sync_all_unlock_states(conn)
+        from server.app.bootstrap import recover_discard_on_startup
+        recover_discard_on_startup(conn)
     finally:
         conn.close()
     app.run(host=host, port=port, debug=debug)
