@@ -86,7 +86,18 @@ WeightInputs = _gacha_mod.WeightInputs
 _backend_mod = _load_module_from_path("server.backend_api", BACKEND_API_PATH)
 Task = _backend_mod.Task
 TaskProfile = _backend_mod.TaskProfile
-GachaSessionContext = _backend_mod.GachaSessionContext
+class _GoldenSession:
+    """Test input independent of the retired legacy runtime session class."""
+
+    def __init__(self):
+        self.last_drawn_task_id = None
+        self.last_drawn_category = None
+        self.category_history = []
+
+    @property
+    def category_count_in_last_3(self):
+        return {category: self.category_history.count(category)
+                for category in self.category_history}
 
 # Try to grab the live legacy function from backend_api (works pre-cutover).
 # Post-cutover this AttributeError is expected; we fall back to the
@@ -294,24 +305,24 @@ def _build_sessions():
     sessions.append(None)
 
     # 1. Empty session (all Nones)
-    s1 = GachaSessionContext()
+    s1 = _GoldenSession()
     sessions.append(s1)
 
     # 2. Session with last_drawn_task_id = 999 (will never equal any of our task ids)
-    s2 = GachaSessionContext()
+    s2 = _GoldenSession()
     s2.last_drawn_task_id = 999
     s2.last_drawn_category = "math"
     s2.category_history = ["math", "physics", "linear_algebra"]
     sessions.append(s2)
 
     # 3. Session with high category count for "physics"
-    s3 = GachaSessionContext()
+    s3 = _GoldenSession()
     s3.category_history = ["physics", "physics", "physics"]
     sessions.append(s3)
 
     # 4. Session with last_drawn_task_id matching some task (callers will
     #    decide which task; here we just expose the session — caller picks)
-    s4 = GachaSessionContext()
+    s4 = _GoldenSession()
     s4.last_drawn_task_id = 1000  # will match first generated task
     sessions.append(s4)
 
@@ -457,7 +468,7 @@ def main():
             sess_copy = sess
             if sess is not None and sess.last_drawn_task_id == 1000 and task.id != 1000:
                 # Use a session that doesn't match to avoid always-zero branch
-                sess_copy = GachaSessionContext()
+                sess_copy = _GoldenSession()
                 sess_copy.last_drawn_task_id = 999
             energy = "medium"
             W_old = _call_legacy(task, energy, sess_copy)

@@ -10,11 +10,8 @@
 - GET /api/gacha/statistics
 - POST /api/gacha/replace
 
-设计：
-- 抽卡权重计算**不**走 DefaultGachaAlgo（保持与 backend_api.py 实现一致；
-  真正切换由 Phase 2 接管）
-- 抽卡最小化实现：直接 SELECT + weighted_choice（random.choice 退路）
-- 旧 backend_api.py 的 6 个 gacha route 仍保留（不影响 36/36 E2E）
+两个启动入口注册同一个蓝图；抽样权重复用 DefaultGachaAlgo。
+本次归位保留 Factory 的分池、权重、标签过滤和返回形状。
 """
 
 import os
@@ -322,6 +319,15 @@ def gacha_replace():
         )
         conn.commit()
         tasks = _available_tasks(conn)
+        # A replace request must never redraw the card it is replacing. Cards
+        # from earlier in the chain are excluded unless the user explicitly
+        # allows them to come back.
+        excluded_ids = {task_id}
+        if not data.get("allow_repeat_replaced", False):
+            replaced_task_ids = data.get("replaced_task_ids", [])
+            if isinstance(replaced_task_ids, list):
+                excluded_ids.update(replaced_task_ids)
+        tasks = [task for task in tasks if task["id"] not in excluded_ids]
         selected = _draw(
             conn, tasks, pool_id, energy=energy,
             preferred_tag=data.get("preferred_tag"),

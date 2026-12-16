@@ -70,7 +70,11 @@ else:
 
 routes = sorted({(r.rule, m) for r in app.url_map.iter_rules()
                  for m in r.methods if m not in {"HEAD", "OPTIONS"}})
-print("ROUTES_JSON=" + json.dumps(routes))
+owners = [(rule.rule, method, rule.endpoint)
+          for rule in app.url_map.iter_rules()
+          if rule.rule == "/api/health" or rule.rule.startswith("/api/gacha/")
+          for method in rule.methods if method not in {"HEAD", "OPTIONS"}]
+print("ROUTES_JSON=" + json.dumps({"routes": routes, "owners": owners}))
 '''
 
 
@@ -80,6 +84,7 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.routes: dict[str, set[tuple[str, str]]] = {}
+        cls.owners: dict[str, list[list[str]]] = {}
         with TemporaryDirectory(prefix="lt_legacy_route_full_") as temp:
             root = materialize(Path(temp) / "sandbox", available_port())
             seed(root)
@@ -120,9 +125,24 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
                     if ln.startswith("ROUTES_JSON=")
                 ]
                 assert len(lines) == 1, (mode, proc.stdout[-2000:])
-                cls.routes[mode] = {
-                    tuple(r) for r in json.loads(lines[0][len("ROUTES_JSON=") :])
-                }
+                snapshot = json.loads(lines[0][len("ROUTES_JSON=") :])
+                cls.routes[mode] = {tuple(r) for r in snapshot["routes"]}
+                cls.owners[mode] = snapshot["owners"]
+
+    def test_health_and_gacha_have_one_shared_route_owner(self):
+        expected = {
+            ("/api/health", "GET", "health.health"),
+            ("/api/gacha/pools", "GET", "gacha.list_pools"),
+            ("/api/gacha/pools/detail", "GET", "gacha.pools_detail"),
+            ("/api/gacha/draw", "POST", "gacha.draw"),
+            ("/api/gacha/care-draw", "POST", "gacha.care_draw"),
+            ("/api/gacha/statistics", "GET", "gacha.gacha_statistics"),
+            ("/api/gacha/replace", "POST", "gacha.gacha_replace"),
+            ("/api/gacha/free-card/suggestion", "GET", "gacha.free_card_suggestion"),
+        }
+        for mode, owners in self.owners.items():
+            with self.subTest(mode=mode):
+                self.assertCountEqual(map(tuple, owners), expected)
 
     def test_factory_covers_every_frozen_legacy_route(self):
         """冻结清单里的每一条 legacy 路由在 Factory 中零缺失。"""

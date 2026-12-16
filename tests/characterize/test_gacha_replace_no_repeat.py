@@ -95,6 +95,24 @@ def read_hide_today_state(db_path):
         }
 
 
+class SharedReplacementRejectsBeforeWriting(unittest.TestCase):
+    def test_invalid_pool_and_missing_task_do_not_change_either_ledger(self):
+        for mode in ("legacy", "factory"):
+            with self.subTest(mode=mode), TemporaryDirectory(prefix="lt_invalid_replace_") as temp:
+                port = available_port()
+                root = make_fixture(Path(temp), port)
+                db_path = only_eligible(root, [10])
+                with server(root, mode, port) as base:
+                    before = read_ledger(db_path)
+                    for payload, message in (
+                        ({"task_id": 10, "pool": "invalid", "reason": "other"}, "Invalid pool"),
+                        ({"pool": "tomato", "reason": "other"}, "task_id required"),
+                    ):
+                        code, body = request_json(base, "/api/gacha/replace", payload)
+                        self.assertEqual((code, body.get("error")), (400, message))
+                        self.assertEqual(read_ledger(db_path), before)
+
+
 class FactoryReplacementNoRepeat(unittest.TestCase):
     def test_single_candidate_exhausted_returns_404_without_any_ledger_write(self):
         """No replacement candidate -> 404 and NO ledger side effects.

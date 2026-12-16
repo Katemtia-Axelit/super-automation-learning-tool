@@ -31,6 +31,7 @@ from . import config_bp
 from . import discard_bp
 from . import feedback_bp
 from . import gacha_bp
+from . import health_bp
 from . import index_bp
 from . import knowledge_bp
 from . import prompts_bp
@@ -44,6 +45,7 @@ __all__ = [
     # 真 Blueprint（已注册，见 server/app/app_factory.py）
     "tasks_bp",
     "gacha_bp",
+    "health_bp",
     "tags_bp",
     "state_bp",
     "schedule_bp",
