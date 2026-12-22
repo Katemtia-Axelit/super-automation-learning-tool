@@ -72,34 +72,59 @@ _TIME_RANGES = {
 }
 
 
-def _available_tasks(conn):
-    now = datetime.now().isoformat()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        SELECT * FROM tasks
-        WHERE completed = 0
-          AND (next_available_at IS NULL OR next_available_at <= ?)
-          AND (in_discard_pile = 0 OR in_discard_pile IS NULL)
-          AND is_unlocked = 1
-        ORDER BY priority DESC, id ASC
-    """,
+_POOL_ORDER = ("fragment", "tomato", "deep")
+
+
+def _eligibility_where(now):
+    """Eligible-for-gacha predicate shared by draw and pool detail.
+
+    Single source of truth: a task is eligible only when it is not
+    completed, its ``next_available_at`` is NULL or due, it is not in the
+    discard pile (NULL counts as not discarded), and it is unlocked.
+    """
+    return (
+        "completed = 0"
+        " AND (next_available_at IS NULL OR next_available_at <= ?)"
+        " AND (in_discard_pile = 0 OR in_discard_pile IS NULL)"
+        " AND is_unlocked = 1",
         (now,),
     )
-    tasks = [dict(r) for r in cur.fetchall()]
+
+
+def _attach_tags(conn, tasks):
+    """Load task tag names in place (``task["tags"]``)."""
     ids = [task["id"] for task in tasks]
     tag_map = {task_id: [] for task_id in ids}
     if ids:
         markers = ",".join("?" for _ in ids)
-        cur.execute(
+        for row in conn.execute(
             f"SELECT tt.task_id,t.name FROM task_tags tt JOIN tags t ON t.id=tt.tag_id WHERE tt.task_id IN ({markers})",
             ids,
-        )
-        for row in cur.fetchall():
+        ):
             tag_map[row["task_id"]].append(row["name"])
     for task in tasks:
         task["tags"] = tag_map.get(task["id"], [])
     return tasks
+
+
+def _pool_id_for_minutes(minutes):
+    """Exact half-open boundaries: [0,15) fragment, [15,45) tomato, [45,inf) deep."""
+    for pool_id in _POOL_ORDER:
+        lo, hi = _TIME_RANGES[pool_id]
+        if lo <= minutes < hi:
+            return pool_id
+    return "deep"
+
+
+def _available_tasks(conn):
+    now = datetime.now().isoformat()
+    where, params = _eligibility_where(now)
+    cur = conn.cursor()
+    cur.execute(
+        f"SELECT * FROM tasks WHERE {where} ORDER BY priority DESC, id ASC",
+        params,
+    )
+    return _attach_tags(conn, [dict(r) for r in cur.fetchall()])
 
 
 def _filter_pool(tasks, pool_id, preferred_tag=None, include_category=None, exclude_category=None):
@@ -167,7 +192,13 @@ def list_pools():
 
 @gacha_bp.route("/gacha/pools/detail", methods=["GET"])
 def pools_detail():
-    """Legacy response is keyed by pool id, with eligible task arrays."""
+    """Legacy response is keyed by pool id, with eligible task arrays.
+
+    Membership uses the same eligibility predicate as an actual draw, and
+    each task lands in exactly one pool by the exact half-open boundaries
+    [0,15) / [15,45) / [45,...). Unlike a draw, a detail pool never falls
+    back to other tasks: an empty range stays empty.
+    """
     conn = _conn()
     try:
         pools = {
@@ -175,24 +206,15 @@ def pools_detail():
             "tomato": {"name":"番茄卡池","time_range":"15-45分钟","min":15,"max":45,"tasks":[]},
             "deep": {"name":"深度卡池","time_range":"45分钟以上","min":45,"max":999,"tasks":[]},
         }
+        where, params = _eligibility_where(datetime.now().isoformat())
         rows = conn.execute(
-            "SELECT * FROM tasks WHERE completed=0 AND in_discard_pile=0 AND is_unlocked=1"
+            f"SELECT * FROM tasks WHERE {where}", params
         ).fetchall()
-        tasks = [dict(r) for r in rows]
-        ids = [t["id"] for t in tasks]
-        tags = {tid:[] for tid in ids}
-        if ids:
-            markers = ",".join("?" for _ in ids)
-            for row in conn.execute(
-                f"SELECT tt.task_id,t.name FROM task_tags tt JOIN tags t ON t.id=tt.tag_id WHERE tt.task_id IN ({markers})",
-                ids,
-            ):
-                tags[row["task_id"]].append(row["name"])
+        tasks = _attach_tags(conn, [dict(r) for r in rows])
         for task in tasks:
-            task["tags"] = tags.get(task["id"], [])
+            # NULL duration keeps the historical 0-minute behaviour.
             minutes = task.get("estimated_time") or 0
-            key = "fragment" if minutes <= 15 else ("tomato" if minutes <= 45 else "deep")
-            pools[key]["tasks"].append(task)
+            pools[_pool_id_for_minutes(minutes)]["tasks"].append(task)
         return jsonify(pools)
     finally:
         conn.close()
