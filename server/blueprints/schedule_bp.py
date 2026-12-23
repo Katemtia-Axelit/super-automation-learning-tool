@@ -12,36 +12,22 @@ Routes:
   POST   /api/schedule/activities
   DELETE /api/schedule/activities/<int:act_id>
 
-Thin handler pattern: parse JSON → call service / repo → return JSON.
+Thin handler pattern: parse JSON → call service → return JSON.
 """
 from __future__ import annotations
 
-import os
-from datetime import datetime
-from typing import Any, Dict
-
 from flask import Blueprint, current_app, jsonify, request
 
-from server.extensions import make_request_conn
-from server.services.schedule import SCHEDULE_SLOTS
-from server.repositories import schedule_repo
+from server.repositories import db as repo_db
+from server.services import schedule as schedule_service
 
 
 schedule_bp = Blueprint("schedule", __name__, url_prefix="/api")
 
 
 def _conn():
-    """Open a per-request sqlite3 connection (WAL + foreign_keys + busy_timeout)."""
-    db_path = current_app.config.get("_db_path") or os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-        "data",
-        "task_publisher.db",
-    )
-    return make_request_conn(db_path)
-
-
-def _today() -> str:
-    return datetime.now().strftime("%Y-%m-%d")
+    """Per-request connection through :mod:`server.repositories.db`."""
+    return repo_db.connect(current_app.config.get("_db_path"))
 
 
 # =============================================================================
@@ -50,7 +36,7 @@ def _today() -> str:
 
 @schedule_bp.route("/schedule/slots", methods=["GET"])
 def get_schedule_slots():
-    return jsonify(SCHEDULE_SLOTS)
+    return jsonify(schedule_service.SCHEDULE_SLOTS)
 
 
 # =============================================================================
@@ -61,7 +47,7 @@ def get_schedule_slots():
 def get_weekly_schedule():
     conn = _conn()
     try:
-        return jsonify(schedule_repo.get_weekly_schedule(conn))
+        return jsonify(schedule_service.get_weekly(conn))
     except Exception as e:
         return jsonify({"error": "日程表未就绪: " + str(e)}), 500
     finally:
@@ -71,19 +57,12 @@ def get_weekly_schedule():
 @schedule_bp.route("/schedule/weekly", methods=["POST"])
 def save_weekly_schedule():
     data = request.json or {}
-    day = data.get("day_of_week")
-    slot_id = data.get("slot_id")
-    activity = (data.get("activity") or "").strip()
-    if day is None or not slot_id:
-        return jsonify({"error": "day_of_week and slot_id required"}), 400
-    conn = _conn()
-    try:
-        schedule_repo.save_weekly_entry(conn, day, slot_id, activity)
-        return jsonify({"saved": True})
-    except Exception as e:
-        return jsonify({"error": "保存失败: " + str(e)}), 500
-    finally:
-        conn.close()
+    payload, error = schedule_service.save_weekly_action(
+        data.get("day_of_week"), data.get("slot_id"), data.get("activity")
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
 
 
 # =============================================================================
@@ -92,10 +71,9 @@ def save_weekly_schedule():
 
 @schedule_bp.route("/schedule/daily", methods=["GET"])
 def get_daily_schedule():
-    date_str = request.args.get("date", _today())
     conn = _conn()
     try:
-        return jsonify(schedule_repo.get_daily_schedule(conn, date_str))
+        return jsonify(schedule_service.get_daily(conn, request.args.get("date")))
     except Exception as e:
         return jsonify({"error": "日程表未就绪: " + str(e)}), 500
     finally:
@@ -105,20 +83,12 @@ def get_daily_schedule():
 @schedule_bp.route("/schedule/daily", methods=["POST"])
 def save_daily_schedule():
     data = request.json or {}
-    date_str = data.get("date", _today())
-    slot_id = data.get("slot_id")
-    activity = (data.get("activity") or "").strip()
-    notes = (data.get("notes") or "").strip()
-    if not slot_id:
-        return jsonify({"error": "slot_id required"}), 400
-    conn = _conn()
-    try:
-        schedule_repo.save_daily_schedule(conn, date_str, slot_id, activity, notes)
-        return jsonify({"saved": True})
-    except Exception as e:
-        return jsonify({"error": "保存失败: " + str(e)}), 500
-    finally:
-        conn.close()
+    payload, error = schedule_service.save_daily_action(
+        data.get("date"), data.get("slot_id"), data.get("activity"), data.get("notes")
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
 
 
 # =============================================================================
@@ -129,7 +99,7 @@ def save_daily_schedule():
 def get_activities():
     conn = _conn()
     try:
-        return jsonify(schedule_repo.list_activities(conn))
+        return jsonify(schedule_service.list_activities(conn))
     finally:
         conn.close()
 
@@ -137,47 +107,22 @@ def get_activities():
 @schedule_bp.route("/schedule/activities", methods=["POST"])
 def add_activity():
     data = request.json or {}
-    name = data.get("name", "").strip()
-    if not name:
-        return jsonify({"error": "Activity name required"}), 400
-    activity_type = (data.get("type") or "custom").strip() or "custom"
-    try:
-        duration = int(data.get("duration_minutes", 30) or 30)
-    except (TypeError, ValueError):
-        duration = 30
-    conn = _conn()
-    try:
-        existing = schedule_repo.find_activity_by_name(conn, name)
-        if existing:
-            return jsonify({
-                "id": existing["id"],
-                "name": existing["name"],
-                "type": activity_type,
-                "duration_minutes": duration,
-                "added": False,
-            })
-        new_id = schedule_repo.insert_activity(conn, name)
-        return jsonify({
-            "id": new_id,
-            "name": name,
-            "type": activity_type,
-            "duration_minutes": duration,
-            "added": True,
-        })
-    finally:
-        conn.close()
+    payload, error = schedule_service.add_activity_action(
+        data.get("name", ""),
+        data.get("type"),
+        data.get("duration_minutes", 30),
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
 
 
 @schedule_bp.route("/schedule/activities/<int:act_id>", methods=["DELETE"])
 def delete_activity(act_id):
-    conn = _conn()
-    try:
-        deleted = schedule_repo.delete_activity(conn, act_id)
-        if not deleted:
-            return jsonify({"error": "活动不存在"}), 404
-        return jsonify({"deleted": act_id})
-    finally:
-        conn.close()
+    payload, error = schedule_service.delete_activity_action(act_id)
+    if error:
+        return jsonify({"error": error}), 404
+    return jsonify(payload)
 
 
 __all__ = ["schedule_bp"]

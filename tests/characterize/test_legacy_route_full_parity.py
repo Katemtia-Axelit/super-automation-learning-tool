@@ -74,7 +74,156 @@ owners = [(rule.rule, method, rule.endpoint)
           for rule in app.url_map.iter_rules()
           if rule.rule == "/api/health" or rule.rule.startswith("/api/gacha/")
           for method in rule.methods if method not in {"HEAD", "OPTIONS"}]
-print("ROUTES_JSON=" + json.dumps({"routes": routes, "owners": owners}))
+pairs = {}
+for rule in app.url_map.iter_rules():
+    for method in rule.methods:
+        if method in {"HEAD", "OPTIONS"}:
+            continue
+        pairs.setdefault((rule.rule, method), []).append(rule.endpoint)
+duplicates = [[rule, method, endpoints]
+              for (rule, method), endpoints in pairs.items()
+              if len(endpoints) > 1]
+print("ROUTES_JSON=" + json.dumps(
+    {"routes": routes, "owners": owners, "duplicates": duplicates}))
+'''
+
+#: 双入口 **行为** 探针：同一请求序列分别打到两个入口，输出可比较的
+#: (status, json) 序列。所有状态都在合成根内，绝不触碰生产数据。
+_BEHAVIOUR_SCANNER = r'''
+import json, os, re, runpy, sys
+from pathlib import Path
+
+from flask import Flask
+Flask.run = lambda self, *args, **kwargs: None
+
+root = Path(__file__).resolve().parent
+sys.path.insert(0, str(root))
+mode = sys.argv[1]
+
+if mode == "legacy_module":
+    # 真实受支持入口是 ``python server/backend_api.py`` ⇒ ``__main__`` 块
+    # 会跑 schema 迁移。用 ``run_name="__main__"`` 才忠实模拟该入口
+    # （``app.run`` 已被上面的 stub 变成 no-op）。
+    app = runpy.run_path(str(root / "server" / "backend_api.py"),
+                         run_name="__main__")["app"]
+else:
+    from server.app import create_app
+    app = create_app()
+
+client = app.test_client()
+out = []
+
+def hit(method, path, body=None):
+    if method == "GET":
+        r = client.get(path)
+    else:
+        r = client.post(path, json=body)
+    try:
+        payload = r.get_json()
+    except Exception:
+        payload = None
+    if payload is None:
+        payload = {"__text__": r.get_data(as_text=True)}
+    out.append([method, path, r.status_code, payload])
+
+# ---- knowledge -------------------------------------------------------------
+for path in ("/api/knowledge/categories", "/api/knowledge/points",
+             "/api/knowledge/graph", "/api/knowledge/notes",
+             "/api/knowledge/recent",
+             "/api/knowledge/note-content/absent.md",
+             "/api/knowledge/note/absent.md",
+             "/api/knowledge/point-detail/高等数学/absent"):
+    hit("GET", path)
+hit("POST", "/api/knowledge/open-in-obsidian", {})
+
+# ---- tags ------------------------------------------------------------------
+hit("GET", "/api/tags")
+hit("POST", "/api/tags", {"name": "btag"})
+hit("POST", "/api/tags", {"name": "btag"})
+hit("POST", "/api/tags", {})
+hit("POST", "/api/tags/batch", {"task_ids": [1], "tags": ["btag", "btag2"]})
+hit("POST", "/api/tags/batch", {"task_ids": [], "tags": []})
+hit("GET", "/api/tags")
+hit("DELETE", "/api/tags/999")
+
+# ---- schedule --------------------------------------------------------------
+hit("GET", "/api/schedule/slots")
+hit("POST", "/api/schedule/weekly", {"day_of_week": 1})
+hit("POST", "/api/schedule/weekly", {"day_of_week": 1, "slot_id": "am1", "activity": "自习"})
+hit("GET", "/api/schedule/weekly")
+hit("POST", "/api/schedule/daily", {"slot_id": ""})
+hit("POST", "/api/schedule/daily", {"slot_id": "am2", "activity": "阅读", "notes": "n"})
+hit("GET", "/api/schedule/daily")
+hit("POST", "/api/schedule/activities", {"name": ""})
+hit("POST", "/api/schedule/activities", {"name": "跑步"})
+hit("POST", "/api/schedule/activities", {"name": "跑步"})
+hit("GET", "/api/schedule/activities")
+hit("DELETE", "/api/schedule/activities/999")
+
+# ---- state -----------------------------------------------------------------
+hit("GET", "/api/state/daily-tone")
+hit("POST", "/api/state/daily-tone", {"daily_tone": "high"})
+hit("GET", "/api/state/daily-tone")
+hit("POST", "/api/state/energy", {"period": "bogus", "value": 3})
+hit("POST", "/api/state/energy", {"period": "morning", "value": 7})
+hit("GET", "/api/state/sleep")
+hit("POST", "/api/state/sleep", {"bed_time": "25:99"})
+hit("POST", "/api/state/sleep", {"bed_time": "23:10", "status": "on_time"})
+hit("GET", "/api/state/weekly-energy")
+hit("GET", "/api/state/questions")
+hit("GET", "/api/state/assessment")
+hit("POST", "/api/state/assessment", {})
+hit("POST", "/api/state/assessment", {"answers": {"cognitive": 4, "focus": 2}})
+hit("GET", "/api/state/assessment")
+hit("GET", "/api/state/assessment/history")
+hit("GET", "/api/state/assessment/correlate")
+
+# ---- feedback --------------------------------------------------------------
+hit("POST", "/api/task-feedback", {
+    "task_id": 1, "event_type": "finish_on_time", "reason_category": "other",
+    "planned_minutes": 25, "actual_minutes": 20, "completion_status": "completed",
+})
+hit("POST", "/api/task-feedback", {
+    "task_id": 999999, "event_type": "finish_on_time", "reason_category": "other",
+})
+hit("POST", "/api/task-feedback", {"event_type": "nope", "reason_category": "other"})
+hit("GET", "/api/task-feedback?task_id=1")
+hit("POST", "/api/tasks/1/feedback", {"energy_after": 6, "mood_after": "ok"})
+hit("POST", "/api/tasks/999999/feedback", {"energy_after": 6})
+
+# ---- timer -----------------------------------------------------------------
+hit("GET", "/api/timer/active")
+hit("POST", "/api/timer/start", {"task_id": 1, "planned_minutes": 30})
+hit("POST", "/api/timer/start", {"task_id": 2, "planned_minutes": 30})
+hit("GET", "/api/timer/active")
+hit("POST", "/api/timer/pause", {})
+hit("POST", "/api/timer/resume", {})
+hit("POST", "/api/timer/complete", {"session_id": 1, "actual_minutes": 25,
+                                   "result": "completed", "reason": ""})
+hit("POST", "/api/timer/complete", {"session_id": 999})
+hit("POST", "/api/timer/complete", {})
+hit("GET", "/api/timer/active")
+
+# ---- index / agent-policy ---------------------------------------------------
+hit("GET", "/")
+hit("GET", "/api/agent-policy/status")
+
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_VOLATILE = ("paused_seconds", "actual_minutes", "started_at", "elapsed_seconds",
+             "remaining_seconds")
+
+def normalize(value):
+    if isinstance(value, dict):
+        return {k: ("<N>" if k in _VOLATILE and isinstance(v, (int, float)) else normalize(v))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [normalize(v) for v in value]
+    if isinstance(value, str):
+        return _DATE.sub("<DATE>", _STAMP.sub("<TS>", value))
+    return value
+
+print("BEHAVIOUR_JSON=" + json.dumps(normalize(out), ensure_ascii=False, sort_keys=True))
 '''
 
 
@@ -85,6 +234,8 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
     def setUpClass(cls):
         cls.routes: dict[str, set[tuple[str, str]]] = {}
         cls.owners: dict[str, list[list[str]]] = {}
+        cls.duplicates: dict[str, list] = {}
+        cls.behaviour: dict[str, list] = {}
         with TemporaryDirectory(prefix="lt_legacy_route_full_") as temp:
             root = materialize(Path(temp) / "sandbox", available_port())
             seed(root)
@@ -128,6 +279,36 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
                 snapshot = json.loads(lines[0][len("ROUTES_JSON=") :])
                 cls.routes[mode] = {tuple(r) for r in snapshot["routes"]}
                 cls.owners[mode] = snapshot["owners"]
+                cls.duplicates[mode] = snapshot["duplicates"]
+            # 行为探针会写库 ⇒ 每个入口必须在 **各自全新的** 合成根里跑，
+            # 否则先跑的一方会污染后跑的一方（同一请求序列必须从同一初始
+            # 状态出发才可比较）。
+            for mode in ("factory", "legacy_module"):
+                with TemporaryDirectory(prefix="lt_legacy_behaviour_") as btemp:
+                    broot = materialize(Path(btemp) / "sandbox", available_port())
+                    seed(broot)
+                    behaviour_runner = broot / "_behaviour_scanner.py"
+                    behaviour_runner.write_text(_BEHAVIOUR_SCANNER, encoding="utf-8")
+                    proc = subprocess.run(
+                        [sys.executable, "-I", str(behaviour_runner), mode],
+                        cwd=broot,
+                        env=env,
+                        capture_output=True,
+                        timeout=180,
+                    )
+                    assert proc.returncode == 0, (
+                        mode, proc.stderr[-3000:].decode("utf-8", "replace")
+                    )
+                    stdout = proc.stdout.decode("utf-8", "replace")
+                    lines = [
+                        ln
+                        for ln in stdout.splitlines()
+                        if ln.startswith("BEHAVIOUR_JSON=")
+                    ]
+                    assert len(lines) == 1, (mode, stdout[-3000:])
+                    cls.behaviour[mode] = json.loads(
+                        lines[0][len("BEHAVIOUR_JSON=") :]
+                    )
 
     def test_health_and_gacha_have_one_shared_route_owner(self):
         expected = {
@@ -181,6 +362,64 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
             self.routes["factory"],
             "legacy 薄别名出现了 Factory 之外的路由",
         )
+
+    def test_legacy_module_declares_no_routes(self):
+        """AR03 BE-2/3/4：``backend_api.py`` 源码里 **0 条** ``@app.route``。
+
+        路由集相等（上一组测试）只证明「结果相同」；本断言证明
+        **没有第二份视图函数定义** 留在 legacy 单体里。
+        """
+        import ast
+
+        source = (
+            _PROJECT_ROOT / "server" / "backend_api.py"
+        ).read_text(encoding="utf-8")
+        declared = []
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                func = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "route"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "app"
+                ):
+                    declared.append(node.name)
+        self.assertEqual(
+            declared, [], f"backend_api.py 仍持有路由视图函数: {declared}"
+        )
+
+    def test_no_duplicate_rule_method_pairs(self):
+        """同一 (rule, method) 只能有一个 endpoint（method 感知）。
+
+        不同 method 共用一条路径（``GET`` + ``POST /api/tags``）是合法的；
+        同一 method 出现两个 endpoint 则是第二业务事实源。
+        """
+        for mode, duplicates in self.duplicates.items():
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    duplicates, [], f"{mode} 存在重复 (rule, method): {duplicates}"
+                )
+
+    def test_dual_entry_behaviour_is_equal(self):
+        """两个入口对同一请求序列给出 **相同** 的 (status, json)。
+
+        比较前把时间戳/日期与计时器易变数值归一化；请求序列覆盖
+        knowledge / tags / schedule / state / feedback / timer /
+        index / agent-policy，全部在合成根内跑，不触碰生产数据。
+        """
+        legacy = self.behaviour["legacy_module"]
+        factory = self.behaviour["factory"]
+        self.assertEqual(len(legacy), len(factory), "请求条数不一致")
+        self.assertGreater(len(legacy), 50)
+        mismatches = [
+            (index, old, new)
+            for index, (old, new) in enumerate(zip(legacy, factory))
+            if old != new
+        ]
+        self.assertEqual(mismatches, [], f"双入口行为差异: {mismatches[:3]}")
 
     def test_representative_blueprint_routes_are_present(self):
         """各域 Blueprint 的代表路由必须在 Factory 中。"""
