@@ -42,6 +42,14 @@ def start(conn, task_id, planned_minutes: int = 30) -> Dict[str, Any]:
     existing = timer_repo.find_active_for_task(conn, task_id)
     if existing:
         raise TimerError("该任务已有进行中的计时", status=400)
+    # #97：同一时刻只允许一个可见的活动 session（跨任务）。
+    # 策略由用户选定：阻断并提示，绝不自动暂停 / 放弃另一个任务。
+    other = timer_repo.get_active_session(conn)
+    if other:
+        if int(other.get("task_id") or 0) == int(task_id):
+            # 同一任务但处于暂停态：同样不得再开第二个活动 session。
+            raise TimerError("该任务已有进行中的计时", status=400)
+        raise TimerError("已有进行中的计时任务，请先结束", status=400)
 
     now_iso = datetime.now().isoformat()
     sid = timer_repo.create_session(conn, task_id, now_iso, planned_minutes)

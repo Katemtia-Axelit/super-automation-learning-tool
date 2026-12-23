@@ -605,7 +605,7 @@ function _refreshTimerViews() {
 function initTimerDock() {
   // Dock 每秒刷新（句柄归 owner 所有）。
   _getTimerOwner().then(function (owner) {
-    owner.startDockTick();
+    owner.startTick();
   }).catch(function (e) {
     console.error('[timer] initTimerDock', e);
   });
@@ -716,6 +716,26 @@ function openFreeCardEndFormFromDock(taskId) {
     card = document.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
     rightPanel = card ? card.querySelector('.drawn-card-right-panel') : null;
   } catch (e) { card = null; rightPanel = null; }
+
+  // #97：刷新页面后卡面 DOM 已不存在（session 仍在服务端继续），且 classic
+  // 层也没有「当前已抽出卡」的上下文（刷新会丢失）。此时先用既有任务缓存
+  // 把这张卡重新渲染回抽卡区，再打开 G03 表单；绝不让 Dock 停止按钮变成
+  // 无法结束计时的死局。
+  // 若 classic 层仍持有当前抽出卡（卡片只是被其它流程移出 DOM），保持
+  // fail-closed 的既有语义：不静默重建，明确提示用户。
+  if ((!card || !rightPanel) && !_currentDrawnTask) {
+    try {
+      var task = findDrawnTask(numericId);
+      var holder = document.getElementById('gachaResult');
+      if (task && holder) {
+        holder.innerHTML = '';
+        holder.appendChild(renderDrawnCard(task, 0, false));
+        card = holder.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
+        rightPanel = card ? card.querySelector('.drawn-card-right-panel') : null;
+      }
+    } catch (e) { card = null; rightPanel = null; }
+  }
+
   if (!card || !rightPanel) {
     // Fail closed：绝不静默退回旧的"直接中断"路径（那会绕过 G03 反馈）。
     // 保留计时与 Dock 状态，并明确提示用户去哪里结束。
@@ -2394,7 +2414,7 @@ async function loadTimerPanel() {
     // AR03-G08：任务页与 Dock 共享 **同一** 活动 session（唯一状态源）。
     await owner.loadActive();
     owner.updatePanel();
-    owner.startPanelTick();
+    owner.startTick();
   } catch (e) {
     if (_timerOwner) _timerOwner.clear();
     _refreshTimerViews();
@@ -2441,6 +2461,9 @@ async function stopTimer() {
   showModal('timerOutcomeModal');
 }
 
+// #97：面板结束结论的「恰好一次」守卫（按 session id 去重）；双击 / 重入均不得重复。
+var _timerOutcomePending = null;
+
 async function handleTimerOutcome(outcome) {
   closeModal('timerOutcomeModal');
   var owner = null;
@@ -2454,6 +2477,8 @@ async function handleTimerOutcome(outcome) {
   if (!snap.session || !snap.session.id) return;
 
   var session = snap.session;
+  if (_timerOutcomePending === session.id) return;
+  _timerOutcomePending = session.id;
   // P3-Bug-A：实际分钟数由 owner 统一计算（考虑暂停时间，下限 1）。
   var actualMinutes = owner.getActualMinutes();
   var planned = session.planned_minutes || 30;
@@ -2470,15 +2495,20 @@ async function handleTimerOutcome(outcome) {
     _refreshTimerViews();
     toast('计时已结束（' + actualMinutes + ' 分钟）', 'suc');
 
-    var fbCtx = {
-      taskId: session.task_id,
-      plannedMinutes: planned,
-      actualMinutes: actualMinutes,
-      completionStatus: outcome
-    };
     if (outcome === 'completed') {
       if (actualMinutes <= planned * 0.5) {
         toast(WARM_MESSAGES.completedEarly, 'inf');
+      }
+      // #97：面板完成 = 真完成任务（complete + 弃牌）后再写一次反馈；
+      // 任务状态写入失败则不写反馈（避免"反馈说完成、任务却没完成"）。
+      try {
+        await api('/api/tasks/' + session.task_id + '/complete', { method: 'POST' });
+        await api('/api/tasks/' + session.task_id + '/move-to-discard', { method: 'POST' });
+      } catch (taskErr) {
+        toast(taskErr.message || '任务状态更新失败，反馈未记录', 'err');
+        loadTasks();
+        refreshGachaStats();
+        return;
       }
       await submitTaskFeedbackEvent({
         task_id: session.task_id,
@@ -2500,6 +2530,8 @@ async function handleTimerOutcome(outcome) {
   } catch (e) {
     toast(e.message || '停止计时失败', 'err');
     await loadTimerPanel();
+  } finally {
+    _timerOutcomePending = null;
   }
 }
 

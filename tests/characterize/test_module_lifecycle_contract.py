@@ -331,51 +331,40 @@ class TickLifecycleTests(unittest.TestCase):
         )
 
     def test_timer_owner_exposes_a_single_main_tick_handle(self):
-        """重锚：**同一呈现面** 绝不出现两个 interval（当前等价不变式）。
+        """owner 内只有 **一个** 主节拍句柄 ``tickHandle``，并导出三个入口。
 
-        原断言目标：owner 内只有 **一个** ``var tickHandle =``（AR03-P3-C 的
-        单一主节拍契约），并导出 ``startTick`` / ``stopTick`` / ``hasTick``。
-        本批 **不可做**（R-6 冻结：``static/modules/timer/index.js`` 的业务
-        语义归 FE-5 #123 所有；且当前 Dock / Panel 双节拍是 **既有行为**，
-        合并会改变运行时表现）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① 每个呈现面的节拍句柄 **各自只有一个**
-             （Dock 一个、Panel 一个、内嵌一个）⇒ 同一呈现面绝不双节拍；
-          ② 每个节拍启动函数内部 **先 clear 旧句柄再 setInterval**
+        AR03-P3-C 的单一主节拍契约（FE-5 / #123 落地后恢复原断言）：
+          ① ``var tickHandle =`` 只声明一次，且不存在第二个主节拍句柄；
+          ② ``startTick`` 内部 **先 clear 旧句柄再 setInterval**
              ⇒ 重复启动不会叠加 interval；
-          ③ owner 导出的节拍入口 **只有这三个**（无第二套同语义入口）。
-
-        恢复条件：FE-5 统一为单一 ``tickHandle`` + ``startTick`` /
-        ``stopTick`` / ``hasTick`` 后，把本条改回原断言并新增
-        「owner 只有一个主节拍句柄」的直接断言。
+          ③ owner 导出 ``startTick`` / ``stopTick`` / ``hasTick``，
+             不再导出 ``startDockTick`` / ``startPanelTick``。
         """
-        # ① 句柄集合：每个呈现面一个（互不重复）
+        # ① 句柄集合：主节拍一个 + 卡内内嵌一个
         handles = re.findall(r"\bvar\s+(\w*[Tt]ickHandle)\s*=", self.timer)
         self.assertEqual(
             sorted(set(handles)),
-            ["dockTickHandle", "inlineTickHandle", "panelTickHandle"],
-            "节拍句柄集合异常（每个呈现面必须各自唯一）：%r" % (handles,),
+            ["inlineTickHandle", "tickHandle"],
+            "节拍句柄集合异常（只允许主节拍 + 内嵌）：%r" % (handles,),
         )
         self.assertEqual(
             len(handles),
             len(set(handles)),
-            "每个呈现面的节拍句柄必须只声明一次：%r" % (handles,),
+            "每个节拍句柄必须只声明一次：%r" % (handles,),
         )
-        # ② 每个节拍启动函数先 clear 旧句柄（重复启动不叠加）
-        for name in ("startDockTick", "startPanelTick"):
-            body = _function_body(self.timer, name)
-            self.assertTrue(body, "owner 必须提供 " + name)
-            self.assertIn(
-                "clearInterval",
-                body,
-                name + " 必须先清理旧句柄（重复启动不得叠加 interval）",
-            )
-            self.assertEqual(
-                1,
-                body.count("setInterval("),
-                name + " 内必须只创建 1 个 interval（单一呈现面单节拍）",
-            )
+        # ② startTick 先 clear 旧句柄（重复启动不叠加）
+        body = _function_body(self.timer, "startTick")
+        self.assertTrue(body, "owner 必须提供 startTick")
+        self.assertIn(
+            "clearInterval",
+            body,
+            "startTick 必须先清理旧句柄（重复启动不得叠加 interval）",
+        )
+        self.assertEqual(
+            1,
+            body.count("setInterval("),
+            "startTick 内必须只创建 1 个 interval（单一主节拍）",
+        )
         # ③ 节拍入口无第二套同语义导出
         exported = re.findall(
             r"^\s*(\w*[Tt]ick\w*):\s*(\w+)\s*,?\s*$", self.timer, re.M
@@ -383,7 +372,7 @@ class TickLifecycleTests(unittest.TestCase):
         exported_names = sorted({name for name, _ in exported})
         self.assertEqual(
             exported_names,
-            ["startDockTick", "startPanelTick"],
+            ["hasTick", "startTick", "stopTick"],
             "owner 的节拍导出集合异常（不得有第二套同语义入口）：%r"
             % (exported_names,),
         )
