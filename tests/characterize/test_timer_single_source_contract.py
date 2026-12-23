@@ -123,23 +123,12 @@ class SingleSessionGetterTests(unittest.TestCase):
         )
 
     def test_legacy_getter_name_is_gone_everywhere(self):
-        """重锚：owner 内 **只有一个** session getter 名（``getSession``）。
+        """``getActiveSession`` 从 owner / presentation **彻底消失**。
 
-        原断言目标：``getActiveSession`` 必须从 owner / presentation / app.js
-        **彻底消失**（含注释）。这条属 **FE-5（#123）**「单一 session
-        getter 统一」，本批 **不可做**（R-6 冻结 owner 的业务语义；
-        且 ``presentation.js`` 的 ``d.getActiveSession`` 是 **入参别名**
-        —— 指向的仍是同一个 ``getSession`` 函数，不构成第二个事实源）。
-
-        重锚后的等价不变式（当前真实成立）：
+        FE-5 / #123 落地后恢复原断言：
           ① owner 内 **只声明一个** session getter（``getSession``）；
-          ② owner 内出现 ``getActiveSession`` 的地方 **只有一处**，
-             且它被赋值为 ``getSession``（**同一函数**）⇒ 无第二事实源；
-          ③ classic 层 **不** 直接持有 session 副本（无
-             ``var _timerSession`` 之类的镜像变量）。
-
-        恢复条件：FE-5 统一命名后，把 ② 改为「``getActiveSession``
-        在 owner 与 presentation 中 0 命中」。
+          ② ``getActiveSession`` 在 owner 与 presentation 中 0 命中；
+          ③ classic 层 **不** 直接持有 session 副本。
         """
         owner_text = _read(TIMER_INDEX)
         presentation_text = _read(TIMER_PRESENTATION)
@@ -152,23 +141,15 @@ class SingleSessionGetterTests(unittest.TestCase):
             "owner 内必须只有一个 session getter 声明",
         )
 
-        # ② owner 内 getActiveSession 只作为 getSession 的别名出现
-        alias_lines = [
-            line.strip()
-            for line in owner_text.splitlines()
-            if "getActiveSession" in line
-        ]
-        self.assertTrue(
-            alias_lines,
-            "owner 内应保留 getActiveSession → getSession 的别名映射",
+        # ② 旧名彻底消失（owner + presentation）
+        self.assertNotIn(
+            "getActiveSession", owner_text,
+            "owner 内不得再出现 getActiveSession（单一 getter 已统一）",
         )
-        for line in alias_lines:
-            self.assertRegex(
-                line,
-                r"getActiveSession\s*:\s*getSession\b",
-                "getActiveSession 只能是 getSession 的别名（不得是第二个 getter）："
-                + line,
-            )
+        self.assertNotIn(
+            "getActiveSession", presentation_text,
+            "presentation 内不得再出现 getActiveSession（统一读 getSession）",
+        )
 
         # ③ classic 层不持有 **计时** session 镜像副本
         code = _read(APP_JS)
@@ -180,55 +161,25 @@ class SingleSessionGetterTests(unittest.TestCase):
         self.assertIn("d.getSession", presentation_text)
 
     def test_presentation_uses_single_getter_key(self):
-        """重锚：两个呈现面读的是 **同一个** getter 函数。
-
-        原断言目标：``presentation.js`` 的依赖键统一为 ``getSession``
-        （``d.getActiveSession`` 消失）。属 **FE-5**，本批 **不可做**
-        （R-6 冻结 owner 业务语义）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① Dock 呈现读 ``d.getSession``；
-          ② Panel 呈现读 ``d.getActiveSession``，而 **owner 注入给它的
-             就是同一个** ``getSession`` 函数（见 owner 的别名映射）
-             ⇒ 两个呈现面读同一份 session。
-
-        恢复条件：FE-5 统一命名后改回「``d.getActiveSession`` 不存在」。
-        """
+        """``presentation.js`` 的依赖键统一为 ``getSession``。"""
         presentation_text = _read(TIMER_PRESENTATION)
-        owner_text = _read(TIMER_INDEX)
         self.assertIn("d.getSession", presentation_text)
-        self.assertIn("d.getActiveSession", presentation_text)
-        # owner 注入给 Panel 的就是同一个 getSession 函数
-        self.assertRegex(
-            owner_text,
-            r"getActiveSession\s*:\s*getSession\b",
-            "Panel 呈现必须读 owner 的同一个 getSession 函数",
+        self.assertNotIn(
+            "d.getActiveSession", presentation_text,
+            "presentation 必须只读 d.getSession（单一 getter 键）",
         )
 
     def test_both_surfaces_read_the_same_getter(self):
-        """重锚：Dock / Panel 两个呈现面 **共用同一个 getter 函数**。
+        """Dock / Panel 两个呈现面 **共用同一个 getter 函数**。
 
-        原断言目标：owner 内 ``getSession: getSession`` 出现 **两次**
-        （两次注入都用同一个键）。属 **FE-5**，本批 **不可做**。
-
-        重锚后的等价不变式（当前真实成立，语义等价）：
-          ① Dock 注入键为 ``getSession``；
-          ② Panel 注入键为 ``getActiveSession``，其值 **同为**
-             ``getSession`` 这一个函数；
-          ⇒ 两个呈现面读到的是 **同一个函数返回的同一份 session**。
-
-        恢复条件：FE-5 统一命名后改回「``getSession: getSession`` ≥ 2 次」。
+        owner 内 ``getSession: getSession`` 必须出现 **两次**（两个呈现面
+        都用同一个键注入同一函数）。
         """
         owner_text = _read(TIMER_INDEX)
         self.assertGreaterEqual(
             owner_text.count("getSession: getSession"),
-            1,
-            "Dock 呈现必须注入 owner 的 getSession",
-        )
-        self.assertGreaterEqual(
-            owner_text.count("getActiveSession: getSession"),
-            1,
-            "Panel 呈现必须注入 owner 的同一个 getSession（别名键）",
+            2,
+            "两个呈现面都必须注入 owner 的 getSession",
         )
         # 两者指向同一函数 ⇒ 只有一个 session getter 声明
         decls = re.findall(r"function\s+(get\w*Session)\s*\(", owner_text)
@@ -253,63 +204,38 @@ class SingleTickTests(unittest.TestCase):
     """
 
     def test_owner_declares_exactly_one_main_tick_handle(self):
-        """重锚：**同一呈现面** 绝不出现两个 interval（当前等价不变式）。
+        """owner 闭包内只有 **一个** 主节拍句柄 ``tickHandle`` + 内嵌一个。
 
-        原断言目标：owner 闭包内 **只有一个** 主节拍句柄 ``tickHandle``
-        （AR03-P3-C 的单一主节拍契约），且主节拍 + 内嵌计时器共 2 个句柄。
-        属 **FE-5 #123**，本批 **不可做**（R-6 冻结 owner 业务语义；
-        且当前 Dock / Panel 双节拍是 **既有行为**，合并会改变运行时表现）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① 每个呈现面的节拍句柄 **各自只有一个**
-             （Dock / Panel / 内嵌 各一）⇒ 同一呈现面绝不双节拍；
-          ② 句柄总数 = 呈现面数 + 内嵌计时器 = 3，无第四个影子句柄。
-
-        恢复条件：FE-5 统一为单一 ``tickHandle`` + ``startTick`` /
-        ``stopTick`` / ``hasTick`` 后，把本条改回原断言。
+        AR03-P3-C 的单一主节拍契约（FE-5 / #123 落地后恢复原断言）。
         """
         text = _read(TIMER_INDEX)
-        # 主节拍句柄：var <something>TickHandle = null;
         handles = re.findall(r"var\s+(\w*[Tt]ickHandle)\s*=\s*null", text)
         self.assertEqual(
             sorted(set(handles)),
-            ["dockTickHandle", "inlineTickHandle", "panelTickHandle"],
-            "节拍句柄集合异常（每个呈现面必须各自唯一）：" + repr(sorted(set(handles))),
+            ["inlineTickHandle", "tickHandle"],
+            "节拍句柄集合异常（只允许主节拍 + 内嵌）：" + repr(sorted(set(handles))),
         )
-        # 句柄总数：Dock + Panel + 内嵌计时器 = 3。
         self.assertEqual(
             len(handles),
-            3,
+            2,
             "节拍句柄总数异常：%s" % ", ".join(handles),
         )
 
     def test_main_tick_uses_exactly_one_set_interval(self):
-        """重锚：每个呈现面的节拍函数 **只创建 1 个** interval。
-
-        原断言目标：``startTick`` 内只有 1 个 ``setInterval``（FE-5 #123 的
-        单一主节拍）。本批 **不可做**（R-6 冻结 owner 业务语义）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① ``startDockTick`` / ``startPanelTick`` 各自只创建 1 个 interval；
-          ② owner 内 ``setInterval`` 的总数 = 呈现面数 + 内嵌计时器
-             （Dock + Panel + 内嵌 = 3），**每个用途一个**。
-
-        恢复条件：FE-5 统一为单一主节拍后，改回检查 ``startTick``。
-        """
+        """``startTick`` 内只有 1 个 ``setInterval``（单一主节拍）。"""
         text = _read(TIMER_INDEX)
-        for name in ("startDockTick", "startPanelTick"):
-            body = _function_body(text, name)
-            self.assertTrue(body, "owner 必须提供 " + name)
-            self.assertEqual(
-                1,
-                body.count("setInterval("),
-                name + " 内必须只创建 1 个 interval（单呈现面单节拍）",
-            )
-        # owner 内 setInterval 总数 = 3（Dock + Panel + 内嵌）
+        body = _function_body(text, "startTick")
+        self.assertTrue(body, "owner 必须提供 startTick")
         self.assertEqual(
-            3,
+            1,
+            body.count("setInterval("),
+            "startTick 内必须只创建 1 个 interval（单一主节拍）",
+        )
+        # owner 内 setInterval 总数 = 主节拍 + 内嵌 = 2
+        self.assertEqual(
+            2,
             text.count("setInterval("),
-            "owner 内 setInterval 总数异常（每个用途一个）：%d"
+            "owner 内 setInterval 总数异常（主节拍 + 内嵌各一个）：%d"
             % text.count("setInterval("),
         )
 
@@ -337,71 +263,32 @@ class SingleTickTests(unittest.TestCase):
             )
 
     def test_classic_layer_has_no_second_tick_entry(self):
-        """重锚：classic 层只调用 **owner 提供** 的节拍入口。
+        """classic 层只调用 owner 的 **唯一** 节拍入口 ``startTick``。
 
-        原断言目标：classic 层 **不得** 出现 ``startDockTick`` /
-        ``startPanelTick``（它们应被 owner 的单一 ``startTick`` 取代）。
-        属 **FE-5 #123**，本批 **不可做**（R-1 冻结 ``app.js``）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① classic 层出现的节拍入口名 **全部** 是 owner 导出的名字
-             ⇒ classic 层不自造节拍语义；
-          ② classic 层 **不** 直接操作任何 interval 句柄
-             （无 ``clearInterval``、无句柄变量）。
-
-        恢复条件：FE-5 统一为 ``startTick`` 后，改回「这两个名字不得出现」。
+        FE-5 / #123 落地后恢复原断言：``startDockTick`` / ``startPanelTick``
+        不得再出现（已被 ``startTick`` 取代），且 classic 层不直接操作
+        interval 句柄。
         """
         code = _read(APP_JS)
-        owner_text = _read(TIMER_INDEX)
+        self.assertNotIn("startDockTick", code)
+        self.assertNotIn("startPanelTick", code)
         used = set(re.findall(r"owner\.(\w*Tick\w*)\s*\(", code))
-        self.assertTrue(
-            used,
-            "classic 层必须经 owner 的节拍入口驱动呈现（不得自建）",
-        )
-        for name in used:
-            self.assertIn(
-                name + ": " + name,
-                owner_text,
-                "classic 调用的节拍入口必须由 owner 导出：" + name,
-            )
+        self.assertEqual(used, {"startTick"}, "classic 层只能用 owner.startTick")
         # classic 层不直接操作 interval
         self.assertNotIn("clearInterval", code)
         self.assertNotRegex(code, r"var\s+\w*[Tt]ickHandle\s*=")
 
     def test_owner_exposes_start_stop_has_tick(self):
-        """重锚：owner 暴露的节拍/句柄入口集合是 **当前真实** 的那套。
-
-        原断言目标：owner 暴露 ``startTick`` / ``stopTick`` / ``hasTick``
-        （FE-5 #123）。本批 **不可做**（R-6 冻结 owner 业务语义）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① owner 暴露 **两个呈现面节拍入口** + **一个内嵌句柄查询**；
-          ② 每个呈现面节拍入口在启动前 **先清理自己的旧句柄**
-             ⇒ 重复启动不叠加 interval；
-          ③ 呈现面节拍入口 **只导出一次**（无第二套同语义入口）。
-
-        恢复条件：FE-5 落地后，改回要求 ``startTick`` / ``stopTick`` /
-        ``hasTick`` 三个导出。
-        """
+        """owner 暴露 ``startTick`` / ``stopTick`` / ``hasTick`` 三个入口。"""
         text = _read(TIMER_INDEX)
-        for name in ("startDockTick", "startPanelTick", "hasInlineTimer"):
+        for name in ("startTick", "stopTick", "hasTick"):
             self.assertIn("function " + name + "(", text)
             self.assertIn(name + ": " + name, text)
-        for name in ("startDockTick", "startPanelTick"):
-            body = _function_body(text, name)
-            self.assertIn(
-                "clearInterval",
-                body,
-                name + " 必须先清理自己的旧句柄（重复启动不得叠加）",
-            )
-        exported = re.findall(
-            r"^\s*(\w*[Tt]ick\w*|hasInlineTimer):\s*(\w+)\s*,?\s*$", text, re.M
-        )
-        exported_names = sorted({name for name, _ in exported})
-        self.assertEqual(
-            exported_names,
-            ["hasInlineTimer", "startDockTick", "startPanelTick"],
-            "owner 的节拍/句柄导出集合异常：%r" % (exported_names,),
+        body = _function_body(text, "startTick")
+        self.assertIn(
+            "clearInterval",
+            body,
+            "startTick 必须先清理自己的旧句柄（重复启动不得叠加）",
         )
 
 
@@ -568,7 +455,7 @@ const out = {};
 
 // --- 伪造计时器 -----------------------------------------------------------
 // 记录 **存活** 的 interval 数量（创建 +1，清除 -1），
-// 以验证「每个呈现面至多一个 interval」。
+// 以验证「主节拍至多一个 interval」。
 let liveIntervals = 0;
 let createdIntervals = 0;
 const realSetInterval = globalThis.setInterval;
@@ -616,15 +503,16 @@ const owner = createTimerOwner({
   formatElapsed: (ms) => String(ms)
 });
 
-// --- 1) 节拍唯一性（当前架构：Dock / Panel 两个呈现面各一个节拍）---------
+// --- 1) 节拍唯一性（单一主节拍：一个 interval 驱动两个呈现面）-----------
 out.live_intervals_after_boot = liveIntervals;
 out.has_inline_before = owner.hasInlineTimer();
-owner.startDockTick();
+out.has_tick_before = owner.hasTick();
+owner.startTick();
 out.live_intervals_after_dock = liveIntervals;
-// 幂等：再次启动同一呈现面不叠加 interval（内部先 clear）。
-owner.startDockTick();
+out.has_tick_after = owner.hasTick();
+// 幂等：再次启动不叠加 interval（内部先 clear）。
+owner.startTick();
 out.live_intervals_after_dock_restart = liveIntervals;
-owner.startPanelTick();
 out.live_intervals_after_panel = liveIntervals;
 out.has_inline_after = owner.hasInlineTimer();
 
@@ -726,15 +614,16 @@ class TimerBehaviorTests(unittest.TestCase):
         cls.PROBE = _run_node(_TIMER_PROBE)
 
     def test_single_tick_created_once(self):
-        """每个呈现面 **至多一个** 存活 interval（当前架构等价不变式）。"""
+        """主节拍只创建一个存活 interval（一个 interval 驱动两个呈现面）。"""
         p = self.PROBE
         self.assertEqual(p["live_intervals_after_boot"], 0, p)
-        # Dock 一个、Panel 一个 ⇒ 同一呈现面不双节拍。
+        self.assertFalse(p["has_tick_before"], p)
         self.assertEqual(p["live_intervals_after_dock"], 1, p)
-        self.assertEqual(p["live_intervals_after_panel"], 2, p)
+        self.assertTrue(p["has_tick_after"], p)
+        self.assertEqual(p["live_intervals_after_panel"], 1, p)
 
     def test_start_tick_is_idempotent(self):
-        """重复启动同一呈现面不产生第二个 **存活** interval。"""
+        """重复启动主节拍不产生第二个 **存活** interval。"""
         p = self.PROBE
         self.assertEqual(p["live_intervals_after_dock_restart"], 1, p)
 
@@ -786,6 +675,393 @@ class TimerBehaviorTests(unittest.TestCase):
         p = self.PROBE
         self.assertEqual(p["clear_api_calls"], 0, p)
         self.assertTrue(p["clear_session_cleared"], p)
+
+
+# ---------------------------------------------------------------------------
+# #97：暂停累积（含零值 / 亚秒值）与唯一耗时口径
+# ---------------------------------------------------------------------------
+_PAUSE_PROBE = r"""
+import { createTimerOwner } from './static/modules/timer/index.js';
+
+globalThis.document = {
+  getElementById: function () { return null; },
+  querySelector: function () { return null; },
+  querySelectorAll: function () { return []; },
+  createElement: function () { return { style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, appendChild() {} }; }
+};
+
+const out = { pausedSeconds: [] };
+let pauseResponse = { paused_seconds: 0 };
+const api = async function (url) {
+  if (url === '/api/timer/start') {
+    return { session_id: 5, task_id: 1, planned_minutes: 10, started_at: new Date(Date.now() - 120000).toISOString() };
+  }
+  if (url === '/api/timer/pause') {
+    return { paused_seconds: pauseResponse.paused_seconds, started_at: new Date().toISOString() };
+  }
+  if (url === '/api/timer/resume') {
+    return { started_at: new Date().toISOString() };
+  }
+  return { ok: true };
+};
+
+for (const value of [0, 0.4, 5, 60]) {
+  const owner = createTimerOwner({ api, taskNameById: () => 'T', formatElapsed: (ms) => String(ms) });
+  await owner.startSession({ taskId: 1, plannedMinutes: 10, taskName: 'T' });
+  pauseResponse = { paused_seconds: value };
+  await owner.pauseSession();
+  const pausedSnap = owner.getSnapshot();
+  // 暂停中：elapsed 口径必须 = 服务端 paused_seconds（零值不得被吞）
+  const pausedMinutes = owner.getActualMinutes();
+  await owner.resumeSession();
+  // 恢复后：历史 paused_seconds 必须继续计入（不得回退到 0）
+  const resumedMinutes = owner.getActualMinutes();
+  out.pausedSeconds.push({
+    value,
+    pausedElapsedMs: pausedSnap.pausedElapsedMs,
+    sessionPausedSeconds: pausedSnap.session.paused_seconds,
+    pausedMinutes,
+    resumedMinutes
+  });
+}
+console.log('PROBE_JSON=' + JSON.stringify(out));
+"""
+
+
+class PauseAccumulationTests(unittest.TestCase):
+    """#97：paused_seconds 的零值 / 亚秒值绝不被 falsy 吞掉。"""
+
+    PROBE: dict = {}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.PROBE = _run_node(_PAUSE_PROBE)
+
+    def test_zero_pause_is_not_swallowed(self):
+        row = [r for r in self.PROBE["pausedSeconds"] if r["value"] == 0][0]
+        self.assertEqual(row["pausedElapsedMs"], 0, row)
+        self.assertEqual(row["sessionPausedSeconds"], 0, row)
+        self.assertEqual(row["pausedMinutes"], 1, row)
+        self.assertEqual(row["resumedMinutes"], 1, row)
+
+    def test_sub_second_pause_is_kept_as_milliseconds(self):
+        row = [r for r in self.PROBE["pausedSeconds"] if r["value"] == 0.4][0]
+        self.assertEqual(row["pausedElapsedMs"], 400, row)
+        self.assertEqual(row["pausedMinutes"], 1, row)
+        self.assertEqual(row["resumedMinutes"], 1, row)
+
+    def test_resumed_elapsed_never_goes_backwards(self):
+        for row in self.PROBE["pausedSeconds"]:
+            self.assertGreaterEqual(
+                row["resumedMinutes"], row["pausedMinutes"],
+                "resume 后耗时不得回退：" + repr(row),
+            )
+            self.assertGreaterEqual(
+                row["pausedMinutes"], 1, "耗时下限必须为 1 分钟：" + repr(row)
+            )
+
+
+# ---------------------------------------------------------------------------
+# #97：暂停累积（含零值 / 亚秒值）与唯一耗时口径
+# ---------------------------------------------------------------------------
+_PAUSE_PROBE = r"""
+import { createTimerOwner } from './static/modules/timer/index.js';
+
+globalThis.document = {
+  getElementById: function () { return null; },
+  querySelector: function () { return null; },
+  querySelectorAll: function () { return []; },
+  createElement: function () { return { style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, appendChild() {} }; }
+};
+
+const out = { pausedSeconds: [] };
+let pauseResponse = { paused_seconds: 0 };
+const api = async function (url) {
+  if (url === '/api/timer/start') {
+    return { session_id: 5, task_id: 1, planned_minutes: 10, started_at: new Date(Date.now() - 120000).toISOString() };
+  }
+  if (url === '/api/timer/pause') {
+    return { paused_seconds: pauseResponse.paused_seconds, started_at: new Date().toISOString() };
+  }
+  if (url === '/api/timer/resume') {
+    return { started_at: new Date().toISOString() };
+  }
+  return { ok: true };
+};
+
+for (const value of [0, 0.4, 5, 60]) {
+  const owner = createTimerOwner({ api, taskNameById: () => 'T', formatElapsed: (ms) => String(ms) });
+  await owner.startSession({ taskId: 1, plannedMinutes: 10, taskName: 'T' });
+  pauseResponse = { paused_seconds: value };
+  await owner.pauseSession();
+  const pausedSnap = owner.getSnapshot();
+  // 暂停中：elapsed 口径必须 = 服务端 paused_seconds（零值不得被吞）
+  const pausedMinutes = owner.getActualMinutes();
+  await owner.resumeSession();
+  // 恢复后：历史 paused_seconds 必须继续计入（不得回退到 0）
+  const resumedMinutes = owner.getActualMinutes();
+  out.pausedSeconds.push({
+    value,
+    pausedElapsedMs: pausedSnap.pausedElapsedMs,
+    sessionPausedSeconds: pausedSnap.session.paused_seconds,
+    pausedMinutes,
+    resumedMinutes
+  });
+}
+console.log('PROBE_JSON=' + JSON.stringify(out));
+"""
+
+
+class PauseAccumulationTests(unittest.TestCase):
+    """#97：paused_seconds 的零值 / 亚秒值绝不被 falsy 吞掉。"""
+
+    PROBE: dict = {}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.PROBE = _run_node(_PAUSE_PROBE)
+
+    def test_zero_pause_is_not_swallowed(self):
+        row = [r for r in self.PROBE["pausedSeconds"] if r["value"] == 0][0]
+        self.assertEqual(row["pausedElapsedMs"], 0, row)
+        self.assertEqual(row["sessionPausedSeconds"], 0, row)
+        self.assertEqual(row["pausedMinutes"], 1, row)
+        self.assertEqual(row["resumedMinutes"], 1, row)
+
+    def test_sub_second_pause_is_kept_as_milliseconds(self):
+        row = [r for r in self.PROBE["pausedSeconds"] if r["value"] == 0.4][0]
+        self.assertEqual(row["pausedElapsedMs"], 400, row)
+        self.assertEqual(row["pausedMinutes"], 1, row)
+        self.assertEqual(row["resumedMinutes"], 1, row)
+
+    def test_resumed_elapsed_never_goes_backwards(self):
+        for row in self.PROBE["pausedSeconds"]:
+            self.assertGreaterEqual(
+                row["resumedMinutes"], row["pausedMinutes"],
+                "resume 后耗时不得回退：" + repr(row),
+            )
+            self.assertGreaterEqual(
+                row["pausedMinutes"], 1, "耗时下限必须为 1 分钟：" + repr(row)
+            )
+
+
+# ---------------------------------------------------------------------------
+# #97：同一时刻只允许一个可见的活动 session（跨任务阻断）
+# ---------------------------------------------------------------------------
+_SYNTH_TIMER_SCHEMA = """
+CREATE TABLE tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  category TEXT DEFAULT 'study',
+  estimated_time INTEGER DEFAULT 30
+);
+CREATE TABLE timer_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  started_at TEXT NOT NULL,
+  planned_minutes INTEGER DEFAULT 30,
+  paused_seconds INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'running',
+  ended_at TEXT,
+  actual_minutes INTEGER,
+  result TEXT,
+  reason TEXT
+);
+"""
+
+
+class SingleActiveSessionTests(unittest.TestCase):
+    """#97：跨任务启动必须被阻断并给出明确错误（策略：阻断）。"""
+
+    def setUp(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        from flask import Flask
+
+        from server.blueprints.timer_bp import timer_bp
+
+        self._tmp = tempfile.TemporaryDirectory(
+            prefix="lt_timer_97_", ignore_cleanup_errors=True
+        )
+        self.db_path = Path(self._tmp.name) / "synthetic.sqlite3"
+        with sqlite3.connect(self.db_path) as db:
+            db.executescript(_SYNTH_TIMER_SCHEMA)
+            db.execute("INSERT INTO tasks (id, name) VALUES (1, 'A')")
+            db.execute("INSERT INTO tasks (id, name) VALUES (2, 'B')")
+            db.commit()
+        app = Flask(__name__)
+        app.config["_db_path"] = str(self.db_path)
+        app.register_blueprint(timer_bp)
+        self.client = app.test_client()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _start(self, task_id):
+        return self.client.post("/api/timer/start", json={"task_id": task_id, "planned_minutes": 30})
+
+    def _active(self):
+        return self.client.get("/api/timer/active").get_json()
+
+    def test_second_task_is_blocked_while_one_session_is_active(self):
+        self.assertEqual(self._start(1).status_code, 200)
+        blocked = self._start(2)
+        self.assertEqual(blocked.status_code, 400, blocked.get_json())
+        self.assertEqual(
+            blocked.get_json()["error"],
+            "已有进行中的计时任务，请先结束",
+            blocked.get_json(),
+        )
+        active = self._active()
+        self.assertEqual(active["task_id"], 1, active)
+
+    def test_same_task_reentry_keeps_the_existing_message(self):
+        self.assertEqual(self._start(1).status_code, 200)
+        again = self._start(1)
+        self.assertEqual(again.status_code, 400, again.get_json())
+        self.assertEqual(again.get_json()["error"], "该任务已有进行中的计时")
+
+    def test_paused_session_also_blocks_another_task(self):
+        self.assertEqual(self._start(1).status_code, 200)
+        self.assertEqual(self.client.post("/api/timer/pause").status_code, 200)
+        before = self._active()
+        blocked = self._start(2)
+        self.assertEqual(blocked.status_code, 400, blocked.get_json())
+        self.assertEqual(blocked.get_json()["error"], "已有进行中的计时任务，请先结束")
+        # 原会话必须原样保留：同一身份、仍为暂停态，未被暂停/结束/隐藏。
+        after = self._active()
+        self.assertEqual(after["id"], before["id"], after)
+        self.assertEqual(after["task_id"], 1, after)
+        self.assertEqual(after["status"], "paused", after)
+        self.assertTrue(after["is_paused"], after)
+
+    def test_after_completion_another_task_can_start(self):
+        started = self._start(1).get_json()
+        done = self.client.post(
+            "/api/timer/complete",
+            json={"session_id": started["session_id"], "actual_minutes": 1, "result": "completed"},
+        )
+        self.assertEqual(done.status_code, 200, done.get_json())
+        self.assertEqual(self._start(2).status_code, 200)
+
+
+# ---------------------------------------------------------------------------
+# #97：legacy Flask 入口（server/backend_api.py）也必须是同一口径
+# ---------------------------------------------------------------------------
+class LegacyFlaskEntrySingleActiveSessionTests(unittest.TestCase):
+    """#97：真实启动 legacy 入口，跨任务（running / paused）必须阻断。
+
+    使用 ``tests/characterize/sandbox_env`` 的合成根：源码拷贝 + 合成
+    SQLite + 随机端口，真实运行 ``python -I server/backend_api.py``，
+    经真实 HTTP 断言。绝不读写生产 DB / notes / config。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        import tempfile
+
+        from pathlib import Path
+
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import sandbox_env
+
+        cls._sandbox = sandbox_env
+        cls._tmp = tempfile.TemporaryDirectory(
+            prefix="lt_timer_97_legacy_", ignore_cleanup_errors=True
+        )
+        cls.port = sandbox_env.available_port()
+        cls.root = sandbox_env.materialize(Path(cls._tmp.name) / "sandbox", cls.port)
+        sandbox_env.seed(cls.root)
+        cls._server_cm = sandbox_env.server(cls.root, "legacy", cls.port)
+        cls.base = cls._server_cm.__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls._server_cm.__exit__(None, None, None)
+        finally:
+            cls._tmp.cleanup()
+
+    # -- real HTTP helpers ---------------------------------------------------
+    def _request(self, method, path, payload=None):
+        import json as _json
+        import urllib.error
+        import urllib.request
+
+        body = None
+        if payload is not None:
+            body = _json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path, data=body, method=method
+        )
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, _json.loads(resp.read().decode("utf-8") or "null")
+        except urllib.error.HTTPError as exc:
+            return exc.code, _json.loads(exc.read().decode("utf-8") or "null")
+
+    def _start(self, task_id):
+        return self._request("POST", "/api/timer/start", {"task_id": task_id, "planned_minutes": 30})
+
+    def _active(self):
+        return self._request("GET", "/api/timer/active")[1]
+
+    def _complete_active(self):
+        active = self._active()
+        if active:
+            self._request(
+                "POST",
+                "/api/timer/complete",
+                {"session_id": active["id"], "actual_minutes": 1, "result": "abandoned"},
+            )
+
+    def setUp(self):
+        self._complete_active()
+
+    def test_running_session_blocks_another_task(self):
+        self.assertEqual(self._start(1)[0], 200)
+        before = self._active()
+        status, body = self._start(2)
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body["error"], "已有进行中的计时任务，请先结束")
+        after = self._active()
+        self.assertEqual(after["id"], before["id"], after)
+        self.assertEqual(after["task_id"], 1, after)
+        self.assertEqual(after["status"], "running", after)
+
+    def test_paused_session_blocks_another_task_and_is_preserved(self):
+        self.assertEqual(self._start(1)[0], 200)
+        self.assertEqual(self._request("POST", "/api/timer/pause")[0], 200)
+        before = self._active()
+        self.assertEqual(before["status"], "paused", before)
+        status, body = self._start(2)
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body["error"], "已有进行中的计时任务，请先结束")
+        after = self._active()
+        self.assertEqual(after["id"], before["id"], after)
+        self.assertEqual(after["task_id"], 1, after)
+        self.assertEqual(after["status"], "paused", after)
+        self.assertTrue(after["is_paused"], after)
+
+    def test_after_completion_another_task_can_start(self):
+        started = self._start(1)
+        self.assertEqual(started[0], 200, started[1])
+        self.assertEqual(
+            self._request(
+                "POST",
+                "/api/timer/complete",
+                {"session_id": started[1]["session_id"], "actual_minutes": 1, "result": "completed"},
+            )[0],
+            200,
+        )
+        self.assertEqual(self._start(2)[0], 200)
 
 
 # ---------------------------------------------------------------------------

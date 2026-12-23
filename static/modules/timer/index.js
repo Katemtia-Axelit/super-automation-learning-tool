@@ -74,9 +74,8 @@ export function createTimerOwner(deps) {
   var session = null;            // 唯一活动 session
   var paused = false;            // 唯一暂停标志
   var pausedElapsedMs = 0;       // 暂停时刻累计毫秒
-  var dockTickHandle = null;     // Dock 每秒刷新
-  var panelTickHandle = null;    // 任务页面板每秒刷新
-  var inlineTickHandle = null;   // 任务卡内嵌计时器
+  var tickHandle = null;         // 唯一主节拍（Dock + 任务页面板）
+  var inlineTickHandle = null;   // 任务卡内嵌计时器（卡内局部显示）
   var inlineTaskId = null;       // 内嵌计时器所属 task id
 
   function requireApi() {
@@ -115,7 +114,7 @@ export function createTimerOwner(deps) {
   function updatePanel() {
     try {
       updateTimerDisplay({
-        getActiveSession: getSession,
+        getSession: getSession,
         getPaused: getPaused,
         getPausedElapsed: getPausedElapsed,
         taskNameById: taskNameById,
@@ -143,7 +142,9 @@ export function createTimerOwner(deps) {
     var r = await requireApi()(TIMER_ACTIVE_URL, { method: 'GET' });
     session = (r && r.id) ? r : null;
     paused = !!(r && r.is_paused);
-    pausedElapsedMs = (r && r.paused_seconds) ? r.paused_seconds * 1000 : 0;
+    pausedElapsedMs = (r && r.paused_seconds != null)
+      ? Math.max(0, r.paused_seconds * 1000)
+      : 0;
     updateDock();
     updatePanel();
     return getSnapshot();
@@ -214,7 +215,9 @@ export function createTimerOwner(deps) {
       body: JSON.stringify({ session_id: session.id })
     });
     paused = true;
-    pausedElapsedMs = (r && r.paused_seconds) ? r.paused_seconds * 1000 : pausedElapsedMs;
+    pausedElapsedMs = (r && r.paused_seconds != null)
+      ? Math.max(0, r.paused_seconds * 1000)
+      : pausedElapsedMs;
     // M1.3B：把服务端权威的 paused_seconds / started_at 回写到 session，
     // 这样 resume 之后的运行侧 elapsed 仍然是单调的。
     if (r && r.paused_seconds != null) session.paused_seconds = r.paused_seconds;
@@ -277,20 +280,26 @@ export function createTimerOwner(deps) {
   }
 
   /**
+   * 唯一耗时口径（毫秒）：运行中 = (now - started_at) + 历史 paused_seconds；
+   * 暂停中 = 服务端权威的 pausedElapsedMs（已含历史累计，不重复相加）。
+   * 零值与亚秒值一律按 `!= null` 判断，绝不被 falsy 吞掉。
+   */
+  function elapsedMs(nowMs) {
+    if (!session) return 0;
+    if (paused) return Math.max(0, pausedElapsedMs);
+    var startedMs = new Date(session.started_at).getTime();
+    var now = (nowMs === undefined || nowMs === null) ? Date.now() : nowMs;
+    var accumMs = (session.paused_seconds != null ? session.paused_seconds : 0) * 1000;
+    return Math.max(0, (isFinite(startedMs) ? now - startedMs : 0) + accumMs);
+  }
+
+  /**
    * 实际分钟数：Math.max(1, Math.round(elapsedMs / 60000))。
    * 运行中计入历史 paused_seconds；暂停时使用 pausedElapsedMs。
    */
   function getActualMinutes(nowMs) {
     if (!session) return null;
-    var startedMs = new Date(session.started_at).getTime();
-    var now = (nowMs === undefined || nowMs === null) ? Date.now() : nowMs;
-    var elapsedMs = isFinite(startedMs) ? (now - startedMs) : 0;
-    if (paused) {
-      elapsedMs = pausedElapsedMs;
-    } else {
-      elapsedMs += (session.paused_seconds || 0) * 1000;
-    }
-    return Math.max(1, Math.round(elapsedMs / 60000));
+    return Math.max(1, Math.round(elapsedMs(nowMs) / 60000));
   }
 
   /**
@@ -303,7 +312,10 @@ export function createTimerOwner(deps) {
       if (r && r.task_id === taskId && r.started_at) {
         var started = new Date(r.started_at).getTime();
         var planned = r.planned_minutes || 30;
-        var elapsed = (Date.now() - started) / 60000;
+        // 与 owner 的耗时口径一致：历史暂停时间不得被漏算
+        // （暂停中的 session 的 paused_seconds 已含全部暂停时长）。
+        var accumMs = (r.paused_seconds != null ? r.paused_seconds : 0) * 1000;
+        var elapsed = Math.max(0, (isFinite(started) ? Date.now() - started : 0) + accumMs) / 60000;
         if (elapsed > planned * 0.8) {
           return { overdue: true, elapsedMinutes: elapsed, plannedMinutes: planned };
         }
@@ -326,10 +338,7 @@ export function createTimerOwner(deps) {
       }
       var display = card.querySelector('.card-timer-display');
       if (!display) { stopInlineTimer(); return; }
-      var started = new Date(session.started_at).getTime();
-      var elapsed = Date.now() - started;
-      if (paused) elapsed = pausedElapsedMs;
-      var sec = Math.floor(Math.max(0, elapsed) / 1000);
+      var sec = Math.floor(elapsedMs() / 1000);
       var m = Math.floor(sec / 60);
       var s = sec % 60;
       display.textContent = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
@@ -347,14 +356,24 @@ export function createTimerOwner(deps) {
   }
 
   // ---- 呈现节拍 ---------------------------------------------------------
-  function startDockTick() {
-    if (dockTickHandle) clearInterval(dockTickHandle);
-    dockTickHandle = setInterval(updateDock, 1000);
+  // 唯一主节拍：一个 interval 同时驱动 Dock 与任务页面板（同一呈现面绝不
+  // 出现两个 interval）。`inlineTickHandle` 保持独立：它是卡内局部显示，
+  // 读同一份 session，不是第二个业务事实源。
+  function startTick() {
+    if (tickHandle) clearInterval(tickHandle);
+    tickHandle = setInterval(function () {
+      updateDock();
+      updatePanel();
+    }, 1000);
   }
 
-  function startPanelTick() {
-    if (panelTickHandle) clearInterval(panelTickHandle);
-    panelTickHandle = setInterval(updatePanel, 1000);
+  function stopTick() {
+    if (tickHandle) clearInterval(tickHandle);
+    tickHandle = null;
+  }
+
+  function hasTick() {
+    return !!tickHandle;
   }
 
   return {
@@ -373,7 +392,8 @@ export function createTimerOwner(deps) {
     startInlineTimer: startInlineTimer,
     stopInlineTimer: stopInlineTimer,
     hasInlineTimer: hasInlineTimer,
-    startDockTick: startDockTick,
-    startPanelTick: startPanelTick
+    startTick: startTick,
+    stopTick: stopTick,
+    hasTick: hasTick
   };
 }

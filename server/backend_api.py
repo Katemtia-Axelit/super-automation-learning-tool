@@ -1776,23 +1776,21 @@ def api_agent_policy_status():
 # ========== 计时器系统 ==========
 @app.route('/api/timer/start', methods=['POST'])
 def api_timer_start():
-    data = request.json
+    # #97：启动规则只有一份实现（server.services.timer.start）：
+    # 同一时刻只允许一个可见的活动 session（running 或 paused，跨任务阻断）。
+    # 本 handler 只做参数解析 + 错误映射，不再自持第二份 SQL 规则。
+    data = request.json or {}
     task_id = data.get('task_id')
     minutes = data.get('planned_minutes', 30)
-    if not task_id:
-        return jsonify({'error': 'task_id required'}), 400
+    from server.services import timer as timer_service
+
     conn = get_db_connection()
     try:
-        cur = conn.cursor()
-        now = datetime.now().isoformat()
-        # 检查是否已有进行中的计时
-        cur.execute('SELECT id FROM timer_sessions WHERE task_id=? AND status="running"', (task_id,))
-        if cur.fetchone():
-            return jsonify({'error': '该任务已有进行中的计时'}), 400
-        from server.repositories import timer_repo
-
-        sid = timer_repo.create_session(conn, task_id, now, minutes)
-        return jsonify({'session_id': sid, 'task_id': task_id, 'started_at': now, 'planned_minutes': minutes})
+        try:
+            payload = timer_service.start(conn, task_id, minutes)
+        except timer_service.TimerError as exc:
+            return jsonify({'error': exc.message}), exc.status
+        return jsonify(payload)
     finally:
         conn.close()
 

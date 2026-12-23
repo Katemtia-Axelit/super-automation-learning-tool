@@ -11,7 +11,7 @@
 // 的那一刻从注入的 getter 读取，因此异步 import 与每秒 tick 之间永远是最新状态获胜。
 //
 // 依赖注入约定（不通过 window 查找私有 helper）：
-//   getSession() / getActiveSession()  -> classic 唯一 session
+//   getSession()                      -> classic 唯一 session
 //   getPaused() / getPausedElapsed()   -> classic 唯一暂停标志与毫秒
 //   taskNameById(id)                   -> classic 任务名查找
 //   formatElapsed(ms)                  -> classic 毫秒格式化（仅任务页）
@@ -93,8 +93,8 @@ export function updateTimerDockDisplay(deps) {
  */
 export function updateTimerDisplay(deps) {
   var d = deps || {};
-  var getActiveSession = typeof d.getActiveSession === 'function'
-    ? d.getActiveSession
+  var getSession = typeof d.getSession === 'function'
+    ? d.getSession
     : function () { return null; };
   var getPaused = typeof d.getPaused === 'function' ? d.getPaused : function () { return false; };
   var getPausedElapsed = typeof d.getPausedElapsed === 'function'
@@ -121,7 +121,7 @@ export function updateTimerDisplay(deps) {
   var planned = document.getElementById('timerPlannedMin');
   if (!statusEl || !elapsedEl) return;
 
-  var timerActiveSession = getActiveSession();
+  var timerActiveSession = getSession();
   var timerDockPaused = !!getPaused();
   var timerDockPausedElapsed = getPausedElapsed() || 0;
 
