@@ -25,7 +25,7 @@ from typing import Any, Dict
 
 from flask import Blueprint, current_app, jsonify, request
 
-from server.extensions import make_request_conn
+from server.repositories import db as repo_db
 from server.services.state import (
     ASSESSMENT_QUESTIONS,
     aggregate_correlation,
@@ -41,13 +41,11 @@ state_bp = Blueprint("state", __name__, url_prefix="/api")
 
 
 def _conn():
-    """Open a per-request sqlite3 connection (WAL + foreign_keys + busy_timeout)."""
-    db_path = current_app.config.get("_db_path") or os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-        "data",
-        "task_publisher.db",
-    )
-    return make_request_conn(db_path)
+    """Open a per-request sqlite3 connection (WAL + foreign_keys + busy_timeout).
+
+    AR03 BE-4: 统一走 :mod:`server.repositories.db`（路径解析也只在该模块）。
+    """
+    return repo_db.connect(current_app.config.get("_db_path"))
 
 
 def _today() -> str:

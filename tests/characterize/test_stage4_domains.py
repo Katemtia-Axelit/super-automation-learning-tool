@@ -276,7 +276,7 @@ note = json.dumps({
 })
 r = client.post("/api/task-feedback", json={
     "task_id": fb_task["id"],
-    "event_type": "timer_ended",
+    "event_type": "finish_on_time",
     "reason_category": "other",
     "note": note,
 })
