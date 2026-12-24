@@ -25,6 +25,7 @@ from server.services.gacha import DefaultGachaAlgo, WeightInputs
 from flask import Blueprint, current_app, jsonify, request
 
 from server.extensions import make_request_conn
+from server.services import tags as tags_service
 
 
 gacha_bp = Blueprint("gacha", __name__, url_prefix="/api")
@@ -92,19 +93,8 @@ def _eligibility_where(now):
 
 
 def _attach_tags(conn, tasks):
-    """Load task tag names in place (``task["tags"]``)."""
-    ids = [task["id"] for task in tasks]
-    tag_map = {task_id: [] for task_id in ids}
-    if ids:
-        markers = ",".join("?" for _ in ids)
-        for row in conn.execute(
-            f"SELECT tt.task_id,t.name FROM task_tags tt JOIN tags t ON t.id=tt.tag_id WHERE tt.task_id IN ({markers})",
-            ids,
-        ):
-            tag_map[row["task_id"]].append(row["name"])
-    for task in tasks:
-        task["tags"] = tag_map.get(task["id"], [])
-    return tasks
+    """Load task tag names in place via the canonical tag service (#110)."""
+    return tags_service.attach_task_tags(conn, tasks)
 
 
 def _pool_id_for_minutes(minutes):

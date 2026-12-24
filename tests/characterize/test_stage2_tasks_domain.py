@@ -225,6 +225,22 @@ class CardTypeSingleAuthorityTests(unittest.TestCase):
         self.assertNotIn("CARD_TYPES = (", text)
         self.assertIn("tasks_service.CARD_TYPES", text)
 
+    def test_canonical_task_tag_reads_via_tags_service(self):
+        """#110：tasks_bp / gacha_bp 的任务标签读取统一走 tags_service。"""
+        tasks_bp = _read(BLUEPRINT_DIR / "tasks_bp.py")
+        gacha_bp = _read(BLUEPRINT_DIR / "gacha_bp.py")
+        service = _read(SERVICE_DIR / "tags.py")
+        self.assertIn("from server.services import tags as tags_service", tasks_bp)
+        self.assertIn("from server.services import tags as tags_service", gacha_bp)
+        self.assertEqual(
+            tasks_bp.count("tags_service.attach_task_tags(conn, tasks)"), 1
+        )
+        self.assertEqual(
+            gacha_bp.count("tags_service.attach_task_tags(conn, tasks)"), 1
+        )
+        self.assertIn("tags_repo.get_all_tags_for_tasks(conn, task_ids)", service)
+        self.assertNotIn("FROM task_tags", _strip_comments_and_docstrings(service))
+
 
 _RUNNER = r'''
 import json, sqlite3, sys
