@@ -190,10 +190,53 @@ def _payload_hash(record: Dict[str, Any]) -> str:
 # 存储
 # ---------------------------------------------------------------------------
 #
-# BE-7（#118）：本文件曾同时持有 DDL/DML 与业务编排。现在 SQL 的唯一 owner
-# 是 ``server.repositories.free_task_repo``（每个函数都接收显式 ``conn``）；
-# 这里只保留路径校验、状态机与编排。``_SCHEMA`` 的退役由
-# ``test_free_task_events.py`` 的「服务层不持有 DDL」断言锁定。
+# BE-7（#118）：DML 的唯一 owner 是 ``server.repositories.free_task_repo``
+# （每个函数都接收显式 ``conn``）；本 Store 保留 ``free_task_events`` 的
+# 建表 / 索引 / 追加式触发器 DDL（Schema 一致性门禁 C2b/C4 归属），
+# 并承担路径校验、状态机与业务编排。``_SCHEMA`` 的归属由
+# ``test_free_task_events.py`` 的回归断言锁定。
+
+_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    activity TEXT NOT NULL,
+    category TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    policy_version TEXT,
+    status TEXT NOT NULL,
+    actual_minutes INTEGER NOT NULL DEFAULT 0,
+    reported_study_minutes INTEGER,
+    completed_count_delta INTEGER NOT NULL DEFAULT 0,
+    study_minutes INTEGER NOT NULL DEFAULT 0,
+    study_pomodoros INTEGER NOT NULL DEFAULT 0,
+    occurred_at TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_{TABLE_NAME}_session
+    ON {TABLE_NAME} (session_id, id);
+
+-- 同一会话只允许一个完成事件 → 防止 “重复累计”
+CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE_NAME}_single_completion
+    ON {TABLE_NAME} (session_id) WHERE event_type = '{COMPLETION_EVENT_TYPE}';
+
+-- 追加语义：禁止修改 / 删除既有事件行
+CREATE TRIGGER IF NOT EXISTS trg_{TABLE_NAME}_no_update
+BEFORE UPDATE ON {TABLE_NAME}
+BEGIN
+    SELECT RAISE(ABORT, 'free_task_events is append-only: UPDATE denied');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_{TABLE_NAME}_no_delete
+BEFORE DELETE ON {TABLE_NAME}
+BEGIN
+    SELECT RAISE(ABORT, 'free_task_events is append-only: DELETE denied');
+END;
+"""
 
 
 class FreeTaskEventStore:
@@ -256,7 +299,7 @@ class FreeTaskEventStore:
     def _ensure_schema(self) -> None:
         conn = self._connect()
         try:
-            free_task_repo.ensure_schema(conn)
+            conn.executescript(_SCHEMA)
         finally:
             conn.close()
 

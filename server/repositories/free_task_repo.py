@@ -1,9 +1,10 @@
-"""server.repositories.free_task_repo - 自由任务事件账本的 **SQL owner**。
+"""server.repositories.free_task_repo - 自由任务事件账本的 **DML owner**。
 
 定位（BE-7 / #118）
 -------------------
-``server.services.free_task_events`` 此前同时承担两件事：业务编排 **与**
-全部 DDL/DML。本模块只承担后者，服务层只保留路径校验、状态机与业务编排。
+``server.services.free_task_events`` 持有路径校验、状态机、业务编排与
+``free_task_events`` 的建表 DDL（Schema 一致性门禁 C2b/C4 归属）；
+本模块只承担在显式注入连接上的 DML 读取与写入。
 
 注入式连接契约
 --------------
@@ -29,7 +30,6 @@ COMPLETION_EVENT_TYPE = domain.EVENT_COMPLETED
 __all__ = [
     "count_events_for_session",
     "count_completion_events",
-    "ensure_schema",
     "find_event_by_event_id",
     "insert_event",
     "latest_event_payload",
@@ -47,58 +47,6 @@ def _require_conn(conn: Any) -> sqlite3.Connection:
     if not isinstance(conn, sqlite3.Connection):
         raise TypeError("conn 必须是 sqlite3.Connection")
     return conn
-
-
-# ---------------------------------------------------------------------------
-# DDL（只在调用方注入的连接上执行）
-# ---------------------------------------------------------------------------
-
-SCHEMA_SQL = f"""
-CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id TEXT NOT NULL UNIQUE,
-    session_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    activity TEXT NOT NULL,
-    category TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    policy_version TEXT,
-    status TEXT NOT NULL,
-    actual_minutes INTEGER NOT NULL DEFAULT 0,
-    reported_study_minutes INTEGER,
-    completed_count_delta INTEGER NOT NULL DEFAULT 0,
-    study_minutes INTEGER NOT NULL DEFAULT 0,
-    study_pomodoros INTEGER NOT NULL DEFAULT 0,
-    occurred_at TEXT NOT NULL,
-    payload_hash TEXT NOT NULL,
-    payload_json TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_{TABLE_NAME}_session
-    ON {TABLE_NAME} (session_id, id);
-
--- 同一会话只允许一个完成事件 → 防止 “重复累计”
-CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE_NAME}_single_completion
-    ON {TABLE_NAME} (session_id) WHERE event_type = '{COMPLETION_EVENT_TYPE}';
-
--- 追加语义：禁止修改 / 删除既有事件行
-CREATE TRIGGER IF NOT EXISTS trg_{TABLE_NAME}_no_update
-BEFORE UPDATE ON {TABLE_NAME}
-BEGIN
-    SELECT RAISE(ABORT, 'free_task_events is append-only: UPDATE denied');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_{TABLE_NAME}_no_delete
-BEFORE DELETE ON {TABLE_NAME}
-BEGIN
-    SELECT RAISE(ABORT, 'free_task_events is append-only: DELETE denied');
-END;
-"""
-
-
-def ensure_schema(conn: sqlite3.Connection) -> None:
-    """在 **注入的连接** 上幂等建表 / 索引 / 追加式触发器。"""
-    _require_conn(conn).executescript(SCHEMA_SQL)
 
 
 # ---------------------------------------------------------------------------

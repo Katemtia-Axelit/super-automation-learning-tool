@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sqlite3
@@ -766,3 +767,85 @@ def test_only_sqlite_files_are_created_in_synthetic_dir(tmp_db_dir):
     names = sorted(p.name for p in tmp_db_dir.iterdir())
     assert all(name.startswith("synthetic_events.sqlite3") for name in names)
     assert os.path.exists(store.db_path)
+
+
+# ---------------------------------------------------------------------------
+# 13) C4 DDL 归属回归（Schema 一致性门禁 14 + 2）
+# ---------------------------------------------------------------------------
+
+def _gate_ddl_finder():
+    """载入门禁脚本的 AST 扫描器（只读）。"""
+    script = PROJECT_ROOT / "scripts" / "check_schema_consistency.py"
+    spec = importlib.util.spec_from_file_location(
+        "check_schema_consistency_under_test_free_task_events", script
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_ddl_ownership_and_append_only_schema_on_synthetic_db(tmp_db_dir):
+    """``free_task_events`` DDL 只属于服务层 Store，注入式 repo 不含 DDL。
+
+    锁定 C4 白名单归属，并验证 Store 在合成库上建出的表 / 索引 /
+    追加式触发器与存量事件语义完全一致。
+    """
+    gate = _gate_ddl_finder()
+    service_rel = "server/services/free_task_events.py"
+    repo_rel = "server/repositories/free_task_repo.py"
+
+    assert service_rel in gate.DDL_WHITELIST
+    assert "free_task_events" in gate.DDL_WHITELIST[service_rel]
+    assert repo_rel not in gate.DDL_WHITELIST
+    assert gate._find_created_tables(
+        (PROJECT_ROOT / service_rel).read_text(encoding="utf-8")
+    ) == ["free_task_events"]
+    assert gate._find_created_tables(
+        (PROJECT_ROOT / repo_rel).read_text(encoding="utf-8")
+    ) == []
+
+    db_path = str(tmp_db_dir / "ownership.sqlite3")
+    store = FreeTaskEventStore(db_path)
+    store.append_event("sess-own", "own-1", start_payload())
+    store.append_event("sess-own", "own-2", {
+        "event_type": domain.EVENT_COMPLETED,
+        "actual_minutes": 25,
+        "reported_study_minutes": 25,
+        "occurred_at": TS2,
+    })
+
+    conn = sqlite3.connect(db_path)
+    try:
+        objects = {
+            (row[0], row[1])
+            for row in conn.execute("SELECT type, name FROM sqlite_master")
+        }
+        assert ("table", "free_task_events") in objects
+        assert ("index", "idx_free_task_events_session") in objects
+        assert ("index", "idx_free_task_events_single_completion") in objects
+        assert ("trigger", "trg_free_task_events_no_update") in objects
+        assert ("trigger", "trg_free_task_events_no_delete") in objects
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE free_task_events SET activity = '篡改'")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM free_task_events")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO free_task_events "
+                "(event_id, session_id, event_type, activity, category, reason, "
+                "status, occurred_at, payload_hash, payload_json) "
+                "VALUES ('own-3', 'sess-own', ?, '复习线性代数', '学习', '', "
+                "'completed', ?, 'h', '{}')",
+                (domain.EVENT_COMPLETED, TS2),
+            )
+    finally:
+        conn.close()
+
+    # 幂等重建不破坏既有事件
+    FreeTaskEventStore(db_path)
+    summary = store.get_summary("sess-own")
+    assert summary["event_count"] == 2
+    assert summary["successful_tasks"] == 1
+    assert summary["effective_study_minutes"] == 25
