@@ -336,5 +336,126 @@ class DeleteHttp500Repro(unittest.TestCase):
                 "PUT 不应 500；实际 %s，body=%s" % (status, body[:400]))
 
 
+class DeleteRealHttpAcrossEntries(unittest.TestCase):
+    """真实 HTTP DELETE：两个受支持入口 × 空库 / 有依赖数据 的合成用例。
+
+    每个 (入口, 场景) 都在 **各自全新的** 合成根里跑（``sandbox_env.server``
+    真起 Flask 进程 + ``urllib`` 真发请求），绝不触碰生产库。
+
+    断言：
+    * 未被引用的任务 → 200，且删除后 GET 404（行真的消失）；
+    * 有依赖者的任务 → 200，且 ``task_dependencies`` 双向边被清理；
+    * 带标签的任务 → 200，且 ``task_tags`` 关联被清理；
+    * 被 ``timer_sessions`` 引用的任务 → **保留 #95 现状 500** 且任务仍在。
+    """
+
+    def _port_of(self, root):
+        cfg = json.loads((root / "config" / "config.json").read_text(encoding="utf-8"))
+        return cfg["server"]["port"]
+
+    def _request(self, base, method, path, body=None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = Request(base + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")
+
+    def _insert(self, db, sql, params=()):
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute(sql, params)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _count(self, db, sql, params=()):
+        conn = sqlite3.connect(str(db))
+        try:
+            return conn.execute(sql, params).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _run_entry(self, mode, scenario):
+        import shutil
+        import tempfile
+
+        temp = Path(tempfile.mkdtemp(prefix="lt_delete_http_"))
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        root = sandbox_env.materialize(temp / "root", sandbox_env.available_port())
+        sandbox_env.seed(root)
+        db = root / "data" / "synthetic.sqlite3"
+        if scenario == "dependency":
+            # 任务 1 被任务 2 依赖（种子已建 2→1 边）。
+            self._insert(db, "INSERT INTO tags (id, name) VALUES (1, 'keep')")
+            self._insert(db, "INSERT INTO task_tags (task_id, tag_id) VALUES (1, 1)")
+        with sandbox_env.server(root, mode, self._port_of(root)) as base:
+            if scenario == "empty":
+                status, body = self._request(base, "DELETE", "/api/tasks/3")
+                self.assertEqual(200, status, body[:300])
+                self.assertEqual(404, self._request(base, "GET", "/api/tasks/3")[0])
+            else:
+                status, body = self._request(base, "DELETE", "/api/tasks/1")
+                self.assertEqual(200, status, body[:300])
+                self.assertEqual(404, self._request(base, "GET", "/api/tasks/1")[0])
+                self.assertEqual(
+                    0,
+                    self._count(
+                        db,
+                        "SELECT COUNT(*) FROM task_dependencies "
+                        "WHERE task_id=1 OR depends_on_task_id=1",
+                    ),
+                )
+                self.assertEqual(
+                    0,
+                    self._count(db, "SELECT COUNT(*) FROM task_tags WHERE task_id=1"),
+                )
+
+    def test_factory_empty_delete(self):
+        self._run_entry("factory", "empty")
+
+    def test_legacy_empty_delete(self):
+        self._run_entry("legacy", "empty")
+
+    def test_factory_dependency_delete(self):
+        self._run_entry("factory", "dependency")
+
+    def test_legacy_dependency_delete(self):
+        self._run_entry("legacy", "dependency")
+
+    def test_factory_referenced_delete_keeps_known_500(self):
+        """#95 现状：被 timer_sessions 引用 ⇒ 500 且任务仍在（不修复）。"""
+        import shutil
+        import tempfile
+
+        temp = Path(tempfile.mkdtemp(prefix="lt_delete_http_ref_"))
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        root = sandbox_env.materialize(temp / "root", sandbox_env.available_port())
+        sandbox_env.seed(root)
+        db = root / "data" / "synthetic.sqlite3"
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute(
+                "CREATE TABLE timer_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "task_id INTEGER NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, "
+                "FOREIGN KEY (task_id) REFERENCES tasks(id))"
+            )
+            conn.execute(
+                "INSERT INTO timer_sessions (task_id, started_at) VALUES (1, '2026-01-01')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with sandbox_env.server(root, "factory", self._port_of(root)) as base:
+            status, body = self._request(base, "DELETE", "/api/tasks/1")
+            self.assertEqual(500, status, body[:300])
+            self.assertEqual(200, self._request(base, "GET", "/api/tasks/1")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

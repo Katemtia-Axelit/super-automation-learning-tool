@@ -400,5 +400,61 @@ class GachaGoldenTests(unittest.TestCase):
         self.assertIn("max_diff=0.000e+00", proc.stdout)
 
 
+class GachaTagRepositoryTests(unittest.TestCase):
+    """gacha 域的标签读取归位到 tags_repo（不再经 legacy 单体）。
+
+    回归背景（AR03-116/117 corrective）：``gacha_repo.get_task_tags`` 曾是
+    ``from server.backend_api import get_task_tags`` 的惰性转发壳，
+    ``backend_api`` 退役该名字后调用即 ``ImportError``。
+    """
+
+    def test_gacha_repo_does_not_import_legacy_singleton(self):
+        text = GACHA_REPO.read_text(encoding="utf-8")
+        self.assertNotIn("from server.backend_api", text)
+        self.assertNotIn("import server.backend_api", text)
+        self.assertIn("tags_repo", text)
+
+    def test_tag_reads_return_tagged_names(self):
+        import sqlite3
+
+        from server.repositories import gacha_repo
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.executescript(
+                "CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);"
+                "CREATE TABLE task_tags (task_id INTEGER, tag_id INTEGER);"
+                "INSERT INTO tags (id, name) VALUES (1, 'alpha'), (2, 'beta');"
+                "INSERT INTO task_tags (task_id, tag_id) VALUES (1, 1), (1, 2), (2, 2);"
+            )
+            self.assertEqual(sorted(gacha_repo.get_task_tags(conn, 1)), ["alpha", "beta"])
+            self.assertEqual(gacha_repo.get_task_tags(conn, 2), ["beta"])
+            self.assertEqual(gacha_repo.get_task_tags(conn, 999), [])
+            self.assertEqual(
+                gacha_repo.get_all_tags_for_tasks(conn, [1, 2, 3]),
+                {1: ["alpha", "beta"], 2: ["beta"], 3: []},
+            )
+            self.assertEqual(gacha_repo.get_all_tags_for_tasks(conn, []), {})
+        finally:
+            conn.close()
+
+    def test_tagged_draw_keeps_pool_membership(self):
+        """带标签的卡在「偏好标签」过滤下仍被选中，卡池归属不变。"""
+        from server.blueprints.gacha_bp import _filter_pool
+
+        tasks = [
+            {"id": 1, "estimated_time": 30, "tags": ["focus"], "category": "study"},
+            {"id": 2, "estimated_time": 30, "tags": [], "category": "study"},
+        ]
+        pool = _filter_pool(tasks, "tomato")
+        self.assertEqual(sorted(t["id"] for t in pool), [1, 2])
+        preferred = _filter_pool(tasks, "tomato", preferred_tag="focus")
+        self.assertEqual([t["id"] for t in preferred], [1])
+        # 无命中标签时回退到完整卡池（不因标签而丢卡）。
+        fallback = _filter_pool(tasks, "tomato", preferred_tag="absent")
+        self.assertEqual(sorted(t["id"] for t in fallback), [1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()

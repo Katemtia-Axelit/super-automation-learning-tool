@@ -6,22 +6,28 @@
 - 保持与原 backend_api.py 行为一致：端口 5000 / 路径 src/notes/...
 """
 
+import copy
 import json
 import os
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 
+#: 配置的默认值（缺文件 / 缺段时的权威兜底）。
+#: BE-6（#117）：``server/config.py`` 曾是第二份加载器并自带同名常量；
+#: 现在它只再导出这里的一份，两个入口不会再各持一套默认值。
+DEFAULT_CONFIG = {
+    "server": {"port": 5000, "host": "0.0.0.0", "debug": True},
+    "obsidian": {
+        "vault_path": "src/notes/vault",
+        "notes_directory": "src/notes/vault",
+    },
+    "api": {"openai_api_key": "", "claude_api_key": ""},
+    "database": {"task_db_path": "data/task_publisher.db"},
+}
+
 
 def _default_config():
-    return {
-        "server": {"port": 5000, "host": "0.0.0.0", "debug": True},
-        "obsidian": {
-            "vault_path": "src/notes/vault",
-            "notes_directory": "src/notes/vault",
-        },
-        "api": {"openai_api_key": "", "claude_api_key": ""},
-        "database": {"task_db_path": "data/task_publisher.db"},
-    }
+    return copy.deepcopy(DEFAULT_CONFIG)
 
 
 def config_path() -> str:
@@ -79,4 +85,4 @@ def load_config():
     return cfg
 
 
-__all__ = ["config_path", "load_config", "PROJECT_ROOT"]
+__all__ = ["DEFAULT_CONFIG", "config_path", "load_config", "PROJECT_ROOT"]

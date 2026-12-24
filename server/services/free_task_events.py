@@ -53,6 +53,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import free_task_domain as domain
+from server.repositories import free_task_repo
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -188,48 +189,11 @@ def _payload_hash(record: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # 存储
 # ---------------------------------------------------------------------------
-
-_SCHEMA = f"""
-CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id TEXT NOT NULL UNIQUE,
-    session_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    activity TEXT NOT NULL,
-    category TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    policy_version TEXT,
-    status TEXT NOT NULL,
-    actual_minutes INTEGER NOT NULL DEFAULT 0,
-    reported_study_minutes INTEGER,
-    completed_count_delta INTEGER NOT NULL DEFAULT 0,
-    study_minutes INTEGER NOT NULL DEFAULT 0,
-    study_pomodoros INTEGER NOT NULL DEFAULT 0,
-    occurred_at TEXT NOT NULL,
-    payload_hash TEXT NOT NULL,
-    payload_json TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_{TABLE_NAME}_session
-    ON {TABLE_NAME} (session_id, id);
-
--- 同一会话只允许一个完成事件 → 防止 “重复累计”
-CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE_NAME}_single_completion
-    ON {TABLE_NAME} (session_id) WHERE event_type = '{COMPLETION_EVENT_TYPE}';
-
--- 追加语义：禁止修改 / 删除既有事件行
-CREATE TRIGGER IF NOT EXISTS trg_{TABLE_NAME}_no_update
-BEFORE UPDATE ON {TABLE_NAME}
-BEGIN
-    SELECT RAISE(ABORT, 'free_task_events is append-only: UPDATE denied');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_{TABLE_NAME}_no_delete
-BEFORE DELETE ON {TABLE_NAME}
-BEGIN
-    SELECT RAISE(ABORT, 'free_task_events is append-only: DELETE denied');
-END;
-"""
+#
+# BE-7（#118）：本文件曾同时持有 DDL/DML 与业务编排。现在 SQL 的唯一 owner
+# 是 ``server.repositories.free_task_repo``（每个函数都接收显式 ``conn``）；
+# 这里只保留路径校验、状态机与编排。``_SCHEMA`` 的退役由
+# ``test_free_task_events.py`` 的「服务层不持有 DDL」断言锁定。
 
 
 class FreeTaskEventStore:
@@ -292,7 +256,7 @@ class FreeTaskEventStore:
     def _ensure_schema(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(_SCHEMA)
+            free_task_repo.ensure_schema(conn)
         finally:
             conn.close()
 
@@ -306,10 +270,7 @@ class FreeTaskEventStore:
         sid = _require_identifier(session_id, "session_id")
         conn = self._connect()
         try:
-            rows = conn.execute(
-                f"SELECT * FROM {TABLE_NAME} WHERE session_id = ? ORDER BY id",
-                (sid,),
-            ).fetchall()
+            rows = free_task_repo.list_session_events(conn, sid)
         finally:
             conn.close()
         return [self._row_to_event(row) for row in rows]
@@ -381,11 +342,7 @@ class FreeTaskEventStore:
                     "db_busy", f"数据库被占用，无法写入事件: {exc}"
                 ) from exc
             try:
-                existing = conn.execute(
-                    f"SELECT payload_hash, id, payload_json FROM {TABLE_NAME} "
-                    f"WHERE event_id = ?",
-                    (eid,),
-                ).fetchone()
+                existing = free_task_repo.find_event_by_event_id(conn, eid)
                 if existing is not None:
                     if existing["payload_hash"] == request_hash:
                         conn.execute("ROLLBACK")
@@ -413,36 +370,14 @@ class FreeTaskEventStore:
 
                 self._assert_state_transition(conn, sid, record)
 
-                cursor = conn.execute(
-                    f"""
-                    INSERT INTO {TABLE_NAME} (
-                        event_id, session_id, event_type, activity, category,
-                        reason, policy_version, status, actual_minutes,
-                        reported_study_minutes, completed_count_delta,
-                        study_minutes, study_pomodoros, occurred_at,
-                        payload_hash, payload_json
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        eid,
-                        sid,
-                        record["event_type"],
-                        record["activity"],
-                        record["category"],
-                        record["reason"],
-                        record["policy_version"],
-                        record["status"],
-                        record["actual_minutes"],
-                        record["reported_study_minutes"],
-                        record["completed_count_delta"],
-                        record["study_minutes"],
-                        record["study_pomodoros"],
-                        record["occurred_at"],
-                        request_hash,
-                        _canonical_json(record),
-                    ),
+                row_id = free_task_repo.insert_event(
+                    conn,
+                    event_id=eid,
+                    session_id=sid,
+                    record=record,
+                    payload_hash=request_hash,
+                    payload_json=_canonical_json(record),
                 )
-                row_id = cursor.lastrowid
                 conn.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
                 conn.execute("ROLLBACK")
@@ -727,17 +662,15 @@ class FreeTaskEventStore:
         """取回会话当前任务视图（来自最近的 ``started`` 事件）。"""
         conn = self._connect()
         try:
-            row = conn.execute(
-                f"SELECT payload_json FROM {TABLE_NAME} "
-                f"WHERE session_id = ? AND event_type = ? ORDER BY id DESC LIMIT 1",
-                (session_id, domain.EVENT_STARTED),
-            ).fetchone()
+            payload_json = free_task_repo.latest_event_payload(
+                conn, session_id, domain.EVENT_STARTED
+            )
         finally:
             conn.close()
-        if row is None:
+        if payload_json is None:
             return None
         try:
-            payload = json.loads(row["payload_json"])
+            payload = json.loads(payload_json)
         except (TypeError, ValueError):
             raise FreeTaskEventError(
                 "payload_corrupt", "会话的 started 事件 payload 已损坏"
@@ -758,12 +691,7 @@ class FreeTaskEventStore:
     ) -> None:
         """校验状态顺序；同一会话的第二个完成事件被拒绝。"""
         event_type = record["event_type"]
-        row = conn.execute(
-            f"SELECT status FROM {TABLE_NAME} WHERE session_id = ? "
-            f"ORDER BY id DESC LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        previous = row["status"] if row is not None else None
+        previous = free_task_repo.latest_session_status(conn, session_id)
         allowed = _ALLOWED_PREVIOUS_STATES[event_type]
         if previous not in allowed:
             raise FreeTaskEventError(
@@ -771,12 +699,7 @@ class FreeTaskEventStore:
                 f"事件 {event_type!r} 不允许出现在状态 {previous!r} 之后",
             )
         if event_type == COMPLETION_EVENT_TYPE:
-            done = conn.execute(
-                f"SELECT COUNT(*) AS n FROM {TABLE_NAME} "
-                f"WHERE session_id = ? AND event_type = ?",
-                (session_id, COMPLETION_EVENT_TYPE),
-            ).fetchone()
-            if done and int(done["n"]) >= 1:
+            if free_task_repo.count_completion_events(conn, session_id) >= 1:
                 raise FreeTaskEventError(
                     "duplicate_completion", "同一会话不允许出现第二个完成事件"
                 )

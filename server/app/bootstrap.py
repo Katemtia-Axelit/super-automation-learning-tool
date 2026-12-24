@@ -36,6 +36,8 @@ import sqlite3
 from typing import Any, Dict, Optional
 
 __all__ = [
+    "recover_discard_on_startup",
+    "run_legacy_entrypoint",
     "run_startup_migrations",
 ]
 
@@ -104,3 +106,28 @@ def run_startup_migrations(
             print(f"[DISCARD] cycle recovery skipped: {exc}")
 
     return result
+
+
+def run_legacy_entrypoint(app, db_path: str, *, host: str, port: int, debug: bool) -> None:
+    """``python server/backend_api.py`` 的启动编排（唯一实现在这里）。
+
+    BE-6（#117）：legacy 入口此前自己持有一段启动序列
+    （``configure_sqlite`` → ``ensure_all`` → 解锁同步 → 弃牌恢复）。
+    现在这段顺序只在本模块维护，``backend_api.py`` 的 ``__main__``
+    只负责解析配置并调用本函数。
+
+    顺序与语义保持不变：先配置连接（WAL / busy_timeout），再跑
+    ``server.schema.ensure_all()``（Schema 的唯一编排入口），最后是
+    幂等的启动期数据同步（``run_startup_migrations``）。
+    """
+    from server.app.extensions import configure_sqlite, get_db_connection
+    from server.schema import ensure_all as _ensure_all_schema
+
+    conn = get_db_connection({"database": {"task_db_path": db_path}})
+    try:
+        configure_sqlite(conn)
+        _ensure_all_schema(conn)
+        run_startup_migrations(conn)
+    finally:
+        conn.close()
+    app.run(host=host, port=port, debug=debug)

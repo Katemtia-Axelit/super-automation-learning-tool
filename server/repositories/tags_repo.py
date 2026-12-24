@@ -25,6 +25,8 @@ __all__ = [
     "create_tag",
     "delete_tag",
     "find_tag_by_name",
+    "get_all_tags_for_tasks",
+    "get_task_tags",
     "list_tags",
     "link_task_tags",
     "replace_task_tags",
@@ -93,3 +95,39 @@ def count_task_tags(conn, tag_id: int) -> int:
         "SELECT COUNT(*) AS cnt FROM task_tags WHERE tag_id = ?", (tag_id,)
     ).fetchone()
     return int(row["cnt"]) if row else 0
+
+
+def get_task_tags(conn, task_id: int) -> List[str]:
+    """取单个任务的标签名列表。
+
+    原实现住在 ``server/backend_api.py``（legacy 单体）；#116 把它归位到
+    标签域的唯一 SQL owner。SQL 逐字保持：同样 JOIN、同样顺序（无 ORDER BY）。
+    """
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT t.name FROM tags t JOIN task_tags tt ON t.id=tt.tag_id "
+        "WHERE tt.task_id=?",
+        (task_id,),
+    )
+    return [row["name"] for row in cursor.fetchall()]
+
+
+def get_all_tags_for_tasks(conn, task_ids: Sequence[int]) -> Dict[int, List[str]]:
+    """批量取任务标签（``{task_id: [tag_name, ...]}``，一次查询）。
+
+    与 legacy ``get_all_tags_for_tasks`` 逐条等价：空输入返回空 dict；
+    结果先按输入 id 预置空列表；同一任务多标签按查询返回顺序追加。
+    """
+    if not task_ids:
+        return {}
+    placeholders = ','.join('?' * len(task_ids))
+    cursor = conn.cursor()
+    cursor.execute(
+        f"SELECT tt.task_id, t.name FROM task_tags tt JOIN tags t "
+        f"ON t.id=tt.tag_id WHERE tt.task_id IN ({placeholders})",
+        list(task_ids),
+    )
+    result = {tid: [] for tid in task_ids}
+    for row in cursor.fetchall():
+        result[row["task_id"]].append(row["name"])
+    return result
