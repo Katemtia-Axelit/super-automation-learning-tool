@@ -16,12 +16,89 @@
 // inline onclick 全局名（startTask / handleSkip / handleRefuse /
 // showReplaceReason / openNoteFromCard）、同样的双 rAF 翻牌触发。
 
+/** 卡主题符号表（单一权威）。 */
+var CARD_THEME_SYMBOLS = {
+  'theme-math': '\u03A3', 'theme-lang': 'Aa', 'theme-history': '\u23F3',
+  'theme-code': '{ }', 'theme-write': '\u270E', 'theme-science': '\u269B',
+  'theme-review': '\u21BB', 'theme-default': '\u25C6'
+};
+
+/** 内容类别角标（单一权威）。 */
+var CARD_CORNER_LABELS = { study: '学习', exercise: '运动', work: '工作', life: '生活', other: '其他' };
+
+/** 重复类型标签（单一权威）。 */
+var CARD_REPEAT_LABELS = { none: '单次', daily: '每日', weekly: '每周', accumulation: '积累' };
+
+/** 卡类型展示标签（与 category 正交，单一权威）。 */
+var CARD_TYPE_LABELS = { standard: '标准卡', free: '自由卡', micro: '微型卡', goal: '目标卡' };
+
+/** 正式卡类型词表（严格小写，单一权威）。 */
+var CARD_TYPE_VALUES = ['standard', 'free', 'micro', 'goal'];
+
+/** 展示侧归一：仅严格四个正式值保留，其余一律 standard。 */
+function normalizeCardType(value) {
+  if (typeof value !== 'string') return 'standard';
+  for (var i = 0; i < CARD_TYPE_VALUES.length; i += 1) {
+    if (value === CARD_TYPE_VALUES[i]) return value;
+  }
+  return 'standard';
+}
+
+/** 标签映射仅来自静态表，绝不来自用户输入。 */
+function cardTypeLabel(value) {
+  var v = normalizeCardType(value);
+  return Object.prototype.hasOwnProperty.call(CARD_TYPE_LABELS, v)
+    ? CARD_TYPE_LABELS[v]
+    : '标准卡';
+}
+
+/** 主题匹配的纯文本串。 */
+function taskTextBlob(task) {
+  var t = task || {};
+  var tags = (t.tags || []).join(' ');
+  return ((t.category || '') + ' ' + tags + ' ' + (t.name || '') + ' ' + (t.description || '')).toLowerCase();
+}
+
+/** 按任务内容决定卡主题。 */
+function resolveTaskCardTheme(task) {
+  var blob = taskTextBlob(task);
+  if (/数学|高数|理工|几何|代数|math|calculus/.test(blob)) return 'theme-math';
+  if (/英语|语言|单词|托福|雅思|english|language|词汇/.test(blob)) return 'theme-lang';
+  if (/历史|记忆|档案|timeline|history|近代|古代/.test(blob)) return 'theme-history';
+  if (/编程|程序|代码|python|java|js|技术|terminal|dev|code/.test(blob)) return 'theme-code';
+  if (/写作|论文|文章|创作|write|输出|稿/.test(blob)) return 'theme-write';
+  if (/科学|物理|化学|生物|实验|science/.test(blob)) return 'theme-science';
+  if (task.repeat_type === 'daily' || task.repeat_type === 'weekly' || /复习|回顾|review/.test(blob)) return 'theme-review';
+  return 'theme-default';
+}
+
+/** 任务卡的状态 CSS 类。 */
+function getTaskCardStatusClass(task) {
+  if (task.completed) return 'status-completed';
+  if (task.in_discard_pile) return 'status-discarded';
+  if (task.is_unlocked === false || task.is_unlocked === 0) return 'status-blocked';
+  return 'status-active';
+}
+
+/** 给卡片操作按钮加上统一的 card-act-btn 类。 */
+function cardActButtons(html) {
+  return html.replace(/class="btn /g, 'class="btn card-act-btn ');
+}
+
+/** 语言类卡片背后的单词纹样。 */
+function buildLangPatternHtml() {
+  var words = ['verb', 'noun', 'the', 'and', 'word', 'tense', 'phrase', 'read', 'speak'];
+  return '<div class="task-card-pattern lang-pattern" aria-hidden="true">' +
+    words.map(function (w) { return '<span class="lang-word">' + w + '</span>'; }).join('') +
+    '</div>';
+}
+
 /**
  * 创建卡面渲染器。
  * @param {Object} deps 见文件头说明
  * @returns {{renderDrawnCard: Function, playCardFlyAnimation: Function}}
  */
-export function createCardRenderer(deps) {
+function createCardRenderer(deps) {
   var d = deps || {};
 
   var documentRef = d.documentRef || (typeof document !== 'undefined' ? document : null);
@@ -206,8 +283,132 @@ export function createCardRenderer(deps) {
     return wrap;
   }
 
+
+function playCardAnim(taskId, animClasses, ms) {
+  ms = ms || 650;
+  var classes = animClasses.split(/\s+/).filter(Boolean);
+  var el = document.querySelector('.task-card[data-task-id="' + taskId + '"]');
+  if (!el) return Promise.resolve();
+  classes.forEach(function (c) { el.classList.add(c); });
+  return new Promise(function (resolve) {
+    setTimeout(function () {
+      classes.forEach(function (c) { el.classList.remove(c); });
+      resolve();
+    }, ms);
+  });
+}
+
+async function flyCardToDiscard(cardEl) {
+  if (!cardEl) return;
+  var pile = document.getElementById('discardPile');
+  var flyLayer = document.getElementById('cardFlyLayer');
+  if (!pile || !flyLayer) return;
+
+  var cardRect = cardEl.getBoundingClientRect();
+  var pileRect = pile.getBoundingClientRect();
+
+  var flying = document.createElement('div');
+  flying.className = 'flying-card';
+  flying.style.left = cardRect.left + 'px';
+  flying.style.top = cardRect.top + 'px';
+  flying.style.width = cardRect.width + 'px';
+  flying.style.height = cardRect.height + 'px';
+  flying.style.opacity = '1';
+  flying.style.transition = 'none';
+  flyLayer.appendChild(flying);
+
+  cardEl.style.opacity = '0';
+
+  await new Promise(function (resolve) { requestAnimationFrame(resolve); });
+
+  var tx = pileRect.left + pileRect.width / 2 - cardRect.width / 2;
+  var ty = pileRect.top + pileRect.height / 2 - cardRect.height / 2;
+
+  flying.style.transition = 'all 0.7s cubic-bezier(0.4, 0, 0.2, 1)';
+  flying.style.left = tx + 'px';
+  flying.style.top = ty + 'px';
+  flying.style.transform = 'scale(0.6) rotate(8deg)';
+  flying.style.opacity = '0.35';
+  flying.style.filter = 'grayscale(0.6) brightness(0.7)';
+
+  await new Promise(function (resolve) { setTimeout(resolve, 720); });
+  flying.remove();
+}
+
+function buildTaskCardBodyHtml(task, opts) {
+  opts = opts || {};
+  var theme = resolveTaskCardTheme(task);
+  var sym = CARD_THEME_SYMBOLS[theme] || '\u25C6';
+  var corner = CARD_CORNER_LABELS[task.category] || '任务';
+  // 独立的卡类型角标（与上面的内容类别角标并存，互不替代）。
+  var cardType = cardTypeLabel(task.task_type);
+  var tags = (task.tags || []).map(function (x) {
+    return '<span class="badge bg-gold">' + escapeHtml(x) + '</span>';
+  }).join('');
+  var repeatLbl = CARD_REPEAT_LABELS[task.repeat_type] || '单次';
+  var mins = task.estimated_time || '?';
+  var priority = task.priority || '?';
+  var patternHtml = theme === 'theme-lang'
+    ? buildLangPatternHtml()
+    : '<div class="task-card-pattern" aria-hidden="true"><span>' + sym + '</span></div>';
+  return '<span class="task-card-ornament tl"></span><span class="task-card-ornament tr"></span>' +
+    '<span class="task-card-ornament bl"></span><span class="task-card-ornament br"></span>' +
+    patternHtml +
+    '<div class="task-card-header">' +
+    '<div class="task-card-header-main">' +
+    '<span class="task-card-corner">' + corner + '</span>' +
+    '<span class="task-card-corner" title="卡类型" style="color:var(--gold)">' + escapeHtml(cardType) + '</span>' +
+    (opts.statusHtml || '') +
+    '</div>' +
+    '<span class="task-card-mark" title="优先级">P' + priority + '</span>' +
+    '</div>' +
+    '<div class="task-card-body-zone">' +
+    '<div class="task-card-title">' + escapeHtml(task.name) + '</div>' +
+    '<div class="task-card-desc">' + escapeHtml((task.description || '').substring(0, opts.descLen || 100)) + '</div>' +
+    (opts.blockedNote || '') +
+    '<div class="task-card-meta">' +
+    '<span class="task-card-stat"><i class="fa-solid fa-clock"></i>' + mins + ' 分</span>' +
+    '<span class="task-card-stat stat-priority"><i class="fa-solid fa-star"></i>优先级 ' + priority + '</span>' +
+    (opts.showRepeat !== false ? '<span class="task-card-stat"><i class="fa-solid fa-repeat"></i>' + repeatLbl + '</span>' : '') +
+    '</div>' +
+    (tags ? '<div class="task-card-tags">' + tags + '</div>' : '') +
+    '</div>' +
+    (opts.actionsHtml ? '<div class="task-card-footer"><div class="task-card-actions card-actions">' +
+    cardActButtons(opts.actionsHtml) + '</div></div>' : '');
+}
+
+function buildTaskCardHtml(task, opts) {
+  var theme = resolveTaskCardTheme(task);
+  var status = getTaskCardStatusClass(task);
+  return '<div class="task-card card ' + theme + ' ' + status + '" data-task-id="' + task.id + '">' +
+    buildTaskCardBodyHtml(task, opts) + '</div>';
+}
   return {
     renderDrawnCard: renderDrawnCard,
-    playCardFlyAnimation: playCardFlyAnimation
+    playCardFlyAnimation: playCardFlyAnimation,
+    playCardAnim: playCardAnim,
+    flyCardToDiscard: flyCardToDiscard,
+    buildTaskCardBodyHtml: buildTaskCardBodyHtml,
+    buildTaskCardHtml: buildTaskCardHtml
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.SAL = window.SAL || {};
+  window.SAL.core = window.SAL.core || {};
+  window.SAL.core.cardRendererExports = {
+    CARD_THEME_SYMBOLS: CARD_THEME_SYMBOLS,
+    CARD_CORNER_LABELS: CARD_CORNER_LABELS,
+    CARD_REPEAT_LABELS: CARD_REPEAT_LABELS,
+    CARD_TYPE_LABELS: CARD_TYPE_LABELS,
+    CARD_TYPE_VALUES: CARD_TYPE_VALUES,
+    normalizeCardType: normalizeCardType,
+    cardTypeLabel: cardTypeLabel,
+    taskTextBlob: taskTextBlob,
+    resolveTaskCardTheme: resolveTaskCardTheme,
+    getTaskCardStatusClass: getTaskCardStatusClass,
+    cardActButtons: cardActButtons,
+    buildLangPatternHtml: buildLangPatternHtml,
+    createCardRenderer: createCardRenderer,
   };
 }

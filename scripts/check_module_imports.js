@@ -21,11 +21,15 @@
 //      在白名单里登记；新增未登记的业务实现 → 报错（防止单体重新膨胀）。
 //   ⑧ **应用级 / 页面级生命周期分级**：app-scoped 模块不得实现页面级
 //      `mount`/`unmount`；页面级模块的 `unmount` 不得清理 app-scoped 状态。
+//   ⑨ **#125 收缩门禁**：`app.js` 业务函数数 = 0、codeLines <= 300、
+//      totalLines <= 400；`src/index.html` 零 inline `on*` 业务属性；
+//      `--self-test-negative` 以纯内存变异证明各条规则真实生效（不写文件）。
 //
 // 用法
 // ----
-//   node scripts/check_module_imports.js          # 人类可读报告
-//   node scripts/check_module_imports.js --json   # 机器可读
+//   node scripts/check_module_imports.js                # 人类可读报告
+//   node scripts/check_module_imports.js --json         # 机器可读
+//   node scripts/check_module_imports.js --self-test-negative  # 负向门禁自检
 //
 // 退出码
 // ----
@@ -71,7 +75,11 @@ function listJsFiles(dir) {
   return out.sort();
 }
 
+const memoryOverlay = new Map();
+
 function read(file) {
+  const key = path.resolve(file);
+  if (memoryOverlay.has(key)) return memoryOverlay.get(key);
   return fs.readFileSync(file, 'utf8');
 }
 
@@ -455,52 +463,7 @@ function checkModulesHaveNoWritableGlobalState() {
 // 装配接口 / 兼容别名），可被 review 逐条质疑。
 
 const APP_JS_GLOBAL_WHITELIST = {
-  // --- 内联 handler 依赖的既有入口名（src/index.html 的 onclick=…）---
-  // ⚠️ 这三条是 **顶层函数声明**（classic script 语义 ⇒ 也是全局）。
-  'resetReplaceChain': '换卡链入口（classic 层既有全局名）',
-  'showReplaceReason': '换卡理由弹窗入口（classic 层既有全局名）',
-  'readAllowRepeatReplaced': '换卡允许重复读取（classic 层既有全局名）',
-  'doReplace': '换卡执行入口（classic 层既有全局名）',
-  'onerror': '全局错误兜底（window.onerror）',
-
-  // --- AR03-FE-G04（批次 C-3）：清理 **17** 条真失效白名单条目 ---
-  //
-  // 清理前的逐条验证（全仓库 grep，排除本白名单自身）：
-  //   __createFreeCardOwner / __createTasksOwner / __setAllTags /
-  //   __setAllTasks / __setFreeCardOwner / __setTasksOwner /
-  //   _getCurrentDrawnTask / _getMultiDrawResults /
-  //   _setCurrentDrawnTask / _setMultiDrawResults  → **0 命中**
-  //   __createTimerOwner / __setTimerOwner / __getTimerOwnerSync /
-  //   __getTasksOwnerSync / __getFreeCardOwnerSync    → 仅命中 **过时的测试断言**
-  //   renderDrawnCardResult                          → 仅命中 **注入形参**
-  //                                                    （modules/tasks/lifecycle.js 的 dep(...)）
-  //   __tasksOwner                                   → 仅命中 **装配根**
-  //                                                    （static/app.entry.js
-  //                                                     的只读 getter 写入）
-  //                                                    与一处只读探针
-  //                                                    （modules/tasks/index.js）
-  //
-  // ⇒ 它们都 **不是** app.js 的可写全局 ⇒ 登记它们只会让白名单腐化
-  //    （门禁的「条目已不存在」告警正是为此设计）。
-
-  // AR03-FE-G04（批次 C-4）：登记 3 条 **确实存在** 的可写全局 ---
-  //
-  // 这三条是 **真实存在** 的可写全局（不是「门禁误报」），此前未登记。
-  //
-  // FE-4 / #110（任务列表 owner 归位）：``renderTasks`` 的防重入锁已随实现
-  // 迁入 tasks owner 的闭包（``static/modules/tasks/index.js``）⇒ classic
-  // 层不再写 ``window._renderLock`` / ``window._renderPending``，两条白名单
-  // 条目同时删除（否则门禁会报「条目已不存在」）。
-
-  // --- FE-2 / #108（抽卡与自由卡收敛）：**删除** 1 条已腐化条目 ---
-  //
-  // `unifiedGachaEventDelivery` 迁移前是 app.js 里一个可被任意写入的全局对象。
-  // 收敛后投递统计（sent/failed/pending/lastError）**唯一** 归 gacha owner 的
-  // 闭包私有状态，app.js 只剩一个 **只读 getter**：
-  //     Object.defineProperty(window, 'unifiedGachaEventDelivery', { get: … })
-  // 该形态既不是 `window.X = …` 也不是顶层函数声明 ⇒ 门禁的 seen/declared
-  // 集合都收不到它，登记在此只会变成「条目已不存在」的腐化项。
-  // 语义没有丢：同名全局仍然可读，值来自 owner 的 getDeliverySnapshot()。
+  'onerror': '全局错误兜底（window.onerror）'
 };
 
 //: 白名单里的全局必须是 **纯 facade / 窄 setter / 只读 getter**，
@@ -657,8 +620,167 @@ function checkAppScopedLifecycleContract() {
 }
 
 // ---------------------------------------------------------------------------
+// 规则 ⑨（#125）：app.js 业务收敛 + index.html 零 inline on* 业务属性
+// ---------------------------------------------------------------------------
+
+const APP_JS_MAX_CODE_LINES = 300;
+const APP_JS_MAX_TOTAL_LINES = 400;
+const INLINE_HANDLER_RE = /\son(click|change|input|keydown|keyup|submit)\s*=\s*["']/i;
+
+function countCodeLines(source) {
+  const lines = source.split(/\r?\n/);
+  let code = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) continue;
+    code += 1;
+  }
+  return { codeLines: code, totalLines: lines.length };
+}
+
+function topLevelFunctionNames(source) {
+  const names = new Set();
+  const re = /^[ \t]*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/gm;
+  let m;
+  while ((m = re.exec(source)) !== null) names.add(m[1]);
+  return names;
+}
+
+const APP_JS_APPROVED_FACADES = new Set(APP_DELEGATED_HELPERS);
+
+function checkAppContraction() {
+  if (fs.existsSync(APP_JS)) {
+    const source = read(APP_JS);
+    const metrics = countCodeLines(source);
+    if (metrics.codeLines > APP_JS_MAX_CODE_LINES) {
+      fail(
+        'app-contraction',
+        'static/app.js',
+        '代码行数 ' + metrics.codeLines + ' > ' + APP_JS_MAX_CODE_LINES
+      );
+    }
+    if (metrics.totalLines > APP_JS_MAX_TOTAL_LINES) {
+      fail(
+        'app-contraction',
+        'static/app.js',
+        '总行数 ' + metrics.totalLines + ' > ' + APP_JS_MAX_TOTAL_LINES
+      );
+    }
+    const businessFns = Array.from(topLevelFunctionNames(source)).filter(
+      (name) => !APP_JS_APPROVED_FACADES.has(name)
+    );
+    if (businessFns.length > 0) {
+      fail(
+        'app-contraction',
+        'static/app.js',
+        '存在 ' + businessFns.length + ' 个业务顶层函数（必须为 0）：' + businessFns.join(', ')
+      );
+    }
+  }
+
+  const indexHtml = path.join(PROJECT_ROOT, 'src', 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    const source = read(indexHtml);
+    const re = new RegExp(INLINE_HANDLER_RE.source, 'gi');
+    let m;
+    while ((m = re.exec(source)) !== null) {
+      const lineNo = source.slice(0, m.index).split(/\r?\n/).length;
+      fail(
+        'inline-handlers',
+        'src/index.html',
+        'inline 业务事件属性 on' + m[1].toLowerCase() + '= (L' + lineNo + ')'
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// --self-test-negative：纯内存变异负向门禁（绝不写文件）
+// ---------------------------------------------------------------------------
+
+function runNegativeSelfTest() {
+  const cases = [
+    {
+      rule: 'cross-module',
+      label: 'forbidden cross-module internal import',
+      overlay: [
+        path.join(MODULES_DIR, 'tasks', 'presentation.js'),
+        "import { secret } from '../gacha/card-renderer.js';\n"
+      ]
+    },
+    {
+      rule: 'core-no-backdep',
+      label: 'core -> modules reverse dependency',
+      overlay: [
+        path.join(CORE_DIR, 'router.js'),
+        "import { x } from '../modules/tasks/index.js';\n"
+      ]
+    },
+    {
+      rule: 'state-ownership',
+      label: 'writable window.__x = in modules/*',
+      overlay: [
+        path.join(MODULES_DIR, 'timer', 'index.js'),
+        'window.__x = 1;\n'
+      ]
+    },
+    {
+      rule: 'app-contraction',
+      label: 'business function in static/app.js',
+      overlay: [
+        APP_JS,
+        read(APP_JS) + '\nfunction businessInjected() { return 1; }\n'
+      ]
+    },
+    {
+      rule: 'inline-handlers',
+      label: 'inline onclick attribute in src/index.html',
+      overlay: [
+        path.join(PROJECT_ROOT, 'src', 'index.html'),
+        read(path.join(PROJECT_ROOT, 'src', 'index.html')).replace(
+          '</body>',
+          '<button onclick="businessInjected()">x</button>\n</body>'
+        )
+      ]
+    }
+  ];
+
+  const results = [];
+  let allDetected = true;
+  for (const item of cases) {
+    memoryOverlay.clear();
+    violations.length = 0;
+    memoryOverlay.set(path.resolve(item.overlay[0]), item.overlay[1]);
+    checkNoCrossModuleInternalImports();
+    checkCoreDoesNotDependOnModules();
+    checkModulesHaveNoWritableGlobalState();
+    checkAppContraction();
+    const hits = violations.filter((v) => v.rule === item.rule);
+    const ok = hits.length > 0;
+    if (!ok) allDetected = false;
+    results.push({ label: item.label, rule: item.rule, detected: ok, hits: hits.length });
+  }
+  memoryOverlay.clear();
+  violations.length = 0;
+
+  const payload = { ok: allDetected, cases: results };
+  if (process.argv.includes('--json')) {
+    process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+  } else {
+    console.log('[check_module_imports] --self-test-negative: ' +
+      (allDetected ? '通过' : '失败') + '（' + results.length + ' 个负向样本）');
+    for (const r of results) {
+      console.log('  ' + (r.detected ? 'PASS' : 'FAIL') + ' [' + r.rule + '] ' + r.label);
+    }
+  }
+  process.exit(allDetected ? 0 : 1);
+}
+
+// ---------------------------------------------------------------------------
 // 运行
 // ---------------------------------------------------------------------------
+
+if (process.argv.includes('--self-test-negative')) runNegativeSelfTest();
 
 checkFeatureModuleContract();
 checkNoCrossModuleInternalImports();
@@ -669,6 +791,7 @@ checkNoCircularModuleImports();
 checkModulesHaveNoWritableGlobalState();
 checkAppJsGlobalWhitelist();
 checkAppScopedLifecycleContract();
+checkAppContraction();
 
 const moduleNames = featureModuleDirs().map((d) => path.basename(d));
 

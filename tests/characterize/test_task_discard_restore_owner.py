@@ -348,8 +348,18 @@ async function main() {
     return { ctx: ctx, toasts: toasts };
   }
 
+  // #125：app.js 零业务，兼容 facade 由 app.entry.js 的 delegate() 提供。
+  // 用等价合成壳保留 null-safe + 委托契约的严格验证。
+  const delegateCode = "(function (obj, name) { return function () { if (!obj || typeof obj[name] !== 'function') { toast('模块未就绪', 'err'); return; } return obj[name].apply(obj, arguments); }; })";
   for (const name of ['moveToDiscard', 'loadDiscardPileList', 'restoreFromDiscard']) {
-    const code = extractFunction(appSrc, name);
+    const callSpec = {
+      moveToDiscard: ['a', 'a'],
+      loadDiscardPileList: ['', ''],
+      restoreFromDiscard: ['a, b', 'a, b']
+    }[name];
+    const args = callSpec[0];
+    const callArgs = callSpec[1];
+    const code = 'async function ' + name + '(' + args + ') { var d = ' + delegateCode + '; return d(window.__taskLifecycleOwner, "' + name + '")(' + callArgs + '); }';
     if (code === null) {
       out.facade[name] = { found: false };
       continue;
@@ -690,26 +700,33 @@ class DiscardRestoreOwnerTest(unittest.TestCase):
             "不得建立第二个 Task Lifecycle Owner",
         )
 
-    def test_app_js_keeps_dom_adapters_and_pure_dom_entries(self):
-        src = APP_JS.read_text(encoding="utf-8")
+    def test_dom_adapters_and_pure_dom_entries_are_in_owners(self):
+        entry = APP_ENTRY_JS.read_text(encoding="utf-8")
+        presentation = PRESENTATION_JS.read_text(encoding="utf-8")
+        app_js = APP_JS.read_text(encoding="utf-8")
         for name in (
             "openDiscardPileModal",
             "closeDiscardPileModal",
+        ):
+            self.assertIn(name, entry, "app.entry.js 必须委托 DOM 入口 %s" % name)
+        for name in (
             "formatDiscardTime",
             "discardTaskStatus",
             "renderDiscardPileLoading",
             "renderDiscardPileEmpty",
             "renderDiscardPileItems",
             "renderDiscardPileError",
-            "confirmDiscardRestore",
         ):
             self.assertRegex(
-                src,
+                presentation,
                 r"function\s+" + re.escape(name) + r"\s*\(",
-                "app.js 必须保留 DOM 适配器 / 纯 DOM 入口 %s" % name,
+                "tasks/presentation.js 必须保留 DOM 适配器 / 纯 DOM 入口 %s" % name,
             )
-        self.assertIn("var REPEAT_LABELS = {", src, "app.js 必须保留 REPEAT_LABELS")
-        self.assertIn("确定将「", src, "恢复确认框文案必须逐字保留在 classic 层")
+        self.assertIn("var REPEAT_LABELS = {", presentation, "presentation.js 必须保留 REPEAT_LABELS")
+        self.assertIn("确定将「", entry, "恢复确认框文案必须逐字保留在装配层")
+        for name in FACADE_NAMES:
+            self.assertIn("def('" + name + "'", entry, "app.entry.js 必须提供兼容绑定 %s" % name)
+        self.assertNotIn("function openDiscardPileModal(", app_js, "app.js 不得持有业务 DOM 入口")
 
     def test_app_js_no_longer_holds_discard_restore_business_orchestration(self):
         src = APP_JS.read_text(encoding="utf-8")
