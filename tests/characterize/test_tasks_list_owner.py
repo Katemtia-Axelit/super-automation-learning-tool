@@ -31,9 +31,21 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from sandbox_env import available_port, materialize, seed
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATIC_ROOT = PROJECT_ROOT / "static"
@@ -240,6 +252,126 @@ class TasksListOwnerContractTests(unittest.TestCase):
                 self.tasks_js,
                 "投影必须显式处理嵌套容器 %s" % field,
             )
+
+
+_DUAL_FLASK_PROBE = r"""
+import json, sys
+from pathlib import Path
+root = Path.cwd(); sys.path.insert(0, str(root))
+from server.app import create_app
+import server.backend_api as legacy
+cfg = json.loads((root / 'config' / 'config.json').read_text(encoding='utf-8'))
+def make_app():
+    c = dict(cfg)
+    c['_project_root'] = str(root)
+    c['_static_dir'] = str(root / 'static')
+    c['_db_path'] = str(root / 'data' / 'synthetic.sqlite3')
+    c['_notes_dir'] = str(root / 'vault')
+    c['_config_path'] = str(root / 'config' / 'config.json')
+    return create_app(c)
+out = {}
+for name, app in [('factory', make_app()), ('legacy', legacy.app)]:
+    cl = app.test_client()
+    r1 = cl.post('/api/tags', json={'name': 'ALPHA'})
+    r2 = cl.post('/api/tags', json={'name': 'BETA'})
+    r = cl.post('/api/tasks', json={'name': 'T', 'category': 'study', 'estimated_time': 20,
+                                    'tags': ['ALPHA', 'BETA']})
+    tid = r.get_json()['id']
+    out[name + '_tag_post_status'] = [r1.status_code, r2.status_code]
+    out[name + '_task_create_status'] = r.status_code
+    out[name + '_list'] = sorted(next(t for t in cl.get('/api/tasks?unlocked_only=false').get_json()
+                                    if t['id'] == tid).get('tags') or [])
+    out[name + '_detail'] = sorted(cl.get('/api/tasks/%d' % tid).get_json().get('tags') or [])
+    pools = cl.get('/api/gacha/pools/detail').get_json()
+    found = [t for p in pools.values() for t in p.get('tasks', []) if t['id'] == tid]
+    out[name + '_pools'] = sorted(found[0].get('tags') or []) if found else None
+    dr = cl.post('/api/gacha/draw', json={'pool': 'tomato', 'preferred_tag': 'ALPHA'})
+    out[name + '_draw_status'] = dr.status_code
+    out[name + '_draw_tags'] = sorted((dr.get_json().get('task') or {}).get('tags') or []) \
+        if dr.status_code == 200 else None
+    out[name + '_prerequisite_ids'] = cl.get('/api/tasks/%d' % tid).get_json().get('prerequisite_ids')
+print('PROBE_JSON=' + json.dumps(out))
+"""
+
+
+def _strip_sql_comments(source: str) -> str:
+    import io
+    import tokenize
+    out = []
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type in (tokenize.COMMENT, tokenize.STRING):
+            continue
+        out.append(tok.string)
+    return " ".join(out)
+
+
+class CanonicalTagReadContractTests(unittest.TestCase):
+    """#110：tasks_bp / gacha_bp 共用 tags_service → tags_repo，双 Flask 入口一致。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.probe = cls._run_probe()
+
+    @staticmethod
+    def _run_probe() -> dict:
+        with tempfile.TemporaryDirectory(prefix="lt_tags_") as temp:
+            root = materialize(Path(temp) / "sandbox", available_port())
+            seed(root)
+            runner = root / "_tags_probe.py"
+            runner.write_text(_DUAL_FLASK_PROBE, encoding="utf-8")
+            env = {
+                k: v for k, v in os.environ.items()
+                if (
+                    "API_KEY" not in k.upper()
+                    and "TOKEN" not in k.upper()
+                    and "SECRET" not in k.upper()
+                    and k.upper() not in ("PYTHONPATH", "PYTHONHOME")
+                )
+            }
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            proc = subprocess.run(
+                [sys.executable, "-I", str(runner)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                raise AssertionError(f"probe 退出码非0: {proc.stderr[-3000:]}")
+            lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("PROBE_JSON=")]
+            if len(lines) != 1:
+                raise AssertionError(f"未捕获 PROBE_JSON: {proc.stdout[-3000:]}")
+            return json.loads(lines[0][len("PROBE_JSON="):])
+
+    def test_single_sql_authority_in_service_and_repo(self):
+        tasks_bp = _read(PROJECT_ROOT / "server" / "blueprints" / "tasks_bp.py")
+        gacha_bp = _read(PROJECT_ROOT / "server" / "blueprints" / "gacha_bp.py")
+        tags_service = _read(PROJECT_ROOT / "server" / "services" / "tags.py")
+        self.assertIn("from server.services import tags as tags_service", tasks_bp)
+        self.assertIn("from server.services import tags as tags_service", gacha_bp)
+        self.assertIn("tags_service.attach_task_tags(conn, tasks)", tasks_bp)
+        self.assertIn("tags_service.attach_task_tags(conn, tasks)", gacha_bp)
+        self.assertNotIn("task_tags JOIN tags", tasks_bp)
+        self.assertNotIn("task_tags tt JOIN tags", gacha_bp)
+        self.assertIn("tags_repo.get_all_tags_for_tasks", tags_service)
+        self.assertNotIn("SELECT", _strip_sql_comments(tags_service))
+
+    def test_dual_flask_entry_reads_share_canonical_tags(self):
+        p = self.probe
+        for entry in ("factory", "legacy"):
+            self.assertEqual(p[entry + "_task_create_status"], 201, p)
+            self.assertEqual(p[entry + "_list"], ["ALPHA", "BETA"], p)
+            self.assertEqual(p[entry + "_detail"], ["ALPHA", "BETA"], p)
+            self.assertEqual(p[entry + "_pools"], ["ALPHA", "BETA"], p)
+            self.assertEqual(p[entry + "_draw_status"], 200, p)
+            self.assertEqual(p[entry + "_draw_tags"], ["ALPHA", "BETA"], p)
+            self.assertEqual(p[entry + "_prerequisite_ids"], [], p)
+        for key in ("list", "detail", "pools", "draw_tags", "prerequisite_ids"):
+            self.assertEqual(p["factory_" + key], p["legacy_" + key], p)
 
 
 if __name__ == "__main__":

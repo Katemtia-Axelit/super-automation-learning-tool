@@ -19,14 +19,38 @@ from server.repositories.db import service_transaction
 __all__ = [
     "assign_tags",
     "assign_tags_action",
+    "attach_task_tags",
     "create_tag",
     "create_tag_action",
     "delete_tag",
     "delete_tag_action",
+    "get_task_tags",
     "list_tags",
     "list_tags_action",
     "replace_task_tags",
 ]
+
+
+def attach_task_tags(conn, tasks: Sequence[Dict[str, Any]]) -> Sequence[Dict[str, Any]]:
+    """为一批任务字典附加 ``tags``（标签名数组）。
+
+    #110：``tasks_bp`` 与 ``gacha_bp`` 的 **唯一** 任务标签读取入口。
+    SQL 归 ``server.repositories.tags_repo.get_all_tags_for_tasks``，
+    本层只做按名排序（保持原 ``ORDER BY tt.task_id, t.name`` 语义），
+    不写裸 SQL。
+    """
+    if not tasks:
+        return tasks
+    task_ids = [task["id"] for task in tasks if "id" in task]
+    tag_map = tags_repo.get_all_tags_for_tasks(conn, task_ids)
+    for task in tasks:
+        task["tags"] = sorted(tag_map.get(task.get("id"), []))
+    return tasks
+
+
+def get_task_tags(conn, task_id: int) -> List[str]:
+    """取单个任务的标签名列表（委派给 tags_repo，零 SQL）。"""
+    return tags_repo.get_task_tags(conn, task_id)
 
 
 def list_tags(conn) -> List[Dict[str, Any]]:
