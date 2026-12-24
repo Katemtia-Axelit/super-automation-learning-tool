@@ -27,6 +27,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from server.repositories import task_repo
 from server.repositories.db import service_transaction
+from server.services import tags as tags_service
 
 __all__ = [
     "ACCEPTED_TASK_TYPES",
@@ -489,17 +490,23 @@ def get_dependents_action(task_id: int) -> Optional[List[Dict[str, Any]]]:
 def create_task_action(
     data: Dict[str, Any],
 ) -> Tuple[Optional[int], Optional[str]]:
-    """创建任务（自持事务）。"""
+    """创建任务（自持事务，标签与任务同一事务写入）。"""
     with service_transaction() as conn:
-        return create_task(conn, data)
+        task_id, error = create_task(conn, data)
+        if error is None and task_id is not None and "tags" in data:
+            tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
+        return task_id, error
 
 
 def update_task_action(
     task_id: int, data: Dict[str, Any]
 ) -> Tuple[str, Optional[str]]:
-    """更新任务（自持事务）。"""
+    """更新任务（自持事务，标签与任务同一事务写入）。"""
     with service_transaction() as conn:
-        return update_task(conn, task_id, data)
+        result, error = update_task(conn, task_id, data)
+        if result == "updated" and "tags" in data:
+            tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
+        return result, error
 
 
 def delete_task_action(task_id: int) -> bool:

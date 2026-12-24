@@ -1,46 +1,17 @@
-"""server.config — central configuration loader.
+"""server.config - thin re-export of the single configuration owner.
 
-Mirrors the original `load_config()` in `backend_api.py` so existing
-behaviour is preserved (config file at `config/config.json`; fall-back
-defaults baked in).
+BE-6（#117）：配置的唯一实现是 :mod:`server.app.config`。本模块此前另持
+一份加载器（``DEFAULT_CONFIG`` + ``load_config``），与 ``server.app.config``
+构成双事实源，两个入口的默认值可能分叉。现在这里只做再导出，保留历史
+导入路径 ``from server.config import load_config`` 的兼容性。
 """
 from __future__ import annotations
 
-import json
-import os
-from typing import Any, Dict, Optional
+from server.app.config import (  # noqa: F401
+    DEFAULT_CONFIG,
+    PROJECT_ROOT,
+    config_path,
+    load_config,
+)
 
-DEFAULT_CONFIG: Dict[str, Any] = {
-    "server": {"port": 5000, "host": "0.0.0.0", "debug": True},
-    "obsidian": {
-        "vault_path": "src/notes/vault",
-        "notes_directory": "src/notes/vault",
-    },
-    "api": {"openai_api_key": "", "claude_api_key": ""},
-    "database": {"task_db_path": "data/task_publisher.db"},
-}
-
-
-def _config_path() -> str:
-    # server/ is one level under project root
-    return os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "config",
-        "config.json",
-    )
-
-
-def load_config(override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Load project config from disk; merge any caller-provided overrides.
-
-    Returns a deep-merged dict (top-level keys replaced, not deep-merged, to
-    keep behaviour identical to the legacy loader).
-    """
-    cfg = dict(DEFAULT_CONFIG)
-    p = _config_path()
-    if os.path.exists(p):
-        with open(p, "r", encoding="utf-8") as f:
-            cfg.update(json.load(f))
-    if override:
-        cfg.update(override)
-    return cfg
+__all__ = ["DEFAULT_CONFIG", "PROJECT_ROOT", "config_path", "load_config"]

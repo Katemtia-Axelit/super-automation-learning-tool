@@ -25,6 +25,7 @@ __all__ = [
     "delete_tag_action",
     "list_tags",
     "list_tags_action",
+    "replace_task_tags",
 ]
 
 
@@ -113,6 +114,37 @@ def assign_tags(
                 (task_id, tag_id),
             )
     return {"assigned": len(task_ids)}, None
+
+
+def replace_task_tags(conn, task_id: int, tag_names: Sequence[Any]) -> List[int]:
+    """把单个任务的标签关联 **整体替换** 为 ``tag_names``（调用方持事务）。
+
+    这是任务写入路径（``POST/PUT /api/tasks``）的唯一标签写入 entry：
+    ``tasks`` service 在同一事务里调用它，标签的 SQL owner 仍是
+    :mod:`server.repositories.tags_repo`（本函数不写裸 SQL）。
+
+    语义与 ``assign_tags`` 的批量分支逐条一致：名字先 strip、空串跳过、
+    先查后插（``INSERT OR IGNORE`` + ``SELECT``）、先删关联再插。
+
+    返回写入的 tag id 列表。
+    """
+    names: List[str] = []
+    for raw_name in tag_names or []:
+        name = (raw_name or "").strip() if isinstance(raw_name, str) else ""
+        if name:
+            names.append(name)
+
+    tags_repo.unlink_task_tags(conn, task_id)
+    tag_ids: List[int] = []
+    for name in names:
+        tag_id = tags_repo.find_tag_by_name(conn, name)
+        if tag_id is None:
+            tag_id = tags_repo.create_tag(conn, name)
+        else:
+            tag_id = tag_id["id"]
+        tags_repo.link_task_tags(conn, task_id, [tag_id])
+        tag_ids.append(tag_id)
+    return tag_ids
 
 
 # ---------------------------------------------------------------------------

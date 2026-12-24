@@ -26,6 +26,7 @@ import sqlite3
 from flask import Blueprint, current_app, jsonify, request
 
 from server.extensions import make_request_conn
+from server.services import tags as tags_service
 from server.services import tasks as tasks_service
 
 
@@ -285,6 +286,9 @@ def create_task():
         )
         task_id = cur.lastrowid
         _sync_dependency_edges(conn, task_id, prereq_ids)
+        # #110：提交的 tags 与任务在同一连接/事务内写入（唯一标签 owner）。
+        if "tags" in data:
+            tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
         conn.commit()
         return jsonify({"id": task_id, "message": "Task created successfully"}), 201
     finally:
@@ -351,13 +355,17 @@ def update_task(task_id):
             vals.append(json.dumps(new_prereqs))
             sets.append("is_unlocked=?")
             vals.append(is_unlocked)
-        if not sets:
+        if not sets and "tags" not in data:
             return jsonify({"message": "No fields to update"})
-        sets.append("updated_at=CURRENT_TIMESTAMP")
-        vals.append(task_id)
-        cur.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
+        if sets:
+            sets.append("updated_at=CURRENT_TIMESTAMP")
+            vals.append(task_id)
+            cur.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", vals)
         if new_prereqs is not None:
             _sync_dependency_edges(conn, task_id, new_prereqs)
+        # #110：提交的 tags 与任务在同一连接/事务内写入（唯一标签 owner）。
+        if "tags" in data:
+            tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
         conn.commit()
         return jsonify({"message": "Task updated successfully"})
     finally:

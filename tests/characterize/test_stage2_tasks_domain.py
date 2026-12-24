@@ -413,6 +413,83 @@ with write_connection() as conn:
     out["nonrecurring_stays_in_pile"] = bool(row["in_discard_pile"])
     out["nonrecurring_stays_completed"] = bool(row["completed"])
 
+# ---- 11. 任务写入形状：DELETE / completion / update / #63 ---------------
+# 这一段是 **行为锚点**：迁移前后必须逐条相同（含已知缺陷 #63/#95）。
+def _fresh(name):
+    r = client.post("/api/tasks", json={"name": name, "category": "study"})
+    return r.get_json(force=True)["id"]
+
+# (a) 未被引用的任务：DELETE 成功，且确实消失
+plain_id = _fresh("DEL_PLAIN")
+r = client.delete("/api/tasks/%d" % plain_id)
+out["delete_plain_status"] = r.status_code
+out["delete_plain_body"] = r.get_json(force=True)
+out["delete_plain_gone"] = client.get("/api/tasks/%d" % plain_id).status_code == 404
+
+# (b) 被 timer_sessions 引用的任务：当前 500（#95 现状，迁移中不得改变）
+ref_id = _fresh("DEL_REFERENCED")
+with write_connection() as conn:
+    conn.execute(
+        "INSERT INTO timer_sessions (task_id, started_at) VALUES (?, ?)",
+        (ref_id, "2026-01-01T00:00:00"),
+    )
+r = client.delete("/api/tasks/%d" % ref_id)
+out["delete_referenced_status"] = r.status_code
+out["delete_referenced_still_there"] = (
+    client.get("/api/tasks/%d" % ref_id).status_code == 200
+)
+
+# (c) #63：不存在的 /api/tasks/21 上三种裸 id 方法
+out["issue63_get_status"] = client.get("/api/tasks/21").status_code
+out["issue63_put_status"] = client.put("/api/tasks/21", json={"name": "x"}).status_code
+out["issue63_delete_status"] = client.delete("/api/tasks/21").status_code
+
+# (d) completion：响应形状 + 重复完成
+comp_id = _fresh("COMPLETE_ME")
+r = client.post("/api/tasks/%d/complete" % comp_id)
+out["complete_status"] = r.status_code
+out["complete_body_keys"] = sorted(r.get_json(force=True).keys())
+out["complete_again_status"] = client.post(
+    "/api/tasks/%d/complete" % comp_id
+).status_code
+
+# (e) update 正常路径
+upd_id = _fresh("UPDATE_ME")
+out["update_status"] = client.put(
+    "/api/tasks/%d" % upd_id, json={"name": "UPDATED", "priority": 9}
+).status_code
+out["update_name"] = client.get("/api/tasks/%d" % upd_id).get_json(force=True)["name"]
+
+# (f) #110：tags 随任务写入同一事务，随后 list/detail/owner 读回一致
+tag_id = _fresh("TAG_WRITE")
+r = client.put("/api/tasks/%d" % tag_id, json={"tags": ["ALPHA", "BETA"]})
+out["tag_put_status"] = r.status_code
+detail = client.get("/api/tasks/%d" % tag_id).get_json(force=True)
+out["tag_detail"] = sorted(detail.get("tags") or [])
+listed = client.get("/api/tasks?unlocked_only=false").get_json(force=True)
+out["tag_list"] = sorted(
+    next((t.get("tags") or [] for t in listed if t["id"] == tag_id), [])
+)
+r = client.put("/api/tasks/%d" % tag_id, json={"tags": ["GAMMA"]})
+out["tag_replace_status"] = r.status_code
+out["tag_replace_detail"] = sorted(
+    client.get("/api/tasks/%d" % tag_id).get_json(force=True).get("tags") or []
+)
+# 只提交 tags 也是有效更新（此前会回「No fields to update」）
+r = client.put("/api/tasks/%d" % tag_id, json={"tags": []})
+out["tag_clear_status"] = r.status_code
+out["tag_clear_detail"] = client.get("/api/tasks/%d" % tag_id).get_json(force=True).get("tags")
+# 未提交 tags 的更新不得清空既有标签
+client.put("/api/tasks/%d" % tag_id, json={"tags": ["DELTA"]})
+client.put("/api/tasks/%d" % tag_id, json={"priority": 3})
+out["tag_preserved_on_plain_update"] = sorted(
+    client.get("/api/tasks/%d" % tag_id).get_json(force=True).get("tags") or []
+)
+out["tag_names_registry"] = sorted(
+    t["name"] for t in client.get("/api/tags").get_json(force=True)
+    if t["name"] in ("ALPHA", "BETA", "GAMMA", "DELTA")
+)
+
 print("PROBE_JSON=" + json.dumps(out))
 '''
 
@@ -526,6 +603,63 @@ class TaskDomainBehaviorTests(unittest.TestCase):
         )
         self.assertTrue(p["nonrecurring_stays_in_pile"], p)
         self.assertTrue(p["nonrecurring_stays_completed"], p)
+
+    # -- 任务写入锚点（#116：迁移前后必须逐条相同，含已知缺陷） ----------
+    def test_delete_unreferenced_task_succeeds(self):
+        p = self.PROBE
+        self.assertEqual(p["delete_plain_status"], 200, p)
+        self.assertTrue(p["delete_plain_gone"], p)
+
+    def test_delete_referenced_task_keeps_known_500(self):
+        """#95 现状：被 timer_sessions 引用时 DELETE 500 且任务仍在。
+
+        本包是 **迁移**，不是修复 ⇒ 行为必须与迁移前逐条相同。
+        """
+        p = self.PROBE
+        self.assertEqual(p["delete_referenced_status"], 500, p)
+        self.assertTrue(p["delete_referenced_still_there"], p)
+
+    def test_issue63_bare_id_responses_unchanged(self):
+        """#63 现状：/api/tasks/21 上 GET/PUT/DELETE 均 404（无 500）。"""
+        p = self.PROBE
+        self.assertEqual(p["issue63_get_status"], 404, p)
+        self.assertEqual(p["issue63_put_status"], 404, p)
+        self.assertEqual(p["issue63_delete_status"], 404, p)
+
+    def test_completion_response_shape_and_idempotence(self):
+        p = self.PROBE
+        self.assertEqual(p["complete_status"], 200, p)
+        self.assertEqual(
+            p["complete_body_keys"], ["message", "unlocked_tasks"], p
+        )
+        self.assertEqual(p["complete_again_status"], 200, p)
+
+    def test_update_task_writes_fields(self):
+        p = self.PROBE
+        self.assertEqual(p["update_status"], 200, p)
+        self.assertEqual(p["update_name"], "UPDATED", p)
+
+    # -- #110：标签随任务写入同一事务，读取端一致 -------------------------
+    def test_task_update_persists_tags(self):
+        p = self.PROBE
+        self.assertEqual(p["tag_put_status"], 200, p)
+        self.assertEqual(p["tag_detail"], ["ALPHA", "BETA"], p)
+        self.assertEqual(p["tag_list"], ["ALPHA", "BETA"], p)
+
+    def test_task_update_replaces_and_clears_tags(self):
+        p = self.PROBE
+        self.assertEqual(p["tag_replace_status"], 200, p)
+        self.assertEqual(p["tag_replace_detail"], ["GAMMA"], p)
+        # 只提交 tags 也是有效更新，而不是「No fields to update」
+        self.assertEqual(p["tag_clear_status"], 200, p)
+        self.assertEqual(p["tag_clear_detail"], [], p)
+
+    def test_plain_update_keeps_existing_tags(self):
+        p = self.PROBE
+        self.assertEqual(p["tag_preserved_on_plain_update"], ["DELTA"], p)
+        self.assertEqual(
+            p["tag_names_registry"], ["ALPHA", "BETA", "DELTA", "GAMMA"], p
+        )
 
 
 if __name__ == "__main__":

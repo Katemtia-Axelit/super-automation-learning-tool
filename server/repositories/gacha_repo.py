@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from server.repositories import tags_repo
+
 __all__ = [
     "get_all_tags_for_tasks",
     "get_task_tags",
@@ -29,16 +31,18 @@ __all__ = [
 ]
 
 
+# 标签读取的唯一 SQL owner 是 :mod:`server.repositories.tags_repo`。
+# 本模块只保留同名薄转发（历史导入路径 ``gacha_repo.get_task_tags`` 仍可用），
+# 绝不 import legacy 单体 ``server.backend_api``。
+
 def get_all_tags_for_tasks(conn, task_ids: List[int]) -> Dict[int, List[str]]:
     """批量取任务标签（``{task_id: [tag_name, ...]}``）。"""
-    from server.backend_api import get_all_tags_for_tasks as _impl
-    return _impl(conn, task_ids)
+    return tags_repo.get_all_tags_for_tasks(conn, task_ids)
 
 
 def get_task_tags(conn, task_id: int) -> List[str]:
     """取单个任务的标签名列表。"""
-    from server.backend_api import get_task_tags as _impl
-    return _impl(conn, task_id)
+    return tags_repo.get_task_tags(conn, task_id)
 
 
 def insert_rejection_log(

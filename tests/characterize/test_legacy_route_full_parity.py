@@ -116,6 +116,8 @@ out = []
 def hit(method, path, body=None):
     if method == "GET":
         r = client.get(path)
+    elif method == "DELETE":
+        r = client.delete(path)
     else:
         r = client.post(path, json=body)
     try:
@@ -145,6 +147,11 @@ hit("POST", "/api/tags/batch", {"task_ids": [1], "tags": ["btag", "btag2"]})
 hit("POST", "/api/tags/batch", {"task_ids": [], "tags": []})
 hit("GET", "/api/tags")
 hit("DELETE", "/api/tags/999")
+
+# ---- tasks: DELETE（真实方法，不再用 POST 伪装）---------------------------
+hit("POST", "/api/tasks", {"name": "parity-deletable", "category": "study"})
+hit("DELETE", "/api/tasks/999999")
+hit("DELETE", "/api/tags/1")
 
 # ---- schedule --------------------------------------------------------------
 hit("GET", "/api/schedule/slots")
@@ -204,13 +211,24 @@ hit("POST", "/api/timer/complete", {"session_id": 999})
 hit("POST", "/api/timer/complete", {})
 hit("GET", "/api/timer/active")
 
+# ---- task-feedback：确定性 actual_minutes 回显 -----------------------------
+# 提交的 actual_minutes 必须 **原值** 出现在两个入口的响应里（不归一化）。
+hit("POST", "/api/task-feedback", {
+    "task_id": 1, "event_type": "finish_early", "reason_category": "other",
+    "planned_minutes": 30, "actual_minutes": 17, "completion_status": "completed",
+})
+hit("GET", "/api/task-feedback?task_id=1")
+
 # ---- index / agent-policy ---------------------------------------------------
 hit("GET", "/")
 hit("GET", "/api/agent-policy/status")
 
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_VOLATILE = ("paused_seconds", "actual_minutes", "started_at", "elapsed_seconds",
+# `actual_minutes` **不再**归一化：它由调用方提交的原值逐字回显
+# （`timer_repo.mark_completed` 原样写入），因此必须可被逐字比较。
+# 只有真正的时钟派生字段（开始/结束时间、耗时、剩余、暂停秒数）才归一化。
+_VOLATILE = ("paused_seconds", "started_at", "elapsed_seconds",
              "remaining_seconds")
 
 def normalize(value):
@@ -406,9 +424,11 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
     def test_dual_entry_behaviour_is_equal(self):
         """两个入口对同一请求序列给出 **相同** 的 (status, json)。
 
-        比较前把时间戳/日期与计时器易变数值归一化；请求序列覆盖
-        knowledge / tags / schedule / state / feedback / timer /
-        index / agent-policy，全部在合成根内跑，不触碰生产数据。
+        比较前只归一化时间戳/日期与真正的时钟派生字段；``actual_minutes``
+        是调用方提交的原值，必须逐字相等。请求序列覆盖
+        knowledge / tags / tasks(DELETE) / schedule / state / feedback /
+        timer / task-feedback / index / agent-policy，全部在合成根内跑，
+        不触碰生产数据。
         """
         legacy = self.behaviour["legacy_module"]
         factory = self.behaviour["factory"]
@@ -420,6 +440,24 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
             if old != new
         ]
         self.assertEqual(mismatches, [], f"双入口行为差异: {mismatches[:3]}")
+
+    def test_actual_minutes_is_echoed_exactly_not_normalized(self):
+        """确定性 actual_minutes：提交 17 ⇒ 两个入口的读取响应逐字回显 17。"""
+        for mode in ("legacy_module", "factory"):
+            with self.subTest(mode=mode):
+                rows = [
+                    entry[3]
+                    for entry in self.behaviour[mode]
+                    if entry[0] == "GET" and entry[1] == "/api/task-feedback?task_id=1"
+                ]
+                self.assertTrue(rows, rows)
+                seen = []
+                for payload in rows:
+                    self.assertIsInstance(payload, list, payload)
+                    seen.extend(r.get("actual_minutes") for r in payload)
+                self.assertIn(17, seen, seen)
+                # 原值必须是整数 17，绝不能被归一成占位符。
+                self.assertNotIn("<N>", seen, seen)
 
     def test_representative_blueprint_routes_are_present(self):
         """各域 Blueprint 的代表路由必须在 Factory 中。"""
