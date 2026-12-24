@@ -12,9 +12,9 @@
   },
   "limits": {
     "static/app.js": {
-      "codeLines": 1895,
-      "totalLines": 2594,
-      "bytes": 107488
+      "codeLines": 300,
+      "totalLines": 400,
+      "bytes": 735
     },
     "server/backend_api.py": {
       "codeLines": 2178,
@@ -22,64 +22,7 @@
       "bytes": 100306
     }
   },
-  "sameNameAllowlist": [
-    {
-      "name": "resolveFreeCardMinutes",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "app.js 侧是薄 classic 门面（转发 window.__freeCardOwner.resolveFreeCardMinutes）；owner 侧是唯一实现（L60 起）。同名但不是重复实现，随 FE-6 清理经典门面。",
-      "expiresIn": "FE-6"
-    },
-    {
-      "name": "normalizeFreeCardInputs",
-      "app": "static/app.js",
-      "owner": "static/modules/free-card/index.js",
-      "reason": "app.js 侧是薄 classic 门面（转发 window.__freeCardOwner.normalizeFreeCardInputs）；owner 侧是唯一实现（L72）。同名但不是重复实现，随 FE-6 清理经典门面。",
-      "expiresIn": "FE-6"
-    },
-    {
-      "name": "refreshGachaStats",
-      "app": "static/app.js",
-      "owner": "static/modules/gacha/presentation.js",
-      "reason": "app.js 侧是薄 classic facade（L2592-2596）：await import('/static/modules/gacha/presentation.js') 后转发给 m.refreshGachaStats(api)。owner 侧是唯一实现（L9）。同名但非重复实现，属合法的经典脚本门面。",
-      "expiresIn": "FE-6"
-    },
-    {
-      "name": "updateDiscardPileVisual",
-      "app": "static/app.js",
-      "owner": "static/modules/gacha/presentation.js",
-      "reason": "app.js 侧是薄 classic facade（L2600-2604）：动态 import gacha/presentation.js 后转发 m.updateDiscardPileVisual(api)。owner 侧是唯一实现（L21）。同名但非重复实现，属合法的经典脚本门面。",
-      "expiresIn": "FE-6"
-    },
-    {
-      "name": "computePromptDiff",
-      "app": "static/app.js",
-      "owner": "static/modules/prompts/index.js",
-      "reason": "app.js 侧是薄 classic facade（L3311-3316）：const owner = await _loadPromptsOwner(); return owner.computePromptDiff(oldText, newText)。owner 侧是唯一实现（L41）。同名但非重复实现，属合法的经典脚本门面。",
-      "expiresIn": "FE-6"
-    },
-    {
-      "name": "normalizeTimerSessionId",
-      "app": "static/app.js",
-      "owner": "static/modules/timer/index.js",
-      "reason": "app.js 侧是 fail-closed 的会话 id 校验实现（L1387 起：类型/有限性/正整数逐层拒绝），owner 侧是等价实现（L38）。两份等价校验，收敛时机归属 FE-5（#123）计时域归位。",
-      "expiresIn": "FE-5"
-    },
-    {
-      "name": "updateTimerDockDisplay",
-      "app": "static/app.js",
-      "owner": "static/modules/timer/presentation.js",
-      "reason": "app.js 侧是薄 classic facade（L694 起）：const owner = await _getTimerOwner(); owner.updateDock()。owner 侧是唯一实现（L23）。同名但非重复实现，属合法的经典脚本门面。",
-      "expiresIn": "FE-6"
-    },
-    {
-      "name": "updateTimerDisplay",
-      "app": "static/app.js",
-      "owner": "static/modules/timer/presentation.js",
-      "reason": "app.js 侧是薄 classic facade（L3483 起）：const owner = await _getTimerOwner(); owner.updatePanel()。owner 侧是唯一实现（L94）。同名但非重复实现，属合法的经典脚本门面。",
-      "expiresIn": "FE-6"
-    }
-  ],
+  "sameNameAllowlist": [],
   "ownerObservation": {
     "threshold": 500,
     "metric": "codeLines",

@@ -138,6 +138,8 @@
 
   window.SAL = window.SAL || {};
   window.SAL.core = window.SAL.core || {};
+  window.SAL.core.routerExports = { startHealthCheck: startHealthCheck, createPageDispatcher: createPageDispatcher };
+
   window.SAL.core.router = {
     PAGES: pages(),
     DEFAULT_PAGE: DEFAULT_PAGE,
@@ -149,3 +151,82 @@
     start: start
   };
 })();
+
+
+// ---------------------------------------------------------------------------
+// 页面调度与导航 / 健康检查（#124 从 static/app.js 归位）
+// ---------------------------------------------------------------------------
+
+var HEALTH_CHECK_INTERVAL_MS = 5000;
+
+/** 启动 /api/health 心跳（更新 #apiDot / #apiStatus）。 */
+function startHealthCheck(documentRef, intervalMs, fetchFn) {
+var doc = documentRef || (typeof document !== 'undefined' ? document : null);
+var fetchApi = typeof fetchFn === 'function' ? fetchFn : (typeof fetch === 'function' ? fetch.bind(null) : null);
+function check() {
+  if (!fetchApi) return;
+  fetchApi('/api/health').then(function (r) {
+    if (r.ok) {
+      var dot = doc && doc.getElementById('apiDot');
+      var status = doc && doc.getElementById('apiStatus');
+      if (dot) dot.className = 'dot online';
+      if (status) status.textContent = '已连接';
+    } else throw new Error();
+  }).catch(function () {
+    var dot = doc && doc.getElementById('apiDot');
+    var status = doc && doc.getElementById('apiStatus');
+    if (dot) dot.className = 'dot offline';
+    if (status) status.textContent = '断开';
+  });
+}
+check();
+return setInterval(check, intervalMs || HEALTH_CHECK_INTERVAL_MS);
+}
+
+/**
+ * 创建页面调度器（showPage 的 **唯一业务实现**）。
+ * router 只负责解析 hash / 广播 page:change；页面切换的清理与按页加载集中在此。
+ * 遵守不变式：绝不触碰 tickHandle，绝不调用 stopTick / _timerOwner.clear()。
+ */
+function createPageDispatcher(deps) {
+var d = deps || {};
+var doc = d.documentRef || (typeof document !== 'undefined' ? document : null);
+var resetReplaceChain = typeof d.resetReplaceChain === 'function' ? d.resetReplaceChain : function () {};
+var endUnifiedGachaSession = typeof d.endUnifiedGachaSession === 'function' ? d.endUnifiedGachaSession : function () {};
+var stopInlineTimer = typeof d.stopInlineTimer === 'function' ? d.stopInlineTimer : function () {};
+var loaders = d.loaders || {};
+function call(name) {
+  if (typeof loaders[name] === 'function') loaders[name]();
+}
+return function showPage(id) {
+  if (!doc || !id) return;
+  if (id !== 'gacha') {
+    resetReplaceChain();
+    endUnifiedGachaSession();
+    var flyLayer = doc.getElementById('cardFlyLayer');
+    if (flyLayer) flyLayer.innerHTML = '';
+    var deck = doc.getElementById('gachaDeck');
+    if (deck) {
+      deck.classList.remove('is-drawing');
+      deck.classList.remove('is-revealing');
+    }
+    doc.querySelectorAll('#gachaResult .task-card.drawn-card').forEach(function (c) {
+      c.classList.remove('is-drawing');
+    });
+    stopInlineTimer();
+  }
+  doc.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+  var page = doc.getElementById('page-' + id);
+  if (page) page.classList.add('active');
+  doc.querySelectorAll('.nav-btn').forEach(function (b) { b.classList.remove('active'); });
+  var nav = doc.querySelector('[data-page="' + id + '"]');
+  if (nav) nav.classList.add('active');
+  if (id === 'gacha') { call('refreshGachaStats'); call('updateTimerDock'); }
+  if (id === 'tasks') { call('renderTasks'); call('loadTags'); call('loadTimerPanel'); }
+  if (id === 'schedule') { call('renderSchedule'); call('loadSleepPanel'); call('loadStateAssessmentPanel'); }
+  if (id === 'knowledge') call('loadCategories');
+  if (id === 'config') { call('loadConfigForm'); call('loadPromptList'); }
+};
+}
+
+window.SAL.core.routerExports = { startHealthCheck: startHealthCheck, createPageDispatcher: createPageDispatcher };

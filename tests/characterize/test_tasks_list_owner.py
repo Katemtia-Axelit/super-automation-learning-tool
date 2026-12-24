@@ -117,25 +117,26 @@ class TasksListOwnerContractTests(unittest.TestCase):
 
     # --- 2. 兼容面：只读 getter + 投影 ---------------------------------
     def test_compat_surface_is_read_only_projection(self):
+        compat = self.entry
         self.assertIn(
             "['allTasks', 'allTags', 'selectedTagFilter']",
-            self.app_js,
+            compat,
             "兼容全局必须在同一处统一声明为只读 getter",
         )
         self.assertRegex(
-            self.app_js,
+            compat,
             r"Object\.defineProperty\(\s*window\s*,\s*name\s*,",
             "兼容全局必须经 Object.defineProperty 定义",
         )
         # 兼容 getter 必须返回 owner 的投影方法，而不是私有数组。
-        self.assertIn("getTaskViews()", self.app_js,
+        self.assertIn("getTaskViews()", compat,
                       "window.allTasks 必须返回 owner 的冻结投影 getTaskViews()")
-        self.assertIn("getTagViews()", self.app_js,
+        self.assertIn("getTagViews()", compat,
                       "window.allTags 必须返回 owner 的冻结投影 getTagViews()")
         # 整个 defineProperty 块内不得出现 setter。
         blocks = re.findall(
-            r"Object\.defineProperty\(\s*window\s*,\s*name\s*,.*?\n\s*\}\s*\}\);",
-            self.app_js,
+            r"Object\.defineProperty\(\s*window\s*,\s*name\s*,\s*\{\s*get:\s*getter,\s*configurable:\s*true\s*\}\s*\);",
+            compat,
             re.S,
         )
         self.assertTrue(blocks, "找不到兼容 getter 的 defineProperty 块")
@@ -252,6 +253,112 @@ class TasksListOwnerContractTests(unittest.TestCase):
                 self.tasks_js,
                 "投影必须显式处理嵌套容器 %s" % field,
             )
+
+
+_NODE_OWNER_HARNESS = r"""
+import { createTasksOwner } from %(module)s;
+
+const calls = [];
+const api = async (path) => {
+  calls.push(path);
+  if (path === '/api/tags') {
+    return [{ id: 7, name: 'focus', task_count: 2 }, { id: 9, name: 'chill', task_count: 1 }];
+  }
+  if (path === '/api/tasks?unlocked_only=false') {
+    return [{ id: 1, name: 'A', tags: ['focus'] }, { id: 2, name: 'B', tags: [] }];
+  }
+  throw new Error('unexpected ' + path);
+};
+const bar = { innerHTML: '', listeners: {} };
+const grid = { innerHTML: '' };
+bar.addEventListener = (type, fn) => { bar.listeners[type] = fn; };
+const documentRef = { getElementById: (id) => (id === 'tagsBar' ? bar : (id === 'taskGrid' ? grid : null)) };
+// presentation.js 直接读全局 document（真实浏览器里存在）；这里给它一个最小假 DOM。
+globalThis.document = documentRef;
+const owner = createTasksOwner({
+  api, documentRef, toast: () => {},
+  escapeHtml: (s) => String(s == null ? '' : s),
+});
+
+await owner.loadTasks();
+await owner.loadTags();
+const selected = await owner.filterByTag(7);
+const tasksAfterFilter = owner.getTaskViews();
+const tagsAfterFilter = owner.getTagViews();
+// 外部试图改投影，不得影响权威（投影是冻结的）。
+const projectionFrozen = Object.isFrozen(tasksAfterFilter);
+let mutationBlocked = false;
+try { tasksAfterFilter[0] = { id: 999 }; } catch (e) { mutationBlocked = true; }
+const stillTwo = owner.getTaskCount();
+// 选择非默认标签后「离开再回来」：重新加载必须保留筛选并读回同一数据。
+await owner.loadTasks();
+await owner.loadTags();
+const filterAfterReturn = owner.getSelectedTagFilter();
+const tasksAfterReturn = owner.getTaskViews().map((t) => t.id);
+console.log(JSON.stringify({
+  calls,
+  selected,
+  filterAfterFilter: selected.selected,
+  tasksAfterFilter: tasksAfterFilter.map((t) => t.id),
+  tagsAfterFilter: tagsAfterFilter.map((t) => t.id),
+  stillTwo,
+  projectionFrozen,
+  mutationBlocked,
+  filterAfterReturn,
+  tasksAfterReturn,
+  barHtml: bar.innerHTML,
+  barHasClick: typeof bar.listeners.click === 'function',
+  barDataTagFilter: bar.innerHTML.includes('data-tag-filter="7"'),
+  barHasInlineOnclick: bar.innerHTML.includes('onclick='),
+  barClearChip: bar.innerHTML.includes('data-tag-filter="clear"'),
+}));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "需要 node 才能做 owner 行为断言")
+class TasksOwnerBehaviorTests(unittest.TestCase):
+    """FE-4 / #110：owner 的行为（不是静态文本）契约。
+
+    用 node 直接执行真模块，注入假 ``api`` / ``documentRef``：
+    选择非默认标签 → 筛选生效 → 「离开再回来」（重新 load）后筛选与数据保持。
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.result = json.loads(_run_owner_harness())
+
+    def test_non_default_tag_filter_is_applied(self):
+        r = self.result
+        self.assertEqual({"selected": 7}, r["selected"], r)
+        self.assertEqual(7, r["filterAfterFilter"], r)
+
+    def test_filter_and_data_survive_navigation(self):
+        r = self.result
+        # 离开再回来后：筛选没有被重置成默认（null）。
+        self.assertEqual(7, r["filterAfterReturn"], r)
+        # 列表数据仍是同一批任务（不是被筛选截断的第二份数据）。
+        self.assertEqual([1, 2], r["tasksAfterReturn"], r)
+
+    def test_owner_is_the_only_writable_state(self):
+        r = self.result
+        # 外部改投影不改变权威。
+        self.assertEqual(2, r["stillTwo"], r)
+        self.assertTrue(r["projectionFrozen"], r)
+        self.assertIn('/api/tasks?unlocked_only=false', r["calls"], r)
+
+    def test_tag_bar_renders_selection_and_clear(self):
+        r = self.result
+        self.assertTrue(r["barDataTagFilter"], r)
+        self.assertTrue(r["barHasClick"], r)
+        self.assertFalse(r["barHasInlineOnclick"], r)
+        self.assertTrue(r["barClearChip"], r)
+        self.assertIn("清除", r["barHtml"], r)
+
+    def test_tag_bar_delegated_click_selects_tag(self):
+        """#110：#tagsBar 的真实 click 事件（非 onclick 字符串）驱动筛选。"""
+        r = self.result
+        self.assertTrue(r["barHasClick"], r)
+        self.assertIn('data-tag-filter="7"', r["barHtml"], r)
 
 
 _DUAL_FLASK_PROBE = r"""
@@ -372,6 +479,32 @@ class CanonicalTagReadContractTests(unittest.TestCase):
             self.assertEqual(p[entry + "_prerequisite_ids"], [], p)
         for key in ("list", "detail", "pools", "draw_tags", "prerequisite_ids"):
             self.assertEqual(p["factory_" + key], p["legacy_" + key], p)
+
+
+def _run_owner_harness() -> str:
+    import json
+    import shutil
+    import subprocess
+    import sys
+
+    node = shutil.which("node")
+    if not node:
+        raise unittest.SkipTest("需要 node")
+    module_url = TASKS_JS.as_uri()
+    source = _NODE_OWNER_HARNESS % {"module": json.dumps(module_url)}
+    with tempfile.TemporaryDirectory(prefix="lt_owner_") as temp:
+        runner = Path(temp) / "owner_harness.mjs"
+        runner.write_text(source, encoding="utf-8")
+        proc = subprocess.run(
+            [node, str(runner)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+    if proc.returncode != 0:
+        raise AssertionError(proc.stdout[-3000:] + proc.stderr[-3000:])
+    return proc.stdout.strip().splitlines()[-1]
 
 
 if __name__ == "__main__":
