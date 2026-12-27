@@ -162,7 +162,8 @@ export function createKnowledgeOwner(deps) {
       // 过期响应不得覆盖较新的用户选择。
       if (myGeneration !== noteGeneration) return;
       var title = byId('knowTitle');
-      if (title) title.innerHTML = '<i class="fa-solid fa-file-lines"></i> ' + path;
+      // 标题显示走 classic 层注入的唯一 escapeHtml；path 原值仍用于 API 操作。
+      if (title) title.innerHTML = '<i class="fa-solid fa-file-lines"></i> ' + escapeHtml(path);
       var content = byId('knowContent');
       if (content) content.innerHTML = mdToHtml((r && r.content) || '');
       var actions = byId('knowActions');
