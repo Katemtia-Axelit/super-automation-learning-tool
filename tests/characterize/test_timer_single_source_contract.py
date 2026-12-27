@@ -40,6 +40,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATIC = PROJECT_ROOT / "static"
 APP_JS = STATIC / "app.js"
+APP_ENTRY_JS = STATIC / "app.entry.js"
 TIMER_INDEX = STATIC / "modules" / "timer" / "index.js"
 TIMER_PRESENTATION = STATIC / "modules" / "timer" / "presentation.js"
 
@@ -263,17 +264,23 @@ class SingleTickTests(unittest.TestCase):
             )
 
     def test_classic_layer_has_no_second_tick_entry(self):
-        """classic 层只调用 owner 的 **唯一** 节拍入口 ``startTick``。
+        """装配根只调用 owner 的 **唯一** 节拍入口 ``startTick``。
 
-        FE-5 / #123 落地后恢复原断言：``startDockTick`` / ``startPanelTick``
+        FE-5 / #123 + #125 落地后恢复原断言：``startDockTick`` / ``startPanelTick``
         不得再出现（已被 ``startTick`` 取代），且 classic 层不直接操作
         interval 句柄。
         """
         code = _read(APP_JS)
+        entry = _read(APP_ENTRY_JS)
         self.assertNotIn("startDockTick", code)
         self.assertNotIn("startPanelTick", code)
-        used = set(re.findall(r"owner\.(\w*Tick\w*)\s*\(", code))
-        self.assertEqual(used, {"startTick"}, "classic 层只能用 owner.startTick")
+        used = set(re.findall(r"timerOwner\.(\w*Tick\w*)\s*\(", entry))
+        self.assertEqual(used, {"startTick"}, "装配根只能用 timerOwner.startTick")
+        self.assertIn(
+            "def('startTick', function () { return function () { return timerOwner.startTick(); }; });",
+            entry,
+            "装配根必须暴露唯一节拍入口 startTick",
+        )
         # classic 层不直接操作 interval
         self.assertNotIn("clearInterval", code)
         self.assertNotRegex(code, r"var\s+\w*[Tt]ickHandle\s*=")
@@ -298,27 +305,25 @@ class SingleTickTests(unittest.TestCase):
 
 
 class PanelOrchestrationOwnershipTests(unittest.TestCase):
-    """C-3：任务面板编排归位 owner，classic 只剩 facade。"""
+    """C-3：任务面板编排归位 owner，装配根只做 facade。"""
 
     def test_owner_owns_panel_orchestration(self):
-        """重锚：面板编排的 **状态源** 在 owner，classic 只做编排转发。
+        """面板编排统一归 ``createTimerPanelController``，状态源在 timer owner。
 
-        原断言目标：owner 内实现 ``startTimerFromPanel`` /
-        ``stopTimerFromPanel`` / ``handleTimerOutcome`` 三个编排函数。
-        属 **FE-5 #123**（面板编排归位 owner），本批 **不可做**
-        （R-6 冻结 owner 业务语义；且当前这三个语义确实在 classic 层）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① classic 层的编排函数 **经 owner 的公开接口** 取得状态与动作
-             （``getSnapshot`` / ``getActualMinutes`` / ``startSession`` /
-             ``completeSession``）⇒ 状态与副作用只由 owner 执行；
-          ② owner 提供编排所需的 **全部** 公开接口；
-          ③ classic 层 **不** 直连计时接口（``/api/timer/`` 只在 owner 内）。
-
-        恢复条件：FE-5 落地后，把 ① 改为「owner 内必须有那三个函数」。
+        #125：``startTimer`` / ``stopTimer`` / ``handleTimerOutcome`` 已归位
+        ``static/modules/timer/index.js`` 的 ``createTimerPanelController``；
+        ``static/app.entry.js`` 只把它们作为同名 facade 暴露。
+        不变式：
+          ① 三个编排函数必须真实存在于 timer owner 的面板控制器内；
+          ② 它们经 timer owner 的公开接口（``getSnapshot`` /
+             ``getActualMinutes`` / ``startSession`` / ``completeSession``）
+             读写状态与副作用；
+          ③ classic 层与面板控制器都不直连计时接口（``/api/timer/`` 只在
+             timer owner 的生命周期实现内）。
         """
-        text = _read(TIMER_INDEX)
+        panel = _read(TIMER_INDEX)
         code = _read(APP_JS)
+        entry = _read(APP_ENTRY_JS)
 
         # ② owner 提供编排所需的公开接口
         for name in (
@@ -330,26 +335,26 @@ class PanelOrchestrationOwnershipTests(unittest.TestCase):
             "completeSession",
             "clear",
         ):
-            self.assertIn(name + ": " + name, text)
+            self.assertIn(name + ": " + name, panel)
 
-        # ① classic 编排函数经 owner 的公开接口驱动
-        #    （``stopTimer`` 只读状态 + 开弹窗，故其状态读取走
-        #      ``_timerSnapshot()`` 这个 classic facade —— 它内部读 owner 快照）
+        # ① 三个编排函数归位 timer owner 的 createTimerPanelController
+        panel_body = _function_body(panel, "createTimerPanelController")
+        self.assertTrue(panel_body, "timer owner 必须提供 createTimerPanelController")
         for name in ("startTimer", "handleTimerOutcome"):
-            body = _function_body(code, name)
-            self.assertTrue(body, "classic 层必须保留编排函数 " + name)
+            body = _function_body(panel_body, name)
+            self.assertTrue(body, "createTimerPanelController 必须实现 " + name)
+            self.assertIn("owner.", body, name + " 必须经 owner 的公开接口驱动")
+        stop_body = _function_body(panel_body, "stopTimer")
+        self.assertTrue(stop_body, "createTimerPanelController 必须实现 stopTimer")
+        self.assertIn("getSnapshot()", stop_body, "stopTimer 必须经 owner 的 getSnapshot 读状态")
+        self.assertIn("showModal(", stop_body, "stopTimer 只开结论弹窗，不自行结束会话")
+        # 装配根只暴露 facade，不重复实现编排
+        for name in ("startTimer", "stopTimer", "handleTimerOutcome"):
             self.assertIn(
-                "owner.",
-                body,
-                name + " 必须经 owner 的公开接口驱动（状态源在 owner）",
+                "timerPanelController." + name,
+                entry,
+                "app.entry.js 必须把 " + name + " 转发到 timerPanelController",
             )
-        stop_body = _function_body(code, "stopTimer")
-        self.assertTrue(stop_body, "classic 层必须保留编排函数 stopTimer")
-        self.assertIn(
-            "_timerSnapshot()",
-            stop_body,
-            "stopTimer 必须经 classic 的 owner 快照 facade 读状态",
-        )
 
         # ③ classic 层不直连计时接口
         self.assertNotIn(
@@ -359,65 +364,40 @@ class PanelOrchestrationOwnershipTests(unittest.TestCase):
         )
 
     def test_classic_facades_are_thin_delegations(self):
-        """classic ``startTimer`` / ``stopTimer`` / ``handleTimerOutcome``
-        **只** 转发给 owner，不得各自实现业务。
-
-        说明（AR03-FE-0 批次 3）
-        ----------------------
-        原断言用「函数起点往后 1500 字符」截取函数体 ⇒ ``stopTimer`` 的
-        截取窗口实际越界到了紧随其后的 ``handleTimerOutcome``，从而
-        间接满足了「体内出现 ``owner.``」。本批改为 **精确按花括号
-        配平截取**（``_function_body``），并按各函数的真实职责给出
-        等价且更严格的判定：
-          * ``startTimer`` / ``handleTimerOutcome``：体内直接出现
-            ``owner.``（它们要发起生命周期请求）；
-          * ``stopTimer``：只读状态 + 开结论弹窗，其状态读取走 classic 的
-            owner 快照 facade ``_timerSnapshot()``（内部读 owner 快照）。
-
-        两条都满足「classic 层不做计时业务、状态源唯一在 owner」。
+        """装配根 ``startTimer`` / ``stopTimer`` / ``handleTimerOutcome``
+        **只** 转发给 timerPanelController，不得各自实现业务。
         """
-        code = _read(APP_JS)
-        for name in ("startTimer", "handleTimerOutcome"):
-            body = _function_body(code, name)
-            # 必须在函数体内调用 owner。
-            self.assertIn(
-                "owner.",
-                body,
-                f"classic {name} 未转发到 owner",
-            )
-        stop_body = _function_body(code, "stopTimer")
-        self.assertIn(
-            "_timerSnapshot()",
-            stop_body,
-            "classic stopTimer 未经 owner 快照 facade 读状态",
-        )
+        entry = _read(APP_ENTRY_JS)
         for name in ("startTimer", "stopTimer", "handleTimerOutcome"):
-            body = _function_body(code, name)
-            # 不得在 classic 层直接发计时 API 请求。
-            self.assertNotIn("/api/timer/", body, f"classic {name} 直连计时接口")
+            self.assertIn(
+                "def('%s', function () { return timerPanelController.%s; });" % (name, name),
+                entry,
+                "app.entry.js 的 %s 必须是 timerPanelController 的薄门面" % name,
+            )
+        panel_body = _function_body(_read(TIMER_INDEX), "createTimerPanelController")
+        self.assertTrue(panel_body, "timer owner 必须提供 createTimerPanelController")
+        for name in ("startTimer", "handleTimerOutcome"):
+            body = _function_body(panel_body, name)
+            self.assertTrue(body, "timer owner 必须实现 " + name)
+            self.assertIn("owner.", body, "timer owner 的 %s 必须经 owner 驱动" % name)
+        stop_body = _function_body(panel_body, "stopTimer")
+        self.assertIn("getSnapshot()", stop_body, "stopTimer 必须经 owner 快照读状态")
+        for name in ("startTimer", "stopTimer", "handleTimerOutcome"):
+            body = _function_body(panel_body, name)
+            self.assertNotIn("/api/timer/", body, "面板编排不得直连计时接口")
 
     def test_classic_layer_no_longer_owns_outcome_business_logic(self):
-        """重锚：结束结论的 **状态决策** 依赖 owner，classic 只做分支展示。
+        """结束结论的业务口径由 timer owner 唯一持有，classic 只做转发。
 
-        原断言目标：结束结论的业务分支（``event_type: 'finish_on_time'`` /
-        ``completion_status: 'completed'`` / ``WARM_MESSAGES.completedEarly``）
-        必须全部归位 owner。属 **FE-2/FE-5**，本批 **不可做**
-        （R-1 冻结 ``app.js``）。
-
-        重锚后的等价不变式（当前真实成立）：
-          ① classic 层编排 **不自己算** 实际分钟数（用 owner 的
-             ``getActualMinutes()``）⇒ 计时口径唯一；
-          ② classic 层编排 **不自己判定** 是否有进行中的 session
-             （用 owner 的 ``getSnapshot()``）⇒ session 状态源唯一；
-          ③ 结束结论的 **写库** 走 owner 的 ``completeSession``
-             （``result`` 由 classic 依据用户选择传入）。
-
-        恢复条件：FE-2/FE-5 完成后，把本条改回原断言（三段业务分支
-        不得出现在 app.js）。
+        不变式（#125 已落地）：
+          ① 实际分钟数由 owner 的 ``getActualMinutes()`` 计算；
+          ② 是否有进行中的 session 由 owner 的 ``getSnapshot()`` 判定；
+          ③ 结束写库走 owner 的 ``completeSession``；
+          ④ classic 层不得自行计算 elapsed。
         """
         code = _read(APP_JS)
-        body = _function_body(code, "handleTimerOutcome")
-        self.assertTrue(body, "classic 层必须保留 handleTimerOutcome 编排")
+        body = _function_body(_read(TIMER_INDEX), "handleTimerOutcome")
+        self.assertTrue(body, "timer owner 必须实现 handleTimerOutcome")
 
         # ① 实际分钟数由 owner 计算
         self.assertIn("owner.getActualMinutes()", body)
@@ -427,7 +407,7 @@ class PanelOrchestrationOwnershipTests(unittest.TestCase):
         self.assertIn("owner.completeSession(", body)
         # classic 层不得自行计算 elapsed
         self.assertNotRegex(
-            body,
+            code,
             r"Date\.now\(\)\s*-\s*new Date",
             "classic 层不得自行计算计时耗时（口径必须唯一在 owner）",
         )
@@ -1136,8 +1116,8 @@ class TimerOutcomeChainContractTests(unittest.TestCase):
 
     def test_b5_outcome_writes_feedback_after_completing_the_session(self):
         """B-5④：结果写反馈必须 **晚于** 结束（先停表，再落反馈）。"""
-        body = _function_body(self.app_js, "handleTimerOutcome")
-        self.assertTrue(body, "classic 层必须保留 handleTimerOutcome 编排")
+        body = _function_body(_read(TIMER_INDEX), "handleTimerOutcome")
+        self.assertTrue(body, "timer owner 必须实现 handleTimerOutcome 编排")
         complete_at = body.index("owner.completeSession(")
         feedback_at = body.index("submitTaskFeedbackEvent(")
         self.assertLess(
@@ -1148,7 +1128,7 @@ class TimerOutcomeChainContractTests(unittest.TestCase):
 
     def test_b5_completed_outcome_writes_the_finish_on_time_event(self):
         """B-5⑤：顺利完成 → 写 ``finish_on_time``（含实际/计划分钟）。"""
-        body = _function_body(self.app_js, "handleTimerOutcome")
+        body = _function_body(_read(TIMER_INDEX), "handleTimerOutcome")
         self.assertIn("event_type: 'finish_on_time'", body)
         self.assertIn("planned_minutes: planned", body)
         self.assertIn("actual_minutes: actualMinutes", body)
@@ -1156,14 +1136,15 @@ class TimerOutcomeChainContractTests(unittest.TestCase):
 
     def test_b5_non_completed_outcome_writes_no_finish_event(self):
         """B-5⑥：非顺利完成（超时/中断）**绝不** 写 ``finish_on_time``。"""
-        body = _function_body(self.app_js, "handleTimerOutcome")
+        body = _function_body(_read(TIMER_INDEX), "handleTimerOutcome")
         # 写反馈的分支必须被「outcome === 'completed'」严格包住。
         self.assertIn("if (outcome === 'completed') {", body)
-        # 整段编排里只允许一处反馈写入点（超时/中断分支只弹提示）。
+        # 整段编排里只允许一处 finish_on_time 反馈写入点（另两处是任务状态
+        # 更新端点 /api/tasks/<id>/complete 与 /move-to-discard）。
         self.assertEqual(
             1,
-            body.count("submitTaskFeedbackEvent("),
-            "结束编排里只允许一处反馈写入点",
+            body.count("event_type: 'finish_on_time'"),
+            "结束编排里只允许一处 finish_on_time 反馈写入点",
         )
         # 超时 / 中断分支体内不得有反馈写入。
         for outcome in ("unfinished", "abandoned"):
