@@ -19,18 +19,18 @@
  * dark 值为迁移前的原硬编码字面量 → **Dark 模式视觉逐像素不变**。
  * ============================================================ */
 
-/* === 自托管字体（来自 Google Fonts，已下到 static/vendor/fonts/） === */
-@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 400; font-display: swap; src: url('/static/vendor/fonts/cinzel-400-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 500; font-display: swap; src: url('/static/vendor/fonts/cinzel-500-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 600; font-display: swap; src: url('/static/vendor/fonts/cinzel-600-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 700; font-display: swap; src: url('/static/vendor/fonts/cinzel-700-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cinzel Decorative'; font-style: normal; font-weight: 400; font-display: swap; src: url('/static/vendor/fonts/cinzel-decorative-400-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cinzel Decorative'; font-style: normal; font-weight: 700; font-display: swap; src: url('/static/vendor/fonts/cinzel-decorative-700-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 400; font-display: swap; src: url('/static/vendor/fonts/cormorant-garamond-400-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 500; font-display: swap; src: url('/static/vendor/fonts/cormorant-garamond-500-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 600; font-display: swap; src: url('/static/vendor/fonts/cormorant-garamond-600-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 700; font-display: swap; src: url('/static/vendor/fonts/cormorant-garamond-700-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 400; font-display: swap; src: url('/static/vendor/fonts/cormorant-garamond-400-italic.woff2') format('woff2'); }
+/* === 自托管字体（Google Fonts OFL，已下到 static/fonts/，见 SOURCES.md） === */
+@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 400; font-display: swap; src: url('/static/fonts/cinzel-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 500; font-display: swap; src: url('/static/fonts/cinzel-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 600; font-display: swap; src: url('/static/fonts/cinzel-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cinzel'; font-style: normal; font-weight: 700; font-display: swap; src: url('/static/fonts/cinzel-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cinzel Decorative'; font-style: normal; font-weight: 400; font-display: swap; src: url('/static/fonts/cinzel-decorative-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cinzel Decorative'; font-style: normal; font-weight: 700; font-display: swap; src: url('/static/fonts/cinzel-decorative-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 400; font-display: swap; src: url('/static/fonts/cormorant-garamond-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 500; font-display: swap; src: url('/static/fonts/cormorant-garamond-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 600; font-display: swap; src: url('/static/fonts/cormorant-garamond-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-style: normal; font-weight: 700; font-display: swap; src: url('/static/fonts/cormorant-garamond-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-style: italic; font-weight: 400; font-display: swap; src: url('/static/fonts/cormorant-garamond-400-italic.woff2') format('woff2'); }
 :root {
   --font-display: 'Cinzel Decorative', serif;
   --font-heading: 'Cinzel', serif;

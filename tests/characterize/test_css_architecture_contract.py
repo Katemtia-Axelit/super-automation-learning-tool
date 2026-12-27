@@ -11,6 +11,7 @@ CSS 架构契约。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -22,6 +23,16 @@ CSS_DIR = ROOT / "static" / "css"
 INDEX_HTML = ROOT / "src" / "index.html"
 ART_OVERRIDES = ROOT / "static" / "assets" / "art-overrides.css"
 FIXTURES = ROOT / "tests" / "fixtures"
+FONT_DIR = ROOT / "static" / "fonts"
+FONT_SOURCES = FONT_DIR / "SOURCES.md"
+OFL_FILES = [
+    "OFL-Cinzel.txt",
+    "OFL-Cinzel-Decorative.txt",
+    "OFL-Cormorant-Garamond.txt",
+]
+FONT_AWESOME_HREF = "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
+FONT_FACE_RE = re.compile(r"@font-face\s*\{([^}]*)\}")
+FONT_URL_RE = re.compile(r"url\(['\"]?([^)'\"]+)['\"]?\)")
 
 CSS_ORDER = ["theme", "layout", "components", "features", "cards", "responsive"]
 
@@ -181,10 +192,12 @@ def test_gate2_no_inline_style_blocks_in_index_html():
 def test_gate2_index_html_keeps_dom_and_inline_handlers():
     """② 迁移不得改动 DOM：class / id / inline handler / style 属性数量保持。"""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert len(re.findall(r"\sstyle=\"", html)) == 66, "style 属性数量应为 66"
-    assert len(re.findall(r"\sonclick=", html)) > 0, "inline onclick handler 丢失"
-    assert 'id="freeTaskPanel"' in html, "自由任务面板 DOM 丢失"
-    assert 'id="toastContainer"' in html, "toast 容器 DOM 丢失"
+    body = html[html.index("<body>") : html.index("</body>") + len("</body>")]
+    assert len(re.findall(r"\sstyle=\"", html)) == 65, "style 属性数量应为 65"
+    assert len(re.findall(r"\sonclick=", html)) == 0, "不应回退到 inline onclick handler（已迁移至模块化 owner）"
+    assert hashlib.sha256(body.encode("utf-8")).hexdigest() == (
+        "6be7b1e0acf238da45095597bc871cef4f61541eecaff52d57cee3b7d2feaec8"
+    ), "body DOM 被改动（应保持 e50d728 基线的全部 id / class / style 属性）"
 
 
 # ---------------------------------------------------------------------------
@@ -389,3 +402,92 @@ def test_card_theme_vars_unchanged():
             assert current[key].get(var) == value, (
                 f"卡牌变量 {key}.{var} 改变了：{value} → {current[key].get(var)}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Issue #60 / PR #143：自托管字体资产与来源契约
+# ---------------------------------------------------------------------------
+
+
+def _declared_font_sources() -> dict[str, str]:
+    """解析 static/fonts/SOURCES.md 中 11 个声明文件 → SHA-256。"""
+    assert FONT_SOURCES.is_file(), "缺少 static/fonts/SOURCES.md"
+    declared = dict(
+        re.findall(
+            r"\| `([^`]+\.woff2)` \|[^|]+\|[^|]+\| `([0-9A-Fa-f]{64})` \|",
+            FONT_SOURCES.read_text(encoding="utf-8"),
+        )
+    )
+    assert len(declared) == 11, f"SOURCES.md 应声明 11 个 WOFF2，实际 {len(declared)}"
+    return {name: sha.upper() for name, sha in declared.items()}
+
+
+def _font_faces(css: str) -> list[dict[str, str]]:
+    """提取 @font-face 的 family / style / weight / url。"""
+    faces = []
+    for body in FONT_FACE_RE.findall(_strip_comments(css)):
+        def field(key: str) -> str:
+            m = re.search(rf"{key}\s*:\s*([^;]+);", body)
+            return m.group(1).strip().strip("'\"") if m else ""
+        url = FONT_URL_RE.search(body)
+        faces.append({
+            "family": field("font-family"),
+            "style": field("font-style"),
+            "weight": field("font-weight"),
+            "url": url.group(1).strip() if url else "",
+        })
+    return faces
+
+
+def test_font_faces_use_tracked_static_fonts(css_files):
+    """11 个 @font-face 必须全部指向 /static/fonts/，禁止 /static/vendor/fonts/。"""
+    theme = css_files["theme"]
+    faces = _font_faces(theme)
+    assert len(faces) == 11, f"theme.css 应声明 11 个 @font-face，实际 {len(faces)}"
+    assert "/static/vendor/fonts/" not in theme, (
+        "theme.css 仍引用被 .gitignore 忽略的 /static/vendor/fonts/"
+    )
+    for face in faces:
+        assert face["url"].startswith("/static/fonts/"), (
+            f"@font-face {face['family']} {face['style']} {face['weight']} "
+            f"URL 不是 /static/fonts/：{face['url']}"
+        )
+
+
+def test_font_assets_match_sources_checksums(css_files):
+    """11 个引用文件必须存在且 SHA-256 与 SOURCES.md 逐字一致。"""
+    declared = _declared_font_sources()
+    urls = [f["url"] for f in _font_faces(css_files["theme"])]
+    assert len(urls) == 11
+    assert set(urls) == {f"/static/fonts/{name}" for name in declared}, (
+        "theme.css 引用的字体文件集合与 SOURCES.md 声明不一致"
+    )
+    for name, expected in declared.items():
+        path = FONT_DIR / name
+        assert path.is_file(), f"缺少自托管字体文件 static/fonts/{name}"
+        actual = hashlib.sha256(path.read_bytes()).hexdigest().upper()
+        assert actual == expected, (
+            f"static/fonts/{name} SHA-256 不匹配 SOURCES.md：{actual} != {expected}"
+        )
+
+
+def test_font_ofl_notices_present():
+    """3 份 OFL 1.1 许可文本必须存在且含许可证标题。"""
+    for name in OFL_FILES:
+        path = FONT_DIR / name
+        assert path.is_file(), f"缺少许可文本 static/fonts/{name}"
+        text = path.read_text(encoding="utf-8")
+        assert "SIL OPEN FONT LICENSE Version 1.1" in text, (
+            f"static/fonts/{name} 不是 OFL 1.1 许可文本"
+        )
+
+
+def test_index_html_has_no_remote_google_fonts():
+    """src/index.html 不得请求 Google Fonts 远端，且保留 Font Awesome CDN。"""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert not re.search(r"fonts\.(googleapis|gstatic)\.com", html, re.I), (
+        "src/index.html 仍含 fonts.googleapis.com / fonts.gstatic.com 远端字体链接"
+    )
+    assert FONT_AWESOME_HREF in html, (
+        "src/index.html 必须保留 Font Awesome CDN 链接"
+    )
