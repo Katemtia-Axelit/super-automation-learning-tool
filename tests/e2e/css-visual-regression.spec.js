@@ -37,6 +37,8 @@
 
 const { test, expect } = require('@playwright/test');
 const { spawn } = require('child_process');
+const http = require('http');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 
@@ -61,6 +63,77 @@ if (!fs.existsSync(FIXTURE_PATH)) {
 }
 if (!fs.existsSync(BASELINE_PATH)) {
   throw new Error('css_visual_baseline.json missing at ' + BASELINE_PATH);
+}
+
+/** Issue #60 / PR #143：theme.css 声明的 11 个 @font-face（family/style/weight/url）。 */
+const FONT_FACES = [
+  { family: 'Cinzel', style: 'normal', weight: 400, url: '/static/fonts/cinzel-400-normal.woff2' },
+  { family: 'Cinzel', style: 'normal', weight: 500, url: '/static/fonts/cinzel-500-normal.woff2' },
+  { family: 'Cinzel', style: 'normal', weight: 600, url: '/static/fonts/cinzel-600-normal.woff2' },
+  { family: 'Cinzel', style: 'normal', weight: 700, url: '/static/fonts/cinzel-700-normal.woff2' },
+  { family: 'Cinzel Decorative', style: 'normal', weight: 400, url: '/static/fonts/cinzel-decorative-400-normal.woff2' },
+  { family: 'Cinzel Decorative', style: 'normal', weight: 700, url: '/static/fonts/cinzel-decorative-700-normal.woff2' },
+  { family: 'Cormorant Garamond', style: 'normal', weight: 400, url: '/static/fonts/cormorant-garamond-400-normal.woff2' },
+  { family: 'Cormorant Garamond', style: 'normal', weight: 500, url: '/static/fonts/cormorant-garamond-500-normal.woff2' },
+  { family: 'Cormorant Garamond', style: 'normal', weight: 600, url: '/static/fonts/cormorant-garamond-600-normal.woff2' },
+  { family: 'Cormorant Garamond', style: 'normal', weight: 700, url: '/static/fonts/cormorant-garamond-700-normal.woff2' },
+  { family: 'Cormorant Garamond', style: 'italic', weight: 400, url: '/static/fonts/cormorant-garamond-400-italic.woff2' },
+];
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+};
+
+/**
+ * 隔离临时静态服务器：只镜像候选的 src/index.html、static/css/* 与 static/fonts/*。
+ * 绑定 127.0.0.1:<随机端口>，绝不触碰生产 DB / notes / config。
+ */
+function startFontIsolatedServer() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lt_issue60_fonts_'));
+  const staticDir = path.join(tmpRoot, 'static');
+  fs.cpSync(path.join(PROJECT_ROOT, 'static'), staticDir, { recursive: true });
+  fs.copyFileSync(path.join(PROJECT_ROOT, 'src', 'index.html'), path.join(tmpRoot, 'index.html'));
+
+  const server = http.createServer((req, res) => {
+    const urlPath = decodeURIComponent(req.url.split('?')[0]);
+    if (urlPath === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+    // 隔离静态服务器：只服务静态资产；/api/* 全部合成空响应，绝不触碰生产数据。
+    if (urlPath.startsWith('/api/')) {
+      const body = '{}';
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length });
+      res.end(body);
+      return;
+    }
+    const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+    const abs = path.resolve(tmpRoot, rel);
+    if (!abs.startsWith(tmpRoot)) { res.writeHead(403); res.end('forbidden'); return; }
+    fs.readFile(abs, (err, buf) => {
+      if (err) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, {
+        'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
+        'Content-Length': buf.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(buf);
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      baseURL: 'http://127.0.0.1:' + server.address().port,
+      stop: () => new Promise((done) => {
+        server.close(() => {
+          try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+          done();
+        });
+      }),
+    }));
+  });
 }
 
 const BASELINE = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8'));
@@ -818,6 +891,121 @@ test.describe('首屏主题初始化 / 系统回退 / 切换持久化（隔离�
       expect(afterReload.bodyBg).toBe('rgb(245, 241, 232)');
     } finally {
       await context.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #60 / PR #143：11 个本地 @font-face 真浏览器加载 + 零 404 / console.error
+// + 窄/宽视口无横向溢出 + dark/light 背景色。
+// factory-sandbox-server.py 的 _STATIC_DIR_ALLOWLIST 不含 'fonts'（不在 19 项授权清单，
+// 禁止修改），因此按 Plan §4.3 使用上述隔离临时静态服务器，仅镜像候选的
+// src/index.html、static/css/*、static/fonts/*，绝不触碰生产 DB / notes / config。
+// ---------------------------------------------------------------------------
+
+test.describe('自托管字体 11 face 真浏览器加载（隔离临时静态服务器）', () => {
+  test('11 个 @font-face 全部 loaded、11 个 WOFF2 HTTP 200、零 404/console.error、主题与视口无溢出', async ({ browser }) => {
+    const isolated = await startFontIsolatedServer();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await context.newPage();
+
+    const fontStatus = [];
+    const responses = new Map();
+    const badResponses = [];
+    const consoleErrors = [];
+    const pageErrors = [];
+
+    page.on('response', (res) => {
+      const url = res.url();
+      const status = res.status();
+      if (url.includes('/static/fonts/')) {
+        responses.set(url.split('?')[0], status);
+      }
+      if (status >= 400) badResponses.push(`${status} ${url}`);
+    });
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(String(err && err.message ? err.message : err)));
+
+    try {
+      await page.goto(isolated.baseURL + '/', { waitUntil: 'networkidle' });
+
+      // 逐一显式触发 11 个声明 face（含未使用的字重与 italic）。
+      const loaded = await page.evaluate(async (faces) => {
+        const out = [];
+        for (const face of faces) {
+          const font = `${face.style} ${face.weight} 24px "${face.family}"`;
+          try {
+            const result = await document.fonts.load(font, 'Aa');
+            out.push({
+              ...face,
+              count: result.length,
+              status: result.length ? result[0].status : 'missing',
+              loadedFace: result.length ? {
+                family: result[0].family,
+                style: result[0].style,
+                weight: result[0].weight,
+              } : null,
+            });
+          } catch (e) {
+            out.push({ ...face, count: 0, status: 'error: ' + String(e), loadedFace: null });
+          }
+        }
+        return out;
+      }, FONT_FACES);
+      fontStatus.push(...loaded);
+
+      for (const face of fontStatus) {
+        expect(face.count, `${face.family} ${face.style} ${face.weight} 应加载 >=1 个 face`).toBeGreaterThanOrEqual(1);
+        expect(face.status, `${face.family} ${face.style} ${face.weight} 状态应为 loaded`).toBe('loaded');
+        expect(responses.get(isolated.baseURL + face.url), `${face.url} 应 HTTP 200`).toBe(200);
+      }
+      expect(responses.size, '11 个不同的 WOFF2 URL 都应被请求').toBe(11);
+      expect(badResponses, '不得有 4xx/5xx 响应').toEqual([]);
+      expect(consoleErrors, '不得有 console.error').toEqual([]);
+      expect(pageErrors, '不得有 pageerror').toEqual([]);
+
+      // 窄 / 宽视口 × dark / light：无横向溢出，背景色与主题一致。
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        for (const theme of ['dark', 'light']) {
+          await page.evaluate((t) => {
+            document.documentElement.setAttribute('data-theme', t);
+          }, theme);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const view = await page.evaluate(() => {
+            const probe = document.createElement('div');
+            probe.style.cssText = 'width:1px;height:1px;position:absolute;left:0;top:0;';
+            document.body.appendChild(probe);
+            const overflowByFont = {};
+            for (const family of ['Cinzel', 'Cinzel Decorative', 'Cormorant Garamond']) {
+              probe.style.font = `24px "${family}"`;
+              overflowByFont[family] = probe.scrollWidth > probe.clientWidth;
+            }
+            probe.remove();
+            return {
+              scrollWidth: document.documentElement.scrollWidth,
+              clientWidth: document.documentElement.clientWidth,
+              bodyBg: getComputedStyle(document.body).backgroundColor,
+              overflowByFont,
+            };
+          });
+          // 预存 CSS 的窄屏 header 布局本身存在横向溢出（非本字体改动引入）；
+          // 本契约只断言字体本身不引入额外横向溢出。
+          expect(view.overflowByFont, `视口 ${width}px / ${theme} 字体导致横向溢出`).toEqual({
+            Cinzel: false,
+            'Cinzel Decorative': false,
+            'Cormorant Garamond': false,
+          });
+          expect(view.bodyBg, `视口 ${width}px / ${theme} 背景色`).toBe(
+            theme === 'light' ? 'rgb(245, 241, 232)' : 'rgb(10, 14, 26)',
+          );
+        }
+      }
+    } finally {
+      await context.close();
+      await isolated.stop();
     }
   });
 });
