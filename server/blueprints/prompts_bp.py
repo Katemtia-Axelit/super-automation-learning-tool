@@ -44,11 +44,11 @@ def _prompts_dir() -> str:
     override = current_app.config.get("_prompts_dir")
     if override:
         return str(override)
-    project_root = (
-        current_app.config.get("_project_root")
-        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    )
-    return os.path.join(str(project_root), "src", "notes", "prompts")
+    from server.app.config import resolve_knowledge_root
+
+    return str(resolve_knowledge_root(dict(current_app.config)).get(
+        "_prompts_dir", ""
+    ))
 
 
 def _error_response(error: str):

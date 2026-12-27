@@ -2028,5 +2028,378 @@ class RecoveryRealDataUntouchedTests(unittest.TestCase):
                 self.assertTrue(path.is_file())
 
 
+# ===========================================================================
+# #142 定向纠正：外部知识根保护与配置 fail-closed（全部 synthetic-only）
+# ===========================================================================
+
+
+class _KnowledgeRootPublisherTests(unittest.TestCase):
+    """用 %TEMP% 合成配置与合成外部知识根验证发布器保护闸门。"""
+
+    SENTINEL = "SYNTHETIC_CONFIG_SECRET_SENTINEL_DO_NOT_LEAK"
+
+    def setUp(self):
+        from server.app import config as app_config
+
+        self._app_config = app_config
+        self._orig_config_path = app_config.config_path
+        self._orig_project_root = app_config.PROJECT_ROOT
+        self._tmp = tempfile.TemporaryDirectory(prefix="lt_pub_kr_")
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(self._restore_config_path)
+        self.tmp = Path(self._tmp.name)
+        self._app_config.PROJECT_ROOT = str(self.tmp / "synthetic_project")
+        self.cfg_file = self.tmp / "config.json"
+        self.policy_dir = self.tmp / "agent-policy"
+        self.policy_dir.mkdir()
+        self.external_root = self.tmp / "ext_knowledge"
+        self.external_root.mkdir()
+        self.addCleanup(self._restore_config_path)
+        self._set_config_file(self.cfg_file)
+
+    def _restore_config_path(self):
+        self._app_config.config_path = self._orig_config_path
+        self._app_config.PROJECT_ROOT = self._orig_project_root
+
+    def _set_config_file(self, path: Path):
+        self._app_config.config_path = lambda: str(path)
+
+    def _write_config(self, doc: dict):
+        self.cfg_file.write_text(
+            json.dumps(doc, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def _assert_nothing_written(self):
+        self.assertFalse((self.policy_dir / agent_policy.POLICY_FILENAME).exists())
+        self.assertFalse(
+            (self.policy_dir / agent_policy_publisher.HISTORY_DIRNAME).exists()
+        )
+        self.assertFalse(
+            (self.policy_dir / agent_policy_publisher.RECEIPTS_DIRNAME).exists()
+        )
+        self.assertFalse(
+            (self.policy_dir / agent_policy_publisher.LOCK_FILENAME).exists()
+        )
+
+    def _publish_to(self, target):
+        return agent_policy_publisher.publish(
+            str(target),
+            VALID_PROPOSAL,
+            proposal_digest_expected=agent_policy_publisher.proposal_digest(VALID_PROPOSAL),
+            approval_evidence=VALID_EVIDENCE,
+            authorize=True,
+            authorization_note=AUTH_NOTE,
+        )
+
+    def test_invalid_knowledge_root_config_refuses_publish(self):
+        """显式非法 / 不可读 / 坏 JSON / 非对象 → 拒绝发布且零写入、不泄露内容。"""
+        cases = []
+        for idx, bad in enumerate((None, "", "../outside_root", "C:notes")):
+            bad_cfg = self.tmp / ("bad_explicit_%d.json" % idx)
+            bad_cfg.write_text(
+                json.dumps({"knowledge_root": bad}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            cases.append(("explicit:" + repr(bad), bad_cfg))
+
+        corrupt = self.tmp / "corrupt.json"
+        corrupt.write_text("{not json " + self.SENTINEL, encoding="utf-8")
+        cases.append(("corrupt_json", corrupt))
+
+        non_object = self.tmp / "non_object.json"
+        non_object.write_text(json.dumps([self.SENTINEL]), encoding="utf-8")
+        cases.append(("non_object", non_object))
+
+        import builtins
+
+        unreadable = self.tmp / "unreadable.json"
+        unreadable.write_text(
+            json.dumps({"knowledge_root": self.SENTINEL}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        unreadable_str = str(unreadable)
+        original_open = builtins.open
+
+        def _deny_open(file, *args, **kwargs):
+            if str(file) == unreadable_str:
+                raise OSError("synthetic unreadable config")
+            return original_open(file, *args, **kwargs)
+
+        for label, cfg_path in cases:
+            with self.subTest(case=label):
+                self._set_config_file(cfg_path)
+                with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                    self._publish_to(self.policy_dir)
+                self.assertEqual(ctx.exception.code, "knowledge_root_config_invalid")
+                self.assertNotIn(self.SENTINEL, str(ctx.exception))
+                self._assert_nothing_written()
+
+        builtins.open = _deny_open
+        try:
+            self._set_config_file(unreadable)
+            with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                self._publish_to(self.policy_dir)
+            self.assertEqual(ctx.exception.code, "knowledge_root_config_invalid")
+            self.assertNotIn(self.SENTINEL, str(ctx.exception))
+            self._assert_nothing_written()
+        finally:
+            builtins.open = original_open
+
+        # 只读目标检查同样不得被配置异常误判为放行（最后恢复坏 JSON 配置）。
+        self._set_config_file(corrupt)
+        with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+            agent_policy_publisher._assert_safe_target(str(self.policy_dir))
+        self.assertEqual(ctx.exception.code, "knowledge_root_config_invalid")
+
+    def test_missing_config_file_still_allows_normal_temp_publish(self):
+        """缺文件保留默认兼容，普通 %TEMP% 目标可正常发布。"""
+        self._set_config_file(self.tmp / "nonexistent.json")
+        result = self._publish_to(self.policy_dir)
+        self.assertEqual(result["outcome"], "published")
+        self.assertTrue((self.policy_dir / agent_policy.POLICY_FILENAME).is_file())
+
+    def test_existing_nonregular_config_path_refuses_publish(self):
+        """配置路径已存在但为目录 / 断链 → 拒绝发布且零写入、不回落默认。"""
+        dir_cfg = self.tmp / "config_dir.json"
+        dir_cfg.mkdir()
+        cases = [("directory", dir_cfg)]
+
+        dangling = self.tmp / "dangling_config.json"
+        try:
+            os.symlink(str(self.tmp / "missing_target.json"), str(dangling))
+        except (OSError, NotImplementedError, AttributeError):
+            pass
+        else:
+            cases.append(("dangling_symlink", dangling))
+
+        for label, cfg_path in cases:
+            with self.subTest(case=label):
+                self._set_config_file(cfg_path)
+                with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                    self._publish_to(self.policy_dir)
+                self.assertEqual(ctx.exception.code, "knowledge_root_config_invalid")
+                self.assertNotIn(self.SENTINEL, str(ctx.exception))
+                self._assert_nothing_written()
+
+    def test_drive_root_and_lookalike_prefix_normalization(self):
+        """纯字符串合成路径：盘符根不产生双分隔符，相似前缀仍可区分。"""
+        root = "C:/"
+        alt_root = "C:\\"
+        nested_root = "C:/ext_knowledge"
+        cases = [
+            (root, "C:/ext_knowledge/agent-policy", True),
+            (root, "C:/ext_knowledge", True),
+            (root, "C:/", True),
+            (alt_root, "C:\\ext_knowledge\\agent-policy", True),
+            (alt_root, "C:/Windows", True),
+            (nested_root, "C:/ext_knowledge", True),
+            (nested_root, "C:/ext_knowledge/agent-policy", True),
+            (nested_root, "C:/ext_knowledge2", False),
+            (nested_root, "C:/ext_knowledge_extra/agent-policy", False),
+            (nested_root, "C:/ext_knowledg", False),
+            (nested_root, "C:/other/agent-policy", False),
+        ]
+        for protected_root, candidate, expected in cases:
+            with self.subTest(root=protected_root, candidate=candidate):
+                normalized_root = agent_policy_publisher._normalized_protected_root(protected_root)
+                self.assertFalse(normalized_root.endswith(os.sep + os.sep))
+                self.assertEqual(
+                    agent_policy_publisher._is_under_protected_root(
+                        candidate, [normalized_root]
+                    ),
+                    expected,
+                )
+
+    def test_drive_root_config_blocks_realpath_escape_and_allows_temp(self):
+        """配置盘符根时，realpath 替身落入其下子路径被拒；普通 TEMP 仍可发布。"""
+        self._write_config({"knowledge_root": "C:/"})
+        roots = agent_policy_publisher._knowledge_root_targets()
+        self.assertEqual(len(roots), 1)
+        self.assertFalse(roots[0].endswith(os.sep + os.sep))
+        drive = os.path.splitdrive(os.path.normcase(os.path.abspath("C:/")))[0]
+        self.assertEqual(roots[0], drive + os.sep)
+
+        innocent = self.tmp / "drive-root-escape" / "agent-policy"
+        innocent.parent.mkdir()
+        original_realpath = os.path.realpath
+        escaped = drive + os.sep + "ext_knowledge" + os.sep + "agent-policy"
+
+        def _fake_realpath(path, *args, **kwargs):
+            if str(path).startswith(str(innocent)):
+                return escaped
+            return original_realpath(path, *args, **kwargs)
+
+        os.path.realpath = _fake_realpath
+        try:
+            with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                self._publish_to(innocent)
+            self.assertIn(
+                ctx.exception.code,
+                ("target_is_protected_path", "target_resolves_to_protected_path"),
+            )
+            self.assertFalse(innocent.exists())
+        finally:
+            os.path.realpath = original_realpath
+
+        # 盘符根是受保护根时，真实 TEMP 目标本来就在其下，应被文本闸门拒绝；
+        # 改回普通合成外部根后，TEMP 目标恢复正常发布。
+        with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+            self._publish_to(self.policy_dir)
+        self.assertEqual(ctx.exception.code, "target_is_protected_path")
+        self._assert_nothing_written()
+
+        self._write_config({"knowledge_root": str(self.external_root)})
+        self.assertEqual(self._publish_to(self.policy_dir)["outcome"], "published")
+
+    def test_external_knowledge_root_and_child_paths_are_protected(self):
+        """外部根本身与子路径在文本/realpath 替身下均被拒绝。"""
+        self._write_config({"knowledge_root": str(self.external_root)})
+        targets = [
+            self.external_root,
+            self.external_root / "agent-policy",
+            self.external_root / "sub" / "agent-policy",
+        ]
+
+        for target in targets:
+            with self.subTest(target=str(target)):
+                existed_before = target.exists()
+                with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                    self._publish_to(target)
+                self.assertEqual(ctx.exception.code, "target_is_protected_path")
+                self.assertEqual(target.exists(), existed_before)
+
+        # realpath 替身：文本形式落在合法 TEMP，但解析后落入外部根子路径。
+        innocent = self.tmp / "innocent" / "agent-policy"
+        innocent.parent.mkdir()
+        original_realpath = os.path.realpath
+
+        def _fake_realpath(path, *args, **kwargs):
+            text = str(path)
+            if text.startswith(str(innocent)):
+                return str(self.external_root / "agent-policy")
+            return original_realpath(path, *args, **kwargs)
+
+        os.path.realpath = _fake_realpath
+        try:
+            with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                self._publish_to(innocent)
+            self.assertEqual(ctx.exception.code, "target_resolves_to_protected_path")
+            self.assertFalse(innocent.exists())
+        finally:
+            os.path.realpath = original_realpath
+
+    def test_resolved_parent_into_external_root_is_protected(self):
+        """父目录重解析导致 target 文本无害但解析后落在外部根下 → 拒绝。"""
+        self._write_config({"knowledge_root": str(self.external_root)})
+        innocent = self.tmp / "harmless-parent" / "agent-policy"
+        innocent.parent.mkdir()
+        original_realpath = os.path.realpath
+        original_target = str(innocent)
+
+        def _fake_realpath(path, *args, **kwargs):
+            text = str(path)
+            if text == original_target or text == str(innocent.parent):
+                return str(self.external_root / "agent-policy")
+            return original_realpath(path, *args, **kwargs)
+
+        os.path.realpath = _fake_realpath
+        try:
+            with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                self._publish_to(innocent)
+            self.assertEqual(ctx.exception.code, "target_resolves_to_protected_path")
+            self.assertFalse(innocent.exists())
+        finally:
+            os.path.realpath = original_realpath
+
+    def test_normal_temp_policy_target_still_allowed(self):
+        """显式外部根存在 / 无外部根的正常合成配置下，普通 TEMP 目标仍可发布。"""
+        self._write_config({"knowledge_root": str(self.external_root)})
+        self.assertEqual(self._publish_to(self.policy_dir)["outcome"], "published")
+
+        second_dir = self.tmp / "plain-policy-2"
+        second_dir.mkdir()
+        self._write_config({"server": {"port": 5000}})
+        self.assertEqual(self._publish_to(second_dir)["outcome"], "published")
+
+    def test_backup_script_does_not_use_external_knowledge_root_env(self):
+        """只读断言：备份脚本不再读取 SAL_KNOWLEDGE_ROOT，保持本地固定路径。"""
+        source = (PROJECT_ROOT / "scripts" / "backup_user_data.bat").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("SAL_KNOWLEDGE_ROOT", source)
+        self.assertNotIn("KNOWLEDGE_ROOT", source)
+        self.assertIn('"src\\notes\\vault"', source)
+        self.assertIn('"src\\notes\\prompts"', source)
+        self.assertIn("外部备份需另行明确授权", source)
+
+    def test_legacy_obsidian_notes_directory_outside_project_is_protected(self):
+        """REPRO 2 publisher side: source=obsidian must not yield empty targets."""
+        from server.app import config as app_config
+
+        self._write_config({"obsidian": {"notes_directory": str(self.external_root)}})
+        derived = app_config.load_config()
+        self.assertEqual(derived["_knowledge_root_source"], "obsidian")
+        self.assertEqual(derived["_notes_dir"], str(self.external_root))
+        targets = agent_policy_publisher._knowledge_root_targets()
+        self.assertIn(
+            agent_policy_publisher._normalized_protected_root(str(self.external_root)),
+            targets,
+        )
+        for child in (
+            self.external_root,
+            self.external_root / "agent-policy",
+            self.external_root / "nested" / "agent-policy",
+        ):
+            with self.subTest(target=str(child)):
+                with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                    self._publish_to(child)
+                self.assertEqual(ctx.exception.code, "target_is_protected_path")
+
+        innocent = self.tmp / "harmless" / "agent-policy"
+        innocent.parent.mkdir()
+        original_realpath = os.path.realpath
+        innocent_str = str(innocent)
+        resolved_legacy = str(self.external_root / "agent-policy")
+
+        def _fake_realpath(path, *args, **kwargs):
+            if str(path).startswith(innocent_str):
+                return resolved_legacy
+            return original_realpath(path, *args, **kwargs)
+
+        os.path.realpath = _fake_realpath
+        try:
+            with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+                self._publish_to(innocent)
+            self.assertEqual(ctx.exception.code, "target_resolves_to_protected_path")
+        finally:
+            os.path.realpath = original_realpath
+        self.assertFalse(innocent.exists())
+
+    def test_default_and_explicit_knowledge_root_publisher_cases(self):
+        """正常默认（缺配置）与显式 knowledge_root 均保留既有语义。"""
+        from server.app import config as app_config
+
+        # 默认：缺配置文件，普通 TEMP 目标仍可发布。
+        self._set_config_file(self.tmp / "nonexistent_default.json")
+        self.assertEqual(app_config.load_config()["_knowledge_root_source"], "default")
+        self.assertEqual(self._publish_to(self.policy_dir)["outcome"], "published")
+
+        # 显式 knowledge_root 优先级高于 legacy obsidian（不改变优先级）。
+        self._set_config_file(self.cfg_file)
+        self._write_config({
+            "knowledge_root": str(self.external_root),
+            "obsidian": {"notes_directory": str(self.tmp / "legacy_other")},
+        })
+        derived = app_config.load_config()
+        self.assertEqual(derived["_knowledge_root_source"], "knowledge_root")
+        self.assertEqual(derived["_knowledge_root"], str(self.external_root))
+        second_dir = self.tmp / "plain-explicit-policy"
+        second_dir.mkdir()
+        self.assertEqual(self._publish_to(second_dir)["outcome"], "published")
+        with self.assertRaises(agent_policy_publisher.PublisherError) as ctx:
+            self._publish_to(self.external_root / "agent-policy")
+        self.assertEqual(ctx.exception.code, "target_is_protected_path")
+
+
 if __name__ == "__main__":
     unittest.main()

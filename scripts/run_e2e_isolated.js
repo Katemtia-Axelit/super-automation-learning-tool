@@ -61,9 +61,16 @@ const GUARD = require('./guard/protected_paths_guard.js');
 // A. Node fs 守卫：事前阻断生产数据访问
 // ---------------------------------------------------------------------------
 
-// 安装守卫（受保护区域：data/**、config/**、src/notes/**）。
-// 一旦有任何代码试图打开这些路径 → 立即抛错 → 本次运行失败。
-const guardState = GUARD.install({ projectRoot: PROJECT_ROOT });
+// 安装守卫（含 server.app.config.load_config 解析出的显式 knowledge_root，
+// 以及旧 data/**、config/**、src/notes/**）；一旦有任何代码试图打开这些路径
+// → 立即抛错 → 本次运行失败。
+// 未设置 SAL_KNOWLEDGE_ROOT 时不传 undefined 覆盖预加载阶段已解析的根。
+const guardState = GUARD.install({
+  projectRoot: PROJECT_ROOT,
+  ...(process.env.SAL_KNOWLEDGE_ROOT !== undefined
+    ? { knowledgeRoot: process.env.SAL_KNOWLEDGE_ROOT }
+    : {})
+});
 
 // ---------------------------------------------------------------------------
 // 合成 Factory 生命周期

@@ -17,6 +17,7 @@ mkdir "%DEST%\config" 2>nul
 mkdir "%DEST%\src\notes\vault" 2>nul
 mkdir "%DEST%\src\notes\prompts" 2>nul
 
+rem #142: 本脚本只做本地备份；外部备份需另行明确授权。
 echo ============================================
 echo   User Data Backup
 echo   Target: %DEST%

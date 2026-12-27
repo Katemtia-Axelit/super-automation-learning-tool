@@ -87,7 +87,13 @@ def create_app(config=None):
     )
     CORS(app)
     # Inject derived paths into app.config for blueprints to read.
+    # #142：知识根及派生目录由 ``server.app.config`` 唯一解析 ⇒
+    # Factory 与 Legacy 入口注入同一组绝对路径结果。
     app.config["_db_path"] = cfg["_db_path"]
+    if cfg.get("_knowledge_root"):
+        app.config["_knowledge_root"] = cfg["_knowledge_root"]
+    if cfg.get("_knowledge_root_source"):
+        app.config["_knowledge_root_source"] = cfg["_knowledge_root_source"]
     app.config["_notes_dir"] = cfg["_notes_dir"]
     app.config["_project_root"] = cfg["_project_root"]
     # AR03-ROUTE-G03（#59-b）：把配置 **子对象** 也注入 app.config，
@@ -109,8 +115,8 @@ def create_app(config=None):
     if cfg.get("_agent_policy_dir"):
         app.config["_agent_policy_dir"] = cfg["_agent_policy_dir"]
     # AR03-ROUTE-G03（#59-b）：raw / 已分类 目录可被 cfg 覆盖。
-    # legacy 的 ``RAW_DIR`` / ``CLASSIFIED_DIR`` 挂在 ``src/notes/`` 下，
-    # **不**在 vault 里 ⇒ 必须独立解析（否则 Agent 域读错目录）。
+    # #142：缺省时它们由解析后的知识根派生（旧布局为
+    # ``<project_root>/src/notes/{未分类,已分类}``，**不**在 vault 里）。
     if cfg.get("_raw_dir"):
         app.config["_raw_dir"] = cfg["_raw_dir"]
     if cfg.get("_classified_dir"):

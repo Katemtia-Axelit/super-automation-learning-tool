@@ -139,19 +139,41 @@ def merge_config_payload(
 def save_config(path: str, data: Dict[str, Any]) -> Dict[str, Any]:
     """把配置 **原子** 写入 ``path``。
 
+    写入前先由 ``server.app.config``（路径唯一 owner）校验既有配置与合并后的
+    显式路径；任何非法即抛异常，**绝不** 触碰 ``path`` 的原字节。
+
     返回 ``{"success": True, "message": "Config saved successfully"}``。
 
     失败时抛异常（调用方负责转成 200 + ``success: False`` —— 与 legacy
     的错误语义逐条一致）。
     """
+    from server.app.config import (
+        ConfigPathError,
+        _assert_config_path_is_regular_file,
+        resolve_knowledge_root,
+    )
+
+    if not isinstance(data, dict):
+        raise ConfigPathError("config/config.json: 请求体必须是 JSON 对象")
+
     existing: Dict[str, Any] = {}
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8") as handle:
-            loaded = json.load(handle)
-        if isinstance(loaded, dict):
-            existing = loaded
+    if os.path.lexists(path):
+        _assert_config_path_is_regular_file(path)
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            raise ConfigPathError(
+                "config/config.json: 配置文件不可读或 JSON 损坏"
+            ) from exc
+        if not isinstance(loaded, dict):
+            raise ConfigPathError("config/config.json: 配置顶层必须是 JSON 对象")
+        existing = loaded
 
     merged = merge_config_payload(existing, data)
+    # 复用路径 owner 的显式路径校验（knowledge_root / 旧 obsidian 路径），
+    # 保证落盘后的配置与 load_config 的 fail-closed 语义一致。
+    resolve_knowledge_root(merged, merged)
 
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)

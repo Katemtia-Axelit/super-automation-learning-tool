@@ -174,17 +174,22 @@ def safe_prompt_basename(name: Any) -> Optional[str]:
 
 
 def resolve_prompt_path(prompt_file: Any, prompts_dir: str) -> Optional[str]:
-    """把提示词文件名解析为绝对路径；不存在返回 ``None``。
+    """把提示词文件名解析为绝对路径；不存在或越界返回 ``None``。
 
     找不到时尝试补 ``.md`` 扩展名。
     """
-    if not prompt_file:
+    if not prompt_file or not isinstance(prompt_file, str):
         return None
-    base = os.path.join(prompts_dir, prompt_file)
-    if os.path.isfile(base):
-        return base
-    if not str(prompt_file).endswith(".md"):
-        alt = base + ".md"
+    from server.repositories.vault_repo import _safe_join
+
+    base = os.path.abspath(prompts_dir)
+    safe = _safe_join(base, prompt_file)
+    if safe is None:
+        return None
+    if os.path.isfile(safe):
+        return safe
+    if not safe.endswith(".md"):
+        alt = safe + ".md"
         if os.path.isfile(alt):
             return alt
     return None
