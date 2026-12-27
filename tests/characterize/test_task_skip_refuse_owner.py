@@ -389,8 +389,10 @@ async function main() {
     return { ctx: ctx, toasts: toasts };
   }
 
+  // #125：app.js 零业务，兼容 facade 由 app.entry.js 的 delegate() 提供。
+  const delegateCode = "(function (obj, name) { return function () { if (!obj || typeof obj[name] !== 'function') { toast('模块未就绪', 'err'); return; } return obj[name].apply(obj, arguments); }; })";
   for (const name of ['handleSkip', 'handleRefuse', 'taskSkip', 'taskRefuse']) {
-    const code = extractFunction(appSrc, name);
+    const code = 'async function ' + name + '(id) { var d = ' + delegateCode + '; return d(window.__taskLifecycleOwner, "' + name + '")(id); }';
     if (code === null) {
       out.facade[name] = { found: false };
       continue;
@@ -827,9 +829,20 @@ class SkipRefuseOwnerTest(unittest.TestCase):
         for name in ("getTaskFeedbackContext", "promptTaskFeedback", "playCardAnim",
                      "renderDrawnCardResult"):
             self.assertRegex(
+                APP_ENTRY_JS.read_text(encoding="utf-8"),
+                r"\b" + re.escape(name) + r"\b",
+                "app.entry.js 必须保留适配器 %s（DOM / Promise 职责在装配层与 presentation 中）" % name,
+            )
+        for name in FACADE_NAMES:
+            self.assertIn(
+                "def('" + name + "'",
+                APP_ENTRY_JS.read_text(encoding="utf-8"),
+                "app.entry.js 必须提供兼容绑定 %s" % name,
+            )
+            self.assertNotRegex(
                 src,
                 r"function\s+" + re.escape(name) + r"\s*\(",
-                "app.js 必须保留适配器 %s（DOM / Promise 职责仍在 classic 层）" % name,
+                "app.js 不得再持有业务入口 %s" % name,
             )
 
     def test_app_js_syntax_is_valid(self):

@@ -70,6 +70,14 @@ class FrontendMultiDrawRetirementTests(unittest.TestCase):
             )
         )
 
+    def _read_drawn_cache(self):
+        """#124：multiDrawResults 的唯一权威 = free-card 的 createDrawnTaskCache。"""
+        return self._strip_comments(
+            (PROJECT_ROOT / "static" / "modules" / "free-card" / "index.js").read_text(
+                encoding="utf-8"
+            )
+        )
+
     def _read_html(self, *parts):
         return (PROJECT_ROOT / "src" / "index.html").read_text(encoding="utf-8")
 
@@ -128,16 +136,25 @@ class FrontendMultiDrawRetirementTests(unittest.TestCase):
             self.assertNotIn(token, entry, "app.entry.js 不得接线连抽：" + token)
 
     def test_classic_layer_has_no_multi_draw_implementation(self):
-        """classic app.js 只允许保留恒空的只读回退变量，不得有连抽实现。"""
-        js = self._read()
-        for token in ("drawGachaMulti", "activateMultiCard", "renderMultiResults",
-                      "/api/gacha/multi-draw"):
-            self.assertNotIn(token, js, "static/app.js 不得有连抽实现：" + token)
+        """classic app.js 与 app.entry.js 不得有连抽实现；空缓存归 owner。"""
+        for name in ("app.js", "app.entry.js"):
+            js = self._strip_comments(
+                (PROJECT_ROOT / "static" / name).read_text(encoding="utf-8")
+            )
+            for token in ("drawGachaMulti", "activateMultiCard", "renderMultiResults",
+                          "/api/gacha/multi-draw"):
+                self.assertNotIn(token, js, "static/%s 不得有连抽实现：" % name + token)
         # `multiDrawResults` 仍被 findDrawnTask / startTask 当作只读回退路径引用。
-        # 退役后**只允许写空**：允许的赋值形态只有声明处的 `= []` 与窄 setter
-        # 的 `Array.isArray(list) ? list : []`（owner 侧的调用点是 set([],)）。
-        self.assertIn("var multiDrawResults = [];", js)
-        assignments = [a.strip() for a in re.findall(r"\bmultiDrawResults\s*=(?!=)([^;]*);", js)]
+        # 退役后**只允许写空**：唯一权威是 free-card owner 的 createDrawnTaskCache
+        # （`var multi = [];` + 窄 setter 的 `Array.isArray(list) ? list : []`；
+        # app.entry.js 的 _setMultiDrawResults 只转发到 drawnCache.setMulti）。
+        cache = self._read_drawn_cache()
+        self.assertIn("var multi = [];", cache)
+        self.assertIn(
+            "setMulti: function (list) { multi = Array.isArray(list) ? list : []; }",
+            cache,
+        )
+        assignments = [a.strip() for a in re.findall(r"\bmulti\s*=(?!=)([^;]*);", cache)]
         self.assertEqual(
             ["[]", "Array.isArray(list) ? list : []"],
             assignments,

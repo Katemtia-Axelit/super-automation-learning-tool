@@ -198,100 +198,46 @@ class FreeCardModuleContractTests(unittest.TestCase):
                 "自由卡 owner 必须覆盖入口：" + name,
             )
 
-    def test_classic_layer_keeps_thin_facades(self):
-        """classic 层保留 **同名** facade（inline handler 依赖这些名字）。"""
+    def test_classic_layer_keeps_approved_sal_delegations_only(self):
+        """#125：app.js 零业务实现，只保留批准的 5 个 SAL.core 委托。"""
         code = _read(APP_JS)
-        for name in (
-            "openFreeCardAcceptForm",
-            "cancelFreeCardAcceptForm",
-            "submitFreeCardAccept",
-            "suggestFreeCardActivity",
-            "openFreeCardEndForm",
-            "cancelFreeCardEndForm",
-            "submitFreeCardEnd",
-            "isFreeCardTask",
-            "resolveFreeCardMinutes",
-            "normalizeFreeCardInputs",
-        ):
-            self.assertIn(
-                "function " + name + "(",
-                code,
-                "app.js 丢失 facade：" + name,
-            )
+        fns = re.findall(r'^[ \t]*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(', code, re.M)
+        approved = ('api', 'toast', 'showModal', 'closeModal', 'escapeHtml')
+        self.assertEqual(
+            set(approved), set(fns),
+            'static/app.js 只允许 5 个 SAL.core 委托函数，实际：%s' % fns,
+        )
+        for name in approved:
+            self.assertIn('SAL.core', _function_body(code, name))
+
+    def test_html_has_no_inline_business_handlers(self):
+        """#124：src/index.html 零 inline on* 业务属性，全部 owner 监听。"""
+        html = _read(PROJECT_ROOT / 'src' / 'index.html')
+        self.assertIsNone(
+            re.search(r'\son(click|change|input|keydown|keyup|submit)\s*=\s*["\']', html, re.I),
+            'src/index.html 不得保留 inline on* 业务属性',
+        )
 
     def test_facades_delegate_to_owner(self):
-        """FE-2 / #108 完成后：classic 层每个自由卡门面都必须 **转发** 到 owner。
-
-        迁移前本条记录的是「classic 尚未转发」的过渡事实。迁移已完成，因此
-        按当时的「恢复条件」改回原断言：每个 facade 体内必须出现 owner 调用
-        （`window.__freeCardOwner`），且不得再持有业务实现。
-
-        例外：`resolveDockFreeCardTaskId` / `openFreeCardEndFormFromDock`
-        是 Dock 侧适配函数（classic 计时/识别逻辑），仍属 classic 层；
-        它们不在此名单内。
-        """
-        code = _read(APP_JS)
-        owner_text = _read(MODULES / "free-card" / "index.js")
-
-        # ① owner 导出完整方法集
+        """#125：自由卡入口由 owner 唯一实现，app.entry.js 提供只读兼容 getter。"""
+        entry = _read(STATIC / 'app.entry.js')
+        owner_text = _read(MODULES / 'free-card' / 'index.js')
         owner_methods = set(
-            re.findall(r"^\s*(\w*[Ff]reeCard\w*):\s*\w+\s*,", owner_text, re.M)
+            re.findall(r'^\s*(\w*[Ff]reeCard\w*):\s*\w+\s*,', owner_text, re.M)
         )
-        self.assertTrue(owner_methods, "自由卡 owner 必须导出入口方法集")
-
-        # ② classic facade 名单中，**owner 覆盖的那部分**必须同名可转发
-        classic_facades = set(
-            re.findall(
-                r"^(?:async\s+)?function\s+(\w*[Ff]reeCard\w*)\s*\(", code, re.M
-            )
-        )
-        self.assertTrue(classic_facades, "classic 层必须保留自由卡 facade")
-        shared = sorted(classic_facades & owner_methods)
-        self.assertTrue(
-            shared,
-            "classic facade 与 owner 方法集必须存在交集（转发目标）",
-        )
-        # owner 覆盖的核心入口必须同时存在于两侧
+        self.assertTrue(owner_methods, '自由卡 owner 必须导出入口方法集')
         core = (
-            "openFreeCardAcceptForm",
-            "cancelFreeCardAcceptForm",
-            "submitFreeCardAccept",
-            "suggestFreeCardActivity",
-            "openFreeCardEndForm",
-            "cancelFreeCardEndForm",
-            "submitFreeCardEnd",
-            "isFreeCardTask",
-            "resolveFreeCardMinutes",
-            "normalizeFreeCardInputs",
+            'openFreeCardAcceptForm', 'cancelFreeCardAcceptForm',
+            'submitFreeCardAccept', 'suggestFreeCardActivity',
+            'openFreeCardEndForm', 'cancelFreeCardEndForm',
+            'submitFreeCardEnd', 'isFreeCardTask',
+            'resolveFreeCardMinutes', 'normalizeFreeCardInputs',
         )
         for name in core:
-            self.assertIn(name, owner_methods, "owner 缺少入口：" + name)
-            self.assertIn(
-                name,
-                classic_facades,
-                "classic 层丢失 facade（inline handler 依赖）：" + name,
-            )
-
-        # ③ 每个核心 facade 都必须转发到 owner（迁移已完成）
-        for name in core:
-            body = _function_body(code, name)
-            self.assertTrue(body, "classic 层缺少 facade 实现：" + name)
-            self.assertIn(
-                "window.__freeCardOwner",
-                body,
-                "classic 门面 " + name + "() 必须转发到 window.__freeCardOwner",
-            )
-            self.assertRegex(
-                body,
-                r"owner\.\w+\(",
-                "classic 门面 " + name + "() 必须调用 owner 的同名方法",
-            )
-            for forbidden in ("/api/", "FREE_CARD_", "createElement("):
-                self.assertNotIn(
-                    forbidden,
-                    body,
-                    "classic 门面 " + name + "() 不得含有业务实现（" + forbidden + "）",
-                )
+            self.assertIn(name, owner_methods, 'owner 缺少入口：' + name)
+            self.assertIn(name, entry, 'app.entry.js 缺少兼容绑定：' + name)
+        for forbidden in ('/api/', 'FREE_CARD_', 'createElement('):
+            self.assertNotIn(forbidden, _read(APP_JS), 'app.js 不得含自由卡业务实现')
 
     def test_free_card_owner_never_creates_second_timer(self):
         """自由卡 owner **绝不** 自建计时器 —— 一切经 timer owner。"""

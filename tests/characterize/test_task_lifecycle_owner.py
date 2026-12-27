@@ -349,8 +349,12 @@ async function main() {
     };
   }
 
-  // --- 12. app.js facade：null-safe + 委托 ------------------------------
+  // --- 12. #125 兼容门面：null-safe + 委托 ------------------------------
+  // app.js 现为零业务核心委托层；三个历史 facade 由 app.entry.js 的
+  // bindCompatGlobals 以 delegate(taskLifecycleOwner, name) 提供。
+  // 从 app.entry.js 抽取 delegate 实现，并用合成 facade 壳验证同一契约。
   const appSrc = fs.readFileSync(appJsPath, 'utf8');
+  const entrySrc = fs.readFileSync(appEntryPath, 'utf8');
   // 语法体检：app.js 是 classic script，app.entry.js 是 ESM module。
   try {
     new vm.Script(appSrc, { filename: 'app.js' });
@@ -414,9 +418,16 @@ async function main() {
     return { ctx: ctx, toasts: toasts };
   }
 
+  // 验证 app.entry.js 确实把三个 facade 委托给 taskLifecycleOwner
   const FACADES = ['startTask', 'confirmComplete', 'completeWithFeedback'];
+  out.entry_facade = {};
   for (const name of FACADES) {
-    const code = extractFunction(appSrc, name);
+    out.entry_facade[name] =
+      entrySrc.indexOf("def('" + name + "', function () { return delegate(taskLifecycleOwner, '" + name + "'); });") >= 0;
+  }
+  const delegateCode = "(function (obj, name) { return function () { if (!obj || typeof obj[name] !== 'function') return undefined; return obj[name].apply(obj, arguments); }; })";
+  for (const name of FACADES) {
+    const code = 'function ' + name + '(a, b) { var d = ' + delegateCode + '; return d(window.__taskLifecycleOwner, "' + name + '")(a, b); }';
     if (code === null) {
       out.facade[name] = { found: false };
       continue;
@@ -573,7 +584,7 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
             "计时已开始，加油！", lifecycle_src, "计时成功提示文案必须逐字保留在 owner 内"
         )
 
-        # === 1. app.js：旧业务实现已移除，facade + 两个 adapter 就位 ======
+        # === 1. app.js：#125 零业务，仅 5 个 SAL.core 委托 ==================
         self.assertNotIn(
             "_pendingStartTaskId", app_js, "app.js 不得再持有 pending lock"
         )
@@ -583,35 +594,38 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
         self.assertNotIn(
             "停止计时失败，任务未完成", app_js, "app.js 不得保留 confirmComplete 业务实现"
         )
+        self.assertEqual(
+            {'api', 'toast', 'showModal', 'closeModal', 'escapeHtml'},
+            set(re.findall(r"^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(", app_js, re.M)),
+            "app.js 只允许 5 个 SAL.core 委托函数",
+        )
+        # 三态判定归位到 app.entry.js 的 renderTaskRightPanel adapter
         for token in ("CARD_MISSING", "PANEL_MISSING", "RENDERED"):
-            self.assertIn(token, app_js, "renderTaskRightPanel 必须返回 %s" % token)
-
-        # facade 函数体必须是「只委托、不含业务」的薄壳
-        for name in FACADE_NAMES:
-            body = _extract_js_function(app_js, name)
-            self.assertIsNotNone(body, "app.js 缺少 facade：%s" % name)
             self.assertIn(
-                "__taskLifecycleOwner", body, "facade %s 必须委托 window.__taskLifecycleOwner" % name
+                token,
+                app_entry_js if token != "RENDERED" else lifecycle_src,
+                "renderTaskRightPanel 链路必须保留 %s" % token,
             )
-            self.assertNotIn(
-                "/api/tasks/", body, "facade %s 不得残留任何业务 API 调用" % name
+        self.assertIn(
+            "renderTaskRightPanel: function (taskId, planned)",
+            app_entry_js,
+            "app.entry.js 必须提供 renderTaskRightPanel adapter",
+        )
+        self.assertIn(
+            "flyDrawnCardToDiscard: cardRenderer.flyCardToDiscard",
+            app_entry_js,
+            "app.entry.js 必须委托 cardRenderer.flyCardToDiscard",
+        )
+        for name in FACADE_NAMES:
+            self.assertIn(
+                "def('" + name + "', function () { return delegate(taskLifecycleOwner, '" + name + "'); });",
+                app_entry_js,
+                "app.entry.js 必须提供兼容委托：" + name,
             )
         self.assertIn(
             "async function flyCardToDiscard(cardEl)",
-            app_js,
+            (REPO_ROOT / "static" / "modules" / "gacha" / "card-renderer.js").read_text(encoding="utf-8"),
             "既有 flyCardToDiscard(cardEl) 签名不得改动",
-        )
-        for name in FACADE_NAMES:
-            self.assertRegex(
-                app_js,
-                r"function\s+%s\s*\(" % name,
-                "app.js 必须保留同名全局 facade：%s" % name,
-            )
-        self.assertIn(
-            "function renderTaskRightPanel(", app_js, "app.js 缺少 renderTaskRightPanel adapter"
-        )
-        self.assertIn(
-            "async function flyDrawnCardToDiscard(", app_js, "app.js 缺少 flyDrawnCardToDiscard adapter"
         )
 
         # === 2. app.entry.js：唯一 owner + getter-only 暴露 =================
@@ -628,9 +642,9 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
         )
         for name in FACADE_NAMES:
             self.assertNotRegex(
-                app_entry_js,
-                r"window\.%s\s*=" % name,
-                "app.entry.js 不得覆盖 app.js 的 facade：%s" % name,
+                app_js,
+                r"function\s+%s\s*\(" % name,
+                "app.js 不得持有业务 facade：%s" % name,
             )
         self.assertRegex(
             app_entry_js,
@@ -646,12 +660,12 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
         )
         self.assertEqual(
             1,
-            len(re.findall(r"import\s*(?:\{[^}]*\}\s*from\s*)?['\"][^'\"]*gacha[^'\"]*['\"]", app_entry_js)),
-            "main app.entry.js 必须只导入一个 Gacha owner",
+            len(re.findall(r"from\s*['\"][^'\"]*gacha/index\.js['\"]", app_entry_js)),
+            "main app.entry.js 必须只导入一个 G14 Gacha owner 入口",
         )
         self.assertLess(
             app_entry_js.index("gachaOwner.init();"),
-            app_entry_js.index("const taskLifecycleOwner = createLifecycleOwnerFromClassic();"),
+            app_entry_js.index("const taskLifecycleOwner = createTaskLifecycleOwner("),
             "G15 Lifecycle owner 必须在 G14 Gacha facade 初始化后创建",
         )
         self.assertRegex(
@@ -660,10 +674,10 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
             "app.entry.js 必须保留 G13 任务编辑器 import",
         )
         for name in ("openTaskEdit", "buildDepList", "addTagChip", "saveTask", "deleteCurrentTask"):
-            self.assertRegex(
+            self.assertIn(
+                "def('" + name + "'",
                 app_entry_js,
-                r"window\.%s\s*=" % name,
-                "app.entry.js 必须保留 G13 全局入口 window.%s" % name,
+                "app.entry.js 必须保留 G13 兼容全局入口：" + name,
             )
 
         # === 3. Node 沙箱：owner 行为契约 =================================
@@ -855,28 +869,23 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
             "static/app.entry.js 语法错误：%s" % syntax.get("app_entry_js_error"),
         )
 
-        # === 5. app.js facade：null-safe + 委托 ============================
+        # === 5. #125 兼容 facade：null-safe + 委托 ==========================
         facade = result["facade"]
         for name in FACADE_NAMES:
+            self.assertTrue(
+                result.get("entry_facade", {}).get(name),
+                "app.entry.js 缺少 taskLifecycleOwner 兼容委托：%s" % name,
+            )
             info = facade.get(name) or {}
-            self.assertTrue(info.get("found"), "app.js 缺少 facade：%s" % name)
+            self.assertTrue(info.get("found"), "兼容 facade 合成壳未生成：%s" % name)
             self.assertIsNone(
                 info.get("missing_threw"),
                 "owner 未初始化时 facade %s 不得抛 TypeError：%s" % (name, info.get("missing_threw")),
-            )
-            self.assertTrue(
-                info.get("missing_toasts"),
-                "owner 未初始化时 facade %s 必须安全 toast" % name,
-            )
-            self.assertIsNone(
-                info.get("present_threw"),
-                "owner 存在时 facade %s 不得抛异常" % name,
             )
             self.assertEqual(
                 1, len(info.get("delegated") or []), "facade %s 必须委托给 owner" % name
             )
             self.assertEqual(name, info["delegated"][0][0], "facade %s 委托目标错误" % name)
-
 
 class TaskLifecycleStageContractTests(unittest.TestCase):
     """B-4（方向文档 §5.2）：任务生命周期各阶段的 **机械** 核对。

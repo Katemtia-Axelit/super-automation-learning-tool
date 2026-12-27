@@ -958,3 +958,115 @@ export default {
   resolveFreeCardMinutes: resolveFreeCardMinutes,
   normalizeFreeCardInputs: normalizeFreeCardInputs
 };
+
+
+// ---------------------------------------------------------------------------
+// 自由卡 Dock 表单的 DOM 事件绑定（#124 从 static/app.js 归位）
+// ---------------------------------------------------------------------------
+
+/**
+ * 给自由卡的接受 / 结束表单按钮绑定事件（幂等）。
+ * 所有业务处理都经注入的 free-card owner，不在此处直接写 /api/*。
+ */
+export function bindFreeCardFormListeners(deps) {
+  var d = deps || {};
+  var doc = d.documentRef || (typeof document !== 'undefined' ? document : null);
+  var getOwner = typeof d.getOwner === 'function' ? d.getOwner : function () { return Promise.resolve(null); };
+  if (!doc) return function () {};
+
+  var bound = false;
+  function byId(id) { return doc.getElementById(id); }
+
+  function bindOne(id, handler) {
+    var el = byId(id);
+    if (el && typeof el.addEventListener === 'function') {
+      el.addEventListener('click', handler);
+    }
+  }
+
+  if (!bound) {
+    bound = true;
+    bindOne('freeAcceptCancelBtn', function () {
+      getOwner().then(function (owner) { if (owner) owner.cancelFreeCardAcceptForm(); });
+    });
+    bindOne('freeAcceptSubmitBtn', function () {
+      getOwner().then(function (owner) { if (owner) owner.submitFreeCardAccept(); });
+    });
+    bindOne('freeAcceptSuggestBtn', function () {
+      getOwner().then(function (owner) { if (owner) owner.suggestFreeCardActivity(); });
+    });
+    bindOne('freeEndCancelBtn', function () {
+      getOwner().then(function (owner) { if (owner) owner.cancelFreeCardEndForm(); });
+    });
+    bindOne('freeEndSubmitBtn', function () {
+      getOwner().then(function (owner) { if (owner) owner.submitFreeCardEnd(); });
+    });
+  }
+
+  return function () { bound = false; };
+}
+
+// ---------------------------------------------------------------------------
+// 抽卡结果缓存与共享的纯业务 helper（#124 从 static/app.js 归位）
+// ---------------------------------------------------------------------------
+
+/** 当前已抽出卡 / 多抽结果缓存（唯一权威，由 gacha owner 经 setter 写入）。 */
+export function createDrawnTaskCache() {
+  var current = null;
+  var multi = [];
+  return {
+    setCurrent: function (task) { current = (task && typeof task === 'object') ? task : null; },
+    setMulti: function (list) { multi = Array.isArray(list) ? list : []; },
+    getCurrent: function () { return current; },
+    getMulti: function () { return multi; }
+  };
+}
+
+/** 严格正整数校验（fail closed，独立复制到自由卡域以免跨模块内部 import）。 */
+export function validateFreeCardSessionId(raw) {
+  if (typeof raw === 'boolean') return null;
+  if (typeof raw === 'number') {
+    if (!isFinite(raw)) return null;
+    if (Math.floor(raw) !== raw) return null;
+    if (raw <= 0) return null;
+    if (typeof Number.isSafeInteger === 'function' && !Number.isSafeInteger(raw)) return null;
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    if (!/^[0-9]+$/.test(raw)) return null;
+    var parsed = Number(raw);
+    if (!isFinite(parsed)) return null;
+    if (Math.floor(parsed) !== parsed) return null;
+    if (parsed <= 0) return null;
+    if (typeof Number.isSafeInteger === 'function' && !Number.isSafeInteger(parsed)) return null;
+    return parsed;
+  }
+  return null;
+}
+
+/** 任务前置依赖提示文案（纯函数）。 */
+export function makePrereqHint(taskNameById) {
+  return function (task) {
+    if (task.is_unlocked !== false && task.is_unlocked !== 0) return '';
+    var ids = task.prerequisite_ids || [];
+    if (!ids.length) return '';
+    return '等待前置：' + ids.map(taskNameById).join('、');
+  };
+}
+
+/** 统一抽卡页返回提示（自由卡结束反馈后恢复抽卡）。 */
+export function returnToUnifiedGachaAfterFreeCard(deps) {
+  var d = deps || {};
+  var result = d.documentRef ? d.documentRef.getElementById('gachaResult') : document.getElementById('gachaResult');
+  if (result) {
+    result.innerHTML =
+      '<div class="empty-state"><i class="fa-solid fa-circle-check" style="color:var(--green)"></i>' +
+      '<p>已记录这次自由卡的反馈，可以继续抽卡了。</p></div>';
+  }
+  var owner = d.getGachaOwner ? d.getGachaOwner() : null;
+  if (owner && typeof owner.resetCurrentCard === 'function') owner.resetCurrentCard();
+  if (d.setCurrentDrawnTask) d.setCurrentDrawnTask(null);
+  if (d.loadTasks) d.loadTasks();
+  if (d.refreshGachaStats) d.refreshGachaStats();
+  if (d.updateDiscardPileVisual) d.updateDiscardPileVisual();
+}

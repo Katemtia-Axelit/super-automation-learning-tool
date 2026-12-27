@@ -51,12 +51,14 @@ from server.services import feedback as feedback_service  # noqa: E402
 from server.services import free_task  # noqa: E402
 
 APP_JS = SOURCE_ROOT / "static" / "app.js"
+APP_ENTRY_JS = SOURCE_ROOT / "static" / "app.entry.js"
 INDEX_HTML = SOURCE_ROOT / "src" / "index.html"
 
 # AR03-FE-2（#108）：自由卡的**唯一实现**已迁至 ESM owner；classic app.js 只
 # 保留同名薄门面。源码合同因此必须锚定 owner（否则「测的是门面壳子」）。
 FREE_CARD_JS = SOURCE_ROOT / "static" / "modules" / "free-card" / "index.js"
 CARD_RENDERER_JS = SOURCE_ROOT / "static" / "modules" / "gacha" / "card-renderer.js"
+TIMER_DOCK_JS = SOURCE_ROOT / "static" / "modules" / "timer" / "index.js"
 
 #: 自由卡合法时长（唯一权威来自生产领域模块，本文件不另立一套）。
 LEGAL_FREE_MINUTES = tuple(free_task.FREE_TASK_MINUTES_OPTIONS)
@@ -511,8 +513,11 @@ const FREE_CARD_JS = process.env.SAL_FREE_CARD_JS;
 const GACHA_JS = process.env.SAL_GACHA_JS;
 const GACHA_PRESENTATION_JS = process.env.SAL_GACHA_PRESENTATION_JS;
 const CARD_RENDERER_JS = process.env.SAL_CARD_RENDERER_JS;
+const TIMER_DOCK_JS = process.env.SAL_TIMER_DOCK_JS;
+const APP_ENTRY_JS = process.env.SAL_APP_ENTRY_JS;
 
-// 与 src/index.html 相同的 classic 启动顺序：core/* 先于 app.js。
+// 与 src/index.html 相同的 classic 启动顺序：core/* 先于 app.js，
+// 卡面渲染器也是 classic 脚本（经 window.SAL.core.cardRendererExports 发布）。
 // 这样 app.js 里的 ``api`` / ``toast`` / ``escapeHtml`` 委托目标都真实存在
 // （它们已迁移到 core/，classic 层只剩纯委托 —— 不装载 core 就会 ReferenceError）。
 const CORE_SCRIPTS = [
@@ -520,7 +525,8 @@ const CORE_SCRIPTS = [
   process.env.SAL_CORE_XSS,
   process.env.SAL_CORE_MODAL,
   process.env.SAL_CORE_TOAST,
-  process.env.SAL_CORE_UI
+  process.env.SAL_CORE_UI,
+  CARD_RENDERER_JS
 ];
 
 // ---------------------------------------------------------------- DOM mock
@@ -940,11 +946,12 @@ vm.runInContext(APP_JS, ctx, {
 async function bootstrapOwners() {
   const freeCardModule = await importEsm(FREE_CARD_JS);
   const gachaModule = await importEsm(GACHA_JS);
-  const rendererModule = await importEsm(CARD_RENDERER_JS);
   const presentationModule = await importEsm(GACHA_PRESENTATION_JS);
+  const timerModule = await importEsm(TIMER_DOCK_JS);
   const w = sandbox;
 
-  const cardRenderer = rendererModule.createCardRenderer({
+  const cardRendererExports = w.SAL && w.SAL.core && w.SAL.core.cardRendererExports;
+  const cardRenderer = cardRendererExports.createCardRenderer({
     documentRef: dom,
     escapeHtml: w.escapeHtml,
     normalizeCardType: w.normalizeCardType,
@@ -956,6 +963,49 @@ async function bootstrapOwners() {
   Object.defineProperty(w, '__cardRenderer', {
     get: function () { return cardRenderer; },
     configurable: true
+  });
+
+  // 与 static/app.entry.js 一致：timer owner 是计时状态的唯一事实源，
+  // Dock / Panel 控制器经它驱动；classic 门面从 __timerOwner 读取。
+  const timerOwner = timerModule.createTimerOwner({
+    api: w.api,
+    taskNameById: function (id) { return w.allTasks ? (w.allTasks.find(function (t) { return Number(t.id) === Number(id); }) || {}).name || '' : ''; },
+    formatElapsed: w.formatElapsed
+  });
+  Object.defineProperty(w, '__timerOwner', {
+    get: function () { return timerOwner; },
+    enumerable: true,
+    configurable: true
+  });
+  const timerDockController = timerModule.createTimerDockController({
+    documentRef: dom,
+    getOwner: function () { return Promise.resolve(timerOwner); },
+    getSnapshot: function () { return timerOwner.getSnapshot(); },
+    refreshViews: w._refreshTimerViews,
+    toast: w.toast,
+    loadTasks: w.loadTasks,
+    refreshGachaStats: function () { return presentationModule.refreshGachaStats(w.api); },
+    findDrawnTask: w.findDrawnTask,
+    getDrawnTask: w.findDrawnTask,
+    isFreeCardTask: w.isFreeCardTask,
+    renderDrawnCard: cardRenderer.renderDrawnCard,
+    openFreeCardEndForm: w.openFreeCardEndForm,
+    confirm: w.confirm
+  });
+  const timerPanelController = timerModule.createTimerPanelController({
+    documentRef: dom,
+    getOwner: function () { return Promise.resolve(timerOwner); },
+    getSnapshot: function () { return timerOwner.getSnapshot(); },
+    refreshViews: w._refreshTimerViews,
+    taskNameById: function (id) { return w.allTasks ? (w.allTasks.find(function (t) { return Number(t.id) === Number(id); }) || {}).name || '' : ''; },
+    toast: w.toast,
+    showModal: w.showModal,
+    closeModal: w.closeModal,
+    loadTasks: w.loadTasks,
+    refreshGachaStats: function () { return presentationModule.refreshGachaStats(w.api); },
+    loadTimerPanel: w.loadTimerPanel,
+    submitTaskFeedbackEvent: w.submitTaskFeedbackEvent,
+    WARM_MESSAGES: w.WARM_MESSAGES
   });
 
   const gachaOwner = gachaModule.createGachaOwner({
@@ -1083,6 +1133,8 @@ class _SandboxRunner:
             SOURCE_ROOT / "static" / "modules" / "gacha" / "presentation.js"
         )
         env["SAL_CARD_RENDERER_JS"] = str(CARD_RENDERER_JS)
+        env["SAL_TIMER_DOCK_JS"] = str(SOURCE_ROOT / "static" / "modules" / "timer" / "index.js")
+        env["SAL_APP_ENTRY_JS"] = str(SOURCE_ROOT / "static" / "app.entry.js")
         env["SAL_CORE_API"] = str(SOURCE_ROOT / "static" / "core" / "api.js")
         env["SAL_CORE_XSS"] = str(SOURCE_ROOT / "static" / "core" / "ui" / "xss.js")
         env["SAL_CORE_MODAL"] = str(SOURCE_ROOT / "static" / "core" / "ui" / "modal.js")
@@ -1212,12 +1264,10 @@ class TimerOwnerEsmHarnessTests(_SandboxCase):
         """owner 必须来自 ``static/modules/timer/index.js`` 且暴露真实 API。"""
         result = self.sandbox(
             """
-            // owner 是 **惰性** 加载的（app.js 的薄 facade 只在第一次需要时
-            // import）；这里显式触发一次，验证 ESM import 真的成功。
-            await app._getTimerOwner();
-            results.ownerReady = !!app._timerOwner;
-            results.ownerApiKeys = app._timerOwner
-              ? Object.keys(app._timerOwner).sort() : null;
+            // #125：timer owner 由装配根同步创建并挂到 __timerOwner。
+            results.ownerReady = !!app.__timerOwner;
+            results.ownerApiKeys = app.__timerOwner
+              ? Object.keys(app.__timerOwner).sort() : null;
             """
         )
         self.assertTrue(
@@ -1969,7 +2019,7 @@ class HelpMeChooseBehaviourTests(_SandboxCase):
 
 
 def _extract_function_body(js: str, name: str) -> str:
-    """取出 ``static/app.js`` 里某个具名函数的源码体（找不到 → 空串）。"""
+    """从给定源码（owner / classic / entry）中取出具名函数的源码体。"""
     m = re.search(
         r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{",
         js,
@@ -1992,41 +2042,55 @@ def _extract_function_body(js: str, name: str) -> str:
 class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
     """G03 静态形状检查（不执行）。
 
-    AR03-FE-2（#108）：结束反馈的**唯一实现**在 ``free-card/index.js``；
-    Dock 分流（``resolveDockFreeCardTaskId`` / ``openFreeCardEndFormFromDock`` /
-    ``stopTimerFromDock``）属 classic 的页面编排，仍在 ``static/app.js``。
+    AR03-FE-2（#108）+ #125：结束反馈实现归 ``free-card/index.js``；
+    Dock 分流（``resolveFreeCardTaskId`` / ``openFreeCardEndFormFromDock`` /
+    ``stopFromDock``）归 ``timer/index.js`` 的 ``createTimerDockController``；
+    ``returnToUnifiedGachaAfterFreeCard`` 归 ``static/app.entry.js``。
     两类断言各自锚定**实现所在文件**，绝不用门面壳子冒充实现。
     """
 
     @classmethod
     def setUpClass(cls):
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = TIMER_DOCK_JS.read_text(encoding="utf-8")
+        cls.entry = APP_ENTRY_JS.read_text(encoding="utf-8")
         cls.owner = FREE_CARD_JS.read_text(encoding="utf-8")
+
+    def _body(self, name):
+        """按真实 owner 逐文件查找具名函数体（找不到 → 空串）。"""
+        for source in (self.js, self.entry, self.owner):
+            body = _extract_function_body(source, name)
+            if body:
+                return body
+        return ""
 
     def _owner_body(self, name):
         return _extract_function_body(self.owner, name)
 
     def test_end_feedback_functions_exist(self):
-        """结束反馈实现归 owner；Dock 分流编排归 classic。"""
+        """结束反馈实现归 free-card owner；Dock 分流归 timer owner；返回归 entry。"""
         for name in ("openFreeCardEndForm", "submitFreeCardEnd", "cancelFreeCardEndForm"):
             self.assertTrue(
                 self._owner_body(name),
                 f"{name} must exist in static/modules/free-card/index.js",
             )
+        self.assertTrue(
+            _extract_function_body(self.entry, "returnToUnifiedGachaAfterFreeCard"),
+            "returnToUnifiedGachaAfterFreeCard must exist in static/app.entry.js",
+        )
         for name in (
-            "returnToUnifiedGachaAfterFreeCard",
-            "resolveDockFreeCardTaskId",
+            "resolveFreeCardTaskId",
             "openFreeCardEndFormFromDock",
+            "stopFromDock",
         ):
             self.assertTrue(
                 _extract_function_body(self.js, name),
-                f"{name} must exist in static/app.js",
+                f"{name} must exist in static/modules/timer/index.js",
             )
 
     def test_dock_stop_free_card_path_reuses_only_existing_apis(self):
         """Dock → 自由卡结束反馈的辅助函数 **绝不** 引入新端点。"""
         allowed = ("/api/task-feedback", "/api/timer/complete", "/api/tasks/")
-        for name in ("resolveDockFreeCardTaskId", "openFreeCardEndFormFromDock"):
+        for name in ("resolveFreeCardTaskId", "openFreeCardEndFormFromDock"):
             body = _extract_function_body(self.js, name)
             self.assertTrue(body, f"{name} must exist")
             for url in set(re.findall(r"['\"](/api/[^'\"]*)['\"]", body)):
@@ -2037,7 +2101,7 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
 
     def test_dock_stop_free_card_path_never_calls_timer_complete_directly(self):
         """Dock 停止 **绝不** 自己停止计时（完全交给 submitFreeCardEnd）。"""
-        for name in ("resolveDockFreeCardTaskId", "openFreeCardEndFormFromDock"):
+        for name in ("resolveFreeCardTaskId", "openFreeCardEndFormFromDock"):
             body = _extract_function_body(self.js, name)
             self.assertNotIn(
                 "/api/timer/complete",
@@ -2059,11 +2123,11 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
 
     def test_dock_stop_dispatches_to_the_free_card_end_form_before_the_old_confirm(self):
         """Dock 停止的 **源码顺序**：先判自由卡 → 打开表单 → 再走旧确认。"""
-        body = _extract_function_body(self.js, "stopTimerFromDock")
-        self.assertTrue(body, "stopTimerFromDock must exist")
-        free_pos = body.index("resolveDockFreeCardTaskId")
+        body = _extract_function_body(self.js, "stopFromDock")
+        self.assertTrue(body, "stopFromDock must exist")
+        free_pos = body.index("resolveFreeCardTaskId")
         open_pos = body.index("openFreeCardEndFormFromDock")
-        confirm_pos = body.index("confirm(")
+        confirm_pos = body.index("confirmFn(")
         self.assertLess(free_pos, open_pos, body)
         self.assertLess(open_pos, confirm_pos, body)
         # 自由卡分支必须在旧确认 **之前** 直接 return（绝不落到旧路径）。
@@ -2083,7 +2147,7 @@ class FreeCardEndFeedbackSourceContractTests(unittest.TestCase):
             used.update(re.findall(r"['\"](/api/[^'\"]*)['\"]", body))
         used.update(re.findall(
             r"['\"](/api/[^'\"]*)['\"]",
-            _extract_function_body(self.js, "returnToUnifiedGachaAfterFreeCard"),
+            _extract_function_body(self.entry, "returnToUnifiedGachaAfterFreeCard"),
         ))
         self.assertTrue(used, "the G03 functions must reference existing endpoints")
         for url in used:

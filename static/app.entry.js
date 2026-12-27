@@ -32,7 +32,6 @@ import {
   createGachaOwner,
   initAppScoped as initGachaAppScoped
 } from './modules/gacha/index.js';
-import { createCardRenderer } from './modules/gacha/card-renderer.js';
 import {
   refreshGachaStats as ownerRefreshGachaStats,
   updateDiscardPileVisual as ownerUpdateDiscardPileVisual
@@ -44,6 +43,30 @@ import {
   mount as tasksMount,
   unmount as tasksUnmount
 } from './modules/tasks/index.js';
+
+// classic 层单一权威读取（无第二份实现）；必须在任何 owner 创建前就绪，
+// 避免 ESM 顶层顺序导致的 TDZ（#125 装配序不变式）。
+const {
+  CARD_THEME_SYMBOLS,
+  CARD_CORNER_LABELS,
+  CARD_REPEAT_LABELS,
+  CARD_TYPE_LABELS,
+  CARD_TYPE_VALUES,
+  normalizeCardType,
+  cardTypeLabel,
+  taskTextBlob,
+  resolveTaskCardTheme,
+  getTaskCardStatusClass,
+  cardActButtons,
+  buildLangPatternHtml,
+  createCardRenderer
+} = (window.SAL && window.SAL.core && window.SAL.core.cardRendererExports) || {};
+const { startHealthCheck, createPageDispatcher } =
+  (window.SAL && window.SAL.core && window.SAL.core.routerExports) || {};
+
+// classic 阶段占位逻辑见 `static/core/gacha-gate.js`（classic script，
+// 于 app.js 之前同步执行 ⇒ deferred 空窗也生效）；owner 绑定成功后由
+// `static/modules/gacha/index.js` bindDrawButton 统一撤掉。
 
 // ---------------------------------------------------------------------------
 // 装配根契约声明（AR03-FE-0）
@@ -91,6 +114,29 @@ if (registry) {
   registry.register('tasks', tasksMeta, tasksMount, tasksUnmount);
 }
 
+const drawnCache = createDrawnTaskCache();
+
+const taskNameById = function (id) {
+  var t = tasksOwner.findTaskView ? tasksOwner.findTaskView(id) : null;
+  return t ? t.name : ('ID=' + id);
+};
+let _prereqHint = null;
+const getPrereqHint = function () {
+  if (!_prereqHint) _prereqHint = makePrereqHint(taskNameById);
+  return _prereqHint;
+};
+const prereqHint = function (t) { return getPrereqHint()(t); };
+
+const cardRenderer = createCardRenderer({
+  documentRef: document,
+  escapeHtml: function () { return window.escapeHtml.apply(window, arguments); },
+  normalizeCardType: normalizeCardType,
+  cardTypeLabel: cardTypeLabel,
+  resolveTaskCardTheme: resolveTaskCardTheme,
+  resolveFreeCardMinutes: function (t) { return freeCardOwner.resolveFreeCardMinutes(t); },
+  cacheCardActions: function (id, html) { return freeCardOwner.cacheCardActions(id, html); }
+});
+
 // ---------------------------------------------------------------------------
 // 任务列表 owner（FE-4 / #110）
 // ---------------------------------------------------------------------------
@@ -102,12 +148,12 @@ if (registry) {
 //     setter 输入在 owner 边界被复制 ⇒ 不存在第二份可写快照。
 function createTasksOwnerFromClassic() {
   return createTasksOwner({
-    api: window.api,
-    toast: window.toast,
-    escapeHtml: window.escapeHtml,
+    api: function () { return window.api.apply(window, arguments); },
+    toast: function () { return window.toast.apply(window, arguments); },
+    escapeHtml: function () { return window.escapeHtml.apply(window, arguments); },
     documentRef: document,
-    prereqHint: window.prereqHint,
-    buildTaskCardHtml: window.buildTaskCardHtml,
+    prereqHint: function (t) { return getPrereqHint()(t); },
+    buildTaskCardHtml: function (task, opts) { return cardRenderer.buildTaskCardHtml(task, opts); },
     onTasksChanged: function () { window.populateTimerTaskSelect(); }
   });
 }
@@ -152,17 +198,17 @@ function createEditorOwnerFromClassic() {
   return createTaskEditorOwner({
     windowRef: window,
     documentRef: document,
-    api: window.api,
-    toast: window.toast,
-    showModal: window.showModal,
-    closeModal: window.closeModal,
-    escapeHtml: window.escapeHtml,
-    normalizeCardType: window.normalizeCardType,
+    api: function () { return window.api.apply(window, arguments); },
+    toast: function () { return window.toast.apply(window, arguments); },
+    showModal: function () { return window.showModal.apply(window, arguments); },
+    closeModal: function () { return window.closeModal.apply(window, arguments); },
+    escapeHtml: function () { return window.escapeHtml.apply(window, arguments); },
+    normalizeCardType: function () { return window.normalizeCardType.apply(window, arguments); },
     getTasks: function () { return window.__tasksOwner ? window.__tasksOwner.getTaskViews() : []; },
     getTags: function () { return window.__tasksOwner ? window.__tasksOwner.getTagViews() : []; },
-    loadTasks: window.loadTasks,
-    loadTags: window.loadTags,
-    deleteTask: window.deleteTask
+    loadTasks: function () { return window.loadTasks.apply(window, arguments); },
+    loadTags: function () { return window.loadTags.apply(window, arguments); },
+    deleteTask: function () { return window.deleteTask.apply(window, arguments); }
   });
 }
 
@@ -182,24 +228,6 @@ const taskEditorOwner = createEditorOwnerFromClassic();
 //                                          —— classic 层确认交互与提示文案来源。
 // 弃牌 / 恢复的**业务编排**（端点、动画类名、提示文案、刷新序列）由 owner
 // **唯一持有**；classic 层只保留最薄的全局 facade。
-function createLifecycleOwnerFromClassic() {
-  return createTaskLifecycleOwner({
-    api: window.api,
-    toast: window.toast,
-    playCardAnim: window.playCardAnim,
-    loadTasks: window.loadTasks,
-    refreshGachaStats: window.refreshGachaStats,
-    updateDiscardPileVisual: window.updateDiscardPileVisual,
-    renderDiscardPileLoading: window.renderDiscardPileLoading,
-    renderDiscardPileEmpty: window.renderDiscardPileEmpty,
-    renderDiscardPileItems: window.renderDiscardPileItems,
-    renderDiscardPileError: window.renderDiscardPileError,
-    confirmDiscardRestore: window.confirmDiscardRestore,
-    getDiscardPileMessage: window.getDiscardPileMessage
-  });
-}
-
-const taskLifecycleOwner = createLifecycleOwnerFromClassic();
 
 // ---------------------------------------------------------------------------
 // 睡眠追踪 owner（AR03-FE-P0）
@@ -228,8 +256,8 @@ const taskLifecycleOwner = createLifecycleOwnerFromClassic();
 //     独立 API client、不创建全局 Store、事件总线、缓存或重试层。
 function createSleepOwnerFromClassic() {
   return createSleepOwner({
-    api: window.api,
-    toast: window.toast
+    api: function () { return window.api.apply(window, arguments); },
+    toast: function () { return window.toast.apply(window, arguments); }
   });
 }
 
@@ -241,11 +269,6 @@ Object.defineProperty(window, '__sleepOwner', {
   configurable: true
 });
 
-// 同步绑定既有入口名（classic app.js 的顶层绑定与调用点依赖这些全局）。
-window.loadSleepInfo = function () { return sleepOwner.loadSleepInfo(); };
-window.loadWeeklyEnergyTable = function () { return sleepOwner.loadWeeklyEnergyTable(); };
-window.saveSleep = function () { return sleepOwner.saveSleep(); };
-window.loadSleepPanel = function () { return sleepOwner.loadPanel(); };
 
 // 脚本顺序补齐：`static/app.js` 是 classic script（解析期同步执行），
 // `static/app.entry.js` 是 `type="module"`（deferred，**在 classic 之后**执行）。
@@ -273,17 +296,6 @@ if (document.readyState === 'loading') {
 }
 
 // 只读 getter：暴露 owner 供 classic 层的薄 facade 委托（不得被重新赋值）。
-Object.defineProperty(window, '__taskLifecycleOwner', {
-  get: function () { return taskLifecycleOwner; },
-  configurable: true
-});
-
-// 同步绑定既有入口名（src/index.html 的 inline handler 依赖这些全局）。
-window.openTaskEdit = function (id) { return taskEditorOwner.openTaskEdit(id); };
-window.buildDepList = function (selectedIds) { return taskEditorOwner.buildDepList(selectedIds); };
-window.addTagChip = function (prefix) { return taskEditorOwner.addTagChip(prefix); };
-window.saveTask = function () { return taskEditorOwner.saveTask(); };
-window.deleteCurrentTask = function () { return taskEditorOwner.deleteCurrentTask(); };
 
 // ---------------------------------------------------------------------------
 // 计时 owner（应用级 · AR03-FE-0）
@@ -300,9 +312,9 @@ window.deleteCurrentTask = function () { return taskEditorOwner.deleteCurrentTas
 //   api / taskNameById / formatElapsed —— classic 层唯一实现。
 function createTimerOwnerFromClassic() {
   return timerModule.createTimerOwner({
-    api: window.api,
-    taskNameById: window.taskNameById,
-    formatElapsed: window.formatElapsed
+    api: function () { return window.api.apply(window, arguments); },
+    taskNameById: taskNameById,
+    formatElapsed: timerFormatElapsed
   });
 }
 
@@ -314,6 +326,7 @@ Object.defineProperty(window, '__timerOwner', {
   configurable: true
 });
 
+// ---- #124 七组门面唯一 owner 实例（全部静态 import，仅创建一次）-----------
 // 窄装配接口（AR03-FE-0）：classic 层据此得知「owner 已就绪」，从而
 // **绝不**再走动态 import 创建第二个实例。
 //
@@ -363,92 +376,52 @@ Object.defineProperty(window, '__timerOwner', {
 //     `window.__gachaOwner` / `window.__freeCardOwner`（与
 //     `__sleepOwner` / `__timerOwner` 同一范式）；
 //   * `static/app.js` 只剩同名**薄门面**（无状态、无第二份业务实现）。
-function createCardRendererFromClassic() {
-  return createCardRenderer({
-    documentRef: document,
-    escapeHtml: window.escapeHtml,
-    normalizeCardType: window.normalizeCardType,
-    cardTypeLabel: window.cardTypeLabel,
-    resolveTaskCardTheme: window.resolveTaskCardTheme,
-    resolveFreeCardMinutes: window.resolveFreeCardMinutes,
-    cacheCardActions: window._setDrawnCardActionsCache
-  });
-}
-
-const cardRenderer = createCardRendererFromClassic();
 
 // 只读 getter：classic 门面（`renderDrawnCard` / `playCardFlyAnimation`）据此转发。
-Object.defineProperty(window, '__cardRenderer', {
-  get: function () { return cardRenderer; },
-  configurable: true
+const gachaOwner = createGachaOwner({
+  documentRef: document,
+  api: function () { return window.api.apply(window, arguments); },
+  toast: function () { return window.toast.apply(window, arguments); },
+  showModal: function () { return window.showModal.apply(window, arguments); },
+  closeModal: function () { return window.closeModal.apply(window, arguments); },
+  WARM_MESSAGES: WARM_MESSAGES,
+  renderDrawnCard: cardRenderer.renderDrawnCard,
+  playCardFlyAnimation: cardRenderer.playCardFlyAnimation,
+  refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+  updateDiscardPileVisual: function () { return ownerUpdateDiscardPileVisual(window.api); },
+  _timerSnapshot: function () { return timerOwner.getSnapshot(); },
+  _timerRunning: function () { return !!timerOwner.getSnapshot().session; },
+  setCurrentDrawnTask: drawnCache.setCurrent,
+  setMultiDrawResults: drawnCache.setMulti
 });
 
-function createGachaOwnerFromClassic() {
-  return createGachaOwner({
-    documentRef: document,
-    api: window.api,
-    toast: window.toast,
-    showModal: window.showModal,
-    closeModal: window.closeModal,
-    WARM_MESSAGES: window.WARM_MESSAGES,
-    renderDrawnCard: cardRenderer.renderDrawnCard,
-    playCardFlyAnimation: cardRenderer.playCardFlyAnimation,
-    // presentation 的两条真实 DOM 更新：owner 内注入 api 后直接调用
-    // （不经过 classic 的同名门面，避免多一层动态 import）。
-    refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
-    updateDiscardPileVisual: function () { return ownerUpdateDiscardPileVisual(window.api); },
-    // 计时只读快照 / 运行判定 —— 唯一实现仍在 classic 层（计时收敛属 FE-5）。
-    _timerSnapshot: window._timerSnapshot,
-    _timerRunning: window._timerRunning,
-    // 写回 classic 的抽卡结果缓存（`startTask` / `findDrawnTask` 的唯一来源）。
-    setCurrentDrawnTask: window._setCurrentDrawnTask,
-    setMultiDrawResults: window._setMultiDrawResults
-  });
-}
-
-const gachaOwner = createGachaOwnerFromClassic();
-
-// 只读 getter：classic 门面与 `src/index.html` 的 inline handler 据此转发。
 Object.defineProperty(window, '__gachaOwner', {
   get: function () { return gachaOwner; },
   configurable: true
 });
 
-function createFreeCardOwnerFromClassic() {
-  return createFreeCardOwner({
-    api: window.api,
-    toast: window.toast,
-    escapeHtml: window.escapeHtml,
-    normalizeCardType: window.normalizeCardType,
-    documentRef: document,
-    getDrawnTask: window.findDrawnTask,
-    // 唯一计时事实源：classic 的 `_getTimerOwner()` 返回同一个 timer owner。
-    getTimerOwner: window._getTimerOwner,
-    timerSnapshot: window._timerSnapshot,
-    refreshTimerViews: window._refreshTimerViews,
-    startInlineTimer: window.startInlineTimer,
-    getActionsCache: window._getDrawnCardActionsCache,
-    setActionsCache: window._setDrawnCardActionsCache,
-    onReturnToGacha: window.returnToUnifiedGachaAfterFreeCard
-  });
-}
-
-const freeCardOwner = createFreeCardOwnerFromClassic();
+const freeCardOwner = createFreeCardOwner({
+  api: function () { return window.api.apply(window, arguments); },
+  toast: function () { return window.toast.apply(window, arguments); },
+  escapeHtml: function () { return window.escapeHtml.apply(window, arguments); },
+  normalizeCardType: normalizeCardType,
+  documentRef: document,
+  getDrawnTask: function (id) { return lifecycleCtx.findDrawnTask(id); },
+  getTimerOwner: function () { return Promise.resolve(timerOwner); },
+  timerSnapshot: function () { return timerOwner.getSnapshot(); },
+  refreshTimerViews: function () { return refreshTimerViews(); },
+  startInlineTimer: function (id) { return timerOwner.startInlineTimer(id); },
+  getActionsCache: function (id) { return drawnCardActionsCache[id] || null; },
+  setActionsCache: function (id, html) { drawnCardActionsCache[id] = html; },
+  onReturnToGacha: function () { return returnToUnifiedGachaAfterFreeCard(); }
+});
+var drawnCardActionsCache = {};
 
 Object.defineProperty(window, '__freeCardOwner', {
   get: function () { return freeCardOwner; },
   configurable: true
 });
 
-// `#gachaBtn` 的**唯一**一次 click 绑定（Plan 契约 A）。
-//
-// classic 阶段（`static/app.js` 顶层）已把按钮置为 `disabled` +
-// `aria-disabled="true"` + 可见「抽卡模块加载中」，且**不注册任何 listener**
-// ⇒ 空窗期按钮不可点、也不会产生任何 `/api/gacha/draw`。
-//
-// 这里在 owner 就绪后完成唯一一次绑定，**绑定成功后**才启用按钮并清除
-// loading 状态；绑不上（元素缺失 / 抛错）时按钮保持 disabled + loading，
-// 绝不静默变成「可点但无响应」的白点。
 function bindGachaButtonOnce() {
   try {
     gachaOwner.bindDrawButton();
@@ -456,15 +429,6 @@ function bindGachaButtonOnce() {
     console.error('[app.entry] bind #gachaBtn', err);
   }
 }
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bindGachaButtonOnce);
-} else {
-  bindGachaButtonOnce();
-}
-
-// 一次性初始化：标签下拉 + 精力 / 卡池联动（**不**含 `#gachaBtn`）。
-gachaOwner.init();
 
 // ---------------------------------------------------------------------------
 // 抽卡应用级启动钩子（AR03-FE-0）
@@ -576,23 +540,655 @@ function wireNav() {
       if (bus) bus.emit('page:change', { page: page });
     });
   });
-  // `page:change` 的 **唯一** 订阅者 = 装配根的 dispatch（AR03-FE-0）。
-  //
-  // 说明：这里 **不** 做 unmount（完整语义属 FE-6），只 mount；
-  // 应用级模块由 `dispatchPage` 内部的 `APP_SCOPED_MODULES` 判定显式跳过。
+  // `page:change` 的订阅者 = 装配根的 dispatch + 同步页面调度
+// （与 ctx.showPage 等价，保证其它调用方 bus.emit('page:change') 也切页）。
+// 说明：这里 **不** 做 unmount（完整语义属 FE-6），只 mount；
+// 应用级模块由 `dispatchPage` 内部的 `APP_SCOPED_MODULES` 判定显式跳过。
   if (bus) {
     bus.on('page:change', function (p) {
+      if (p && p.page && typeof ctx.showPage === 'function') ctx.showPage(p.page);
       dispatchPage(p && p.page);
     });
   }
+}
+
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bindGachaButtonOnce);
+} else {
+  bindGachaButtonOnce();
+}
+
+// 一次性初始化：标签下拉 + 精力 / 卡池联动（**不**含 `#gachaBtn`）。
+gachaOwner.init();
+
+
+// ---------------------------------------------------------------------------
+// #124 / #125 七组门面归位与 DOM 事件绑定（唯一装配根）
+// ---------------------------------------------------------------------------
+
+import { createScheduleOwner } from './modules/schedule/index.js';
+import { createKnowledgeOwner } from './modules/knowledge/index.js';
+import { createConfigOwner } from './modules/config/index.js';
+import { createAgentReadonlyOwner, renderAgentReadonlyHint } from './modules/agent-readonly/index.js';
+import { createPromptsOwner } from './modules/prompts/index.js';
+import { createStateAssessmentOwner } from './modules/state-assessment/index.js';
+import { WARM_MESSAGES } from './modules/tasks/presentation.js';
+import {
+  mdToHtml,
+  renderFeedbackModal,
+  setMood as presentationSetMood,
+  renderCareModal,
+  renderCareRest,
+  renderFeedbackSuccess,
+  renderDrawnCardResult,
+  renderDiscardPileLoading,
+  renderDiscardPileEmpty,
+  renderDiscardPileItems,
+  renderDiscardPileError,
+  createTaskFeedbackPrompt,
+  createTaskDeleteOwner
+} from './modules/tasks/presentation.js';
+import {
+  formatElapsed as timerFormatElapsed,
+  populateTimerTaskSelect as timerPopulateTimerTaskSelect,
+  createTimerPanelController,
+  createTimerDockController
+} from './modules/timer/index.js';
+import {
+  createDrawnTaskCache,
+  validateFreeCardSessionId as normalizeTimerSessionId,
+  validateFreeCardSessionId,
+  makePrereqHint,
+  returnToUnifiedGachaAfterFreeCard as freeCardReturnToGacha,
+  bindFreeCardFormListeners
+} from './modules/free-card/index.js';
+
+
+const scheduleOwner = createScheduleOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); }, showModal: function () { return window.showModal.apply(window, arguments); }, closeModal: function () { return window.closeModal.apply(window, arguments); }
+});
+const knowledgeOwner = createKnowledgeOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); }, mdToHtml: mdToHtml, escapeHtml: function () { return window.escapeHtml.apply(window, arguments); }
+});
+const agentRoOwner = createAgentReadonlyOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); }, showModal: function () { return window.showModal.apply(window, arguments); },
+  closeModal: function () { return window.closeModal.apply(window, arguments); }, escapeHtml: function () { return window.escapeHtml.apply(window, arguments); }
+});
+const configOwner = createConfigOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); },
+  refreshAgentReadonlyHint: function (cfg) { return agentRoOwner.refreshHint(cfg); }
+});
+const promptsOwner = createPromptsOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); }, showModal: function () { return window.showModal.apply(window, arguments); },
+  closeModal: function () { return window.closeModal.apply(window, arguments); }, escapeHtml: function () { return window.escapeHtml.apply(window, arguments); }
+});
+const stateAssessmentOwner = createStateAssessmentOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); }, showModal: function () { return window.showModal.apply(window, arguments); }, closeModal: function () { return window.closeModal.apply(window, arguments); }
+});
+
+const feedbackPrompt = createTaskFeedbackPrompt({
+  documentRef: document, api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); },
+  showModal: function () { return window.showModal.apply(window, arguments); }, closeModal: function () { return window.closeModal.apply(window, arguments); }
+});
+const deleteTask = createTaskDeleteOwner({
+  api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); },
+  loadTasks: function () { return tasksOwner.loadTasks(); },
+  confirm: function (msg) { return window.confirm(msg); }
+});
+
+// ---- 生命周期 owner（唯一权威；晚绑定注入所有 classic 适配器）---------------
+const lifecycleCtx = {
+  getTaskFeedbackContext: function (taskId) {
+    var task = tasksOwner.findTaskView(taskId);
+    return {
+      taskId: taskId,
+      plannedMinutes: task ? task.estimated_time : null,
+      actualMinutes: null,
+      completionStatus: null
+    };
+  },
+  submitTaskFeedbackEvent: function (payload) {
+    return window.api('/api/task-feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }).catch(function (e) {
+      window.toast((e && e.message) || '反馈保存失败', 'err');
+    });
+  },
+  openFeedbackModalForTask: function (taskId, category, finishEarly) {
+    renderFeedbackModal(taskId, category, finishEarly);
+  },
+  showCareModal: function (taskId, category) {
+    var CARE_ENCOURAGES = [
+      '太棒了！又完成了一项挑战！',
+      '坚持就是胜利，你真棒！',
+      '今天的你比昨天更优秀！',
+      '小步快跑，大目标在前方等你！',
+      '完成就是进步，继续加油！'
+    ];
+    var CARE_CATEGORY_LABELS = { study: '学习', exercise: '运动', work: '工作', life: '生活', other: '其他' };
+    var encText = CARE_ENCOURAGES[Math.floor(Math.random() * CARE_ENCOURAGES.length)];
+    var catLabel = category ? (CARE_CATEGORY_LABELS[category] || category) : '当前';
+    renderCareModal(encText, catLabel);
+    return { taskId: taskId, category: category };
+  },
+  confirmDiscardRestore: function (id, name) {
+    return window.confirm('确定将「' + (name || ('#' + id)) + '」从弃牌堆恢复？');
+  },
+  openDiscardPileModal: function () {
+    window.showModal('discardPileModal');
+    return taskLifecycleOwner.loadDiscardPileList();
+  },
+  pauseInlineTimer: function (taskId) {
+    var snap = timerOwner.getSnapshot();
+    if (!snap.session || snap.session.task_id !== taskId) return;
+    return timerDockController.togglePause().then(function () {
+      var card = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"]');
+      if (!card) return;
+      var rightPanel = card.querySelector('.drawn-card-right-panel');
+      if (!rightPanel) return;
+      var pauseBtn = rightPanel.querySelector('button[data-inline-pause]');
+      if (pauseBtn) {
+        pauseBtn.innerHTML = timerOwner.getSnapshot().paused
+          ? '<i class="fa-solid fa-play"></i> 继续'
+          : '<i class="fa-solid fa-pause"></i> 暂停';
+      }
+    });
+  },
+  renderTaskRightPanel: function (taskId, planned) {
+    var card = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"]');
+    if (!card) return 'CARD_MISSING';
+    var rightPanel = card.querySelector('.drawn-card-right-panel');
+    if (!rightPanel) return 'PANEL_MISSING';
+    rightPanel.innerHTML =
+      '<div style="text-align:center;margin-bottom:8px">' +
+      '<div style="font-size:.78rem;color:var(--text-secondary);margin-bottom:4px">执行中...</div>' +
+      '<div class="card-timer-display" style="font-family:var(--font-heading);font-size:1.3rem;color:var(--gold);margin-bottom:6px">00:00</div>' +
+      '<div style="font-size:.68rem;color:var(--text-muted)">计划 ' + planned + ' 分</div>' +
+      '</div>' +
+      '<button class="btn" data-inline-pause style="width:100%;margin-bottom:6px"><i class="fa-solid fa-pause"></i> 暂停</button>' +
+      '<button class="btn pri" data-inline-complete style="width:100%"><i class="fa-solid fa-check"></i> 确认完成任务</button>';
+    rightPanel.querySelector('[data-inline-pause]').addEventListener('click', function () {
+      lifecycleCtx.pauseInlineTimer(taskId);
+    });
+    rightPanel.querySelector('[data-inline-complete]').addEventListener('click', function () {
+      taskLifecycleOwner.confirmComplete(taskId);
+    });
+    return 'OK';
+  },
+  renderStartFailurePanel: function (taskId) {
+    var rightPanel = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"] .drawn-card-right-panel');
+    if (!rightPanel) return;
+    rightPanel.innerHTML = '<button class="btn pri" data-inline-start style="width:100%"><i class="fa-solid fa-play"></i> 开始任务</button>';
+    rightPanel.querySelector('[data-inline-start]').addEventListener('click', function () {
+      taskLifecycleOwner.startTask(taskId);
+    });
+  },
+  renderDrawnCardResult: function (kind, message) { return renderDrawnCardResult(kind, message); }
+};
+
+function refreshTimerViews() {
+  timerOwner.updateDock();
+  timerOwner.updatePanel();
+}
+function populateTimerTaskSelect() {
+  return timerPopulateTimerTaskSelect(function () { return tasksOwner.getTaskViews(); }, window.escapeHtml);
+}
+async function loadTimerPanel() {
+  populateTimerTaskSelect();
+  var statusEl = document.getElementById('timerStatusText');
+  if (statusEl) statusEl.textContent = '加载中...';
+  try {
+    await timerOwner.loadActive();
+    timerOwner.updatePanel();
+    timerOwner.startTick();
+  } catch (e) {
+    timerOwner.clear();
+    refreshTimerViews();
+    window.toast(e.message || '计时器状态加载失败', 'err');
+  }
+}
+
+const taskLifecycleOwner = createTaskLifecycleOwner({
+  api: function () { return window.api.apply(window, arguments); },
+  toast: function () { return window.toast.apply(window, arguments); },
+  getTasks: function () { return tasksOwner.getTaskViews(); },
+  getDrawnTask: function () { return drawnCache.getCurrent(); },
+  getMultiDrawResults: function () { return drawnCache.getMulti(); },
+  getTimerOwner: function () { return Promise.resolve(timerOwner); },
+  getCurrentTimerOwner: function () { return timerOwner; },
+  startInlineTimer: function (id) { return timerOwner.startInlineTimer(id); },
+  refreshTimerViews: refreshTimerViews,
+  resetReplaceChain: function () { return gachaOwner.resetReplaceChain(); },
+  openFreeCardAcceptForm: function (id) { return freeCardOwner.openFreeCardAcceptForm(id); },
+  renderTaskRightPanel: lifecycleCtx.renderTaskRightPanel,
+  renderStartFailurePanel: lifecycleCtx.renderStartFailurePanel,
+  flyDrawnCardToDiscard: cardRenderer.flyCardToDiscard,
+  loadTasks: function () { return tasksOwner.loadTasks(); },
+  refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+  updateDiscardPileVisual: function () { return ownerUpdateDiscardPileVisual(window.api); },
+  openFeedbackModalForTask: lifecycleCtx.openFeedbackModalForTask,
+  readFeedbackEnergy: function () {
+    var el = document.getElementById('fbEnergy');
+    return el ? el.value : '5';
+  },
+  closeModal: function () { return window.closeModal.apply(window, arguments); },
+  renderFeedbackSuccess: renderFeedbackSuccess,
+  renderCareModal: lifecycleCtx.showCareModal,
+  renderCareRest: renderCareRest,
+  getTaskFeedbackContext: lifecycleCtx.getTaskFeedbackContext,
+  promptTaskFeedback: function (preset, ctx) { return feedbackPrompt.prompt(preset, ctx); },
+  playCardAnim: cardRenderer.playCardAnim,
+  prereqHint: prereqHint,
+  normalizeCardType: normalizeCardType,
+  drawGachaWithCategory: function (inc, exc) { return gachaOwner.drawGachaWithCategory(inc, exc); },
+  renderDrawnCardResult: lifecycleCtx.renderDrawnCardResult,
+  getDiscardPileMessage: function () { return WARM_MESSAGES.discarded; },
+  renderDiscardPileLoading: renderDiscardPileLoading,
+  renderDiscardPileEmpty: renderDiscardPileEmpty,
+  renderDiscardPileItems: renderDiscardPileItems,
+  renderDiscardPileError: renderDiscardPileError,
+  confirmDiscardRestore: lifecycleCtx.confirmDiscardRestore
+});
+
+Object.defineProperty(window, '__taskLifecycleOwner', {
+  get: function () { return taskLifecycleOwner; },
+  configurable: true
+});
+
+const timerPanelController = createTimerPanelController({
+  documentRef: document,
+  getOwner: function () { return Promise.resolve(timerOwner); },
+  getSnapshot: function () { return timerOwner.getSnapshot(); },
+  refreshViews: refreshTimerViews,
+  taskNameById: taskNameById,
+  toast: function () { return window.toast.apply(window, arguments); },
+  showModal: function () { return window.showModal.apply(window, arguments); },
+  closeModal: function () { return window.closeModal.apply(window, arguments); },
+  loadTasks: function () { return tasksOwner.loadTasks(); },
+  refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+  loadTimerPanel: loadTimerPanel,
+  submitTaskFeedbackEvent: lifecycleCtx.submitTaskFeedbackEvent,
+  WARM_MESSAGES: WARM_MESSAGES
+});
+
+const timerDockController = createTimerDockController({
+  documentRef: document,
+  getOwner: function () { return Promise.resolve(timerOwner); },
+  getSnapshot: function () { return timerOwner.getSnapshot(); },
+  refreshViews: refreshTimerViews,
+  toast: function () { return window.toast.apply(window, arguments); },
+  loadTasks: function () { return tasksOwner.loadTasks(); },
+  refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+  findDrawnTask: function (id) { return lifecycleCtx.findDrawnTask(id); },
+  getDrawnTask: function () { return drawnCache.getCurrent(); },
+  isFreeCardTask: function (t) { return freeCardOwner.isFreeCardTask(t); },
+  renderDrawnCard: cardRenderer.renderDrawnCard,
+  openFreeCardEndForm: function (id) { return freeCardOwner.openFreeCardEndForm(id); },
+  confirm: function (msg) { return window.confirm(msg); }
+});
+
+lifecycleCtx.findDrawnTask = function (taskId) {
+  var numericId = (typeof taskId === 'number') ? taskId : parseInt(taskId, 10);
+  if (!isFinite(numericId) || numericId <= 0) return null;
+  var current = drawnCache.getCurrent();
+  if (current && Number(current.id) === numericId) return current;
+  var multi = drawnCache.getMulti();
+  for (var i = 0; i < multi.length; i += 1) {
+    if (multi[i] && Number(multi[i].id) === numericId) return multi[i];
+  }
+  return tasksOwner.findTaskView ? tasksOwner.findTaskView(numericId) : null;
+};
+
+function returnToUnifiedGachaAfterFreeCard() {
+  return freeCardReturnToGacha({
+    documentRef: document,
+    getGachaOwner: function () { return gachaOwner; },
+    setCurrentDrawnTask: drawnCache.setCurrent,
+    loadTasks: function () { return tasksOwner.loadTasks(); },
+    refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+    updateDiscardPileVisual: function () { return ownerUpdateDiscardPileVisual(window.api); }
+  });
+}
+
+const ctx = {
+  showPage: null,
+
+  deleteTask: deleteTask,
+  refreshTimerViews: refreshTimerViews,
+  loadTimerPanel: loadTimerPanel,
+  pauseInlineTimer: lifecycleCtx.pauseInlineTimer,
+  findDrawnTask: lifecycleCtx.findDrawnTask,
+  returnToUnifiedGachaAfterFreeCard: returnToUnifiedGachaAfterFreeCard,
+  getTaskFeedbackContext: lifecycleCtx.getTaskFeedbackContext,
+  submitTaskFeedbackEvent: lifecycleCtx.submitTaskFeedbackEvent,
+  openFeedbackModalForTask: lifecycleCtx.openFeedbackModalForTask,
+  showCareModal: lifecycleCtx.showCareModal,
+  confirmDiscardRestore: lifecycleCtx.confirmDiscardRestore,
+  openDiscardPileModal: lifecycleCtx.openDiscardPileModal
+};
+
+ctx.showPage = createPageDispatcher({
+  documentRef: document,
+  resetReplaceChain: function () { return gachaOwner.resetReplaceChain(); },
+  endUnifiedGachaSession: function () { return gachaOwner.endUnifiedGachaSession(); },
+  stopInlineTimer: function () { return timerOwner.stopInlineTimer(); },
+  loaders: {
+    refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
+    updateTimerDock: function () { return timerDockController.loadDockActive(); },
+    renderTasks: function () { return tasksOwner.renderTasks(); },
+    loadTags: function () { return tasksOwner.loadTags(); },
+    loadTimerPanel: loadTimerPanel,
+    renderSchedule: function () { return scheduleOwner.renderSchedule(); },
+    loadSleepPanel: function () { return sleepOwner.loadPanel(); },
+    loadStateAssessmentPanel: function () { return stateAssessmentOwner.loadPanel(); },
+    loadCategories: function () { return knowledgeOwner.loadCategories(); },
+    loadConfigForm: function () { return configOwner.loadConfigForm(); },
+    loadPromptList: function () { return promptsOwner.loadPromptList(); }
+  }
+});
+
+bindCompatGlobals(ctx);
+
+// ---- 所有事件绑定（addEventListener，零 inline handler）--------------------
+function bindDomListeners() {
+  var on = function (id, evt, fn) {
+    var el = document.getElementById(id);
+    if (el && typeof el.addEventListener === 'function') el.addEventListener(evt, fn);
+  };
+  var onAll = function (sel, evt, fn) {
+    document.querySelectorAll(sel).forEach(function (el) {
+      el.addEventListener(evt, function (ev) {
+        fn(el, ev);
+      });
+    });
+  };
+
+  on('newTaskBtn', 'click', function () { taskEditorOwner.openTaskEdit(); });
+  on('taskSearch', 'input', function () {
+    clearTimeout(window._st);
+    window._st = setTimeout(function () { tasksOwner.renderTasks(); }, 300);
+  });
+  on('taskFilter', 'change', function () { tasksOwner.renderTasks(); });
+  on('batchTagsBtn', 'click', function () { tasksOwner.openBatchTags(); });
+  on('depGraphBtn', 'click', function () { tasksOwner.openDepGraph(); });
+  onAll('[data-schedule-shift]', 'click', function (btn) {
+    scheduleOwner.shiftDate(parseInt(btn.getAttribute('data-schedule-shift'), 10));
+  });
+  on('activityMgrBtn', 'click', function () { scheduleOwner.openActivityMgr(); });
+  on('openCurrentInObsidianBtn', 'click', function () { knowledgeOwner.openCurrentInObsidian(); });
+  on('configReloadBtn', 'click', function () { configOwner.loadConfigForm(); });
+  on('configSaveBtn', 'click', function () { configOwner.saveConfigForm(); });
+  on('tfTagInput', 'keydown', function (ev) {
+    if (ev.key === 'Enter') { ev.preventDefault(); taskEditorOwner.addTagChip('tf'); }
+  });
+  on('tfDepSearch', 'input', function () { taskEditorOwner.buildDepList(window._depSelected || []); });
+  on('taskModalCancelBtn', 'click', function () { window.closeModal('taskModal'); });
+  on('taskDelBtn', 'click', function () { taskEditorOwner.deleteCurrentTask(); });
+  on('tfSave', 'click', function () { taskEditorOwner.saveTask(); });
+  onAll('.feedback-emoji button[data-mood]', 'click', function (btn) {
+    var mood = parseInt(btn.getAttribute('data-mood'), 10);
+    taskLifecycleOwner.setMood(mood);
+    presentationSetMood(mood, btn);
+  });
+  on('feedbackCancelBtn', 'click', function () { taskLifecycleOwner.cancelFeedback(); });
+  on('feedbackSubmitBtn', 'click', function () { taskLifecycleOwner.submitFeedback(); });
+  on('careSameBtn', 'click', function () { taskLifecycleOwner.careSameCategory(); });
+  on('careSwitchBtn', 'click', function () { taskLifecycleOwner.careSwitchCategory(); });
+  on('careRestBtn', 'click', function () { taskLifecycleOwner.careRest(); });
+
+  on('promptRefreshBtn', 'click', function () { promptsOwner.loadPromptList(); });
+  on('promptCopyBtn', 'click', function () { promptsOwner.copyPromptContent(); });
+  on('promptEditBtn', 'click', function () { promptsOwner.enterPromptEdit(); });
+  on('promptPreviewBtn', 'click', function () { promptsOwner.previewPromptDiff(); });
+  on('promptCancelEditBtn', 'click', function () { promptsOwner.cancelPromptEdit(); });
+  on('promptRestoreBtn', 'click', function () { promptsOwner.restorePromptLatest(); });
+  on('promptDiffCancelBtn', 'click', function () { promptsOwner.cancelPromptDiffModal(); });
+  on('promptDiffConfirmBtn', 'click', function () { promptsOwner.confirmPromptSave(); });
+  on('activityAddBtn', 'click', function () { scheduleOwner.addActivity(); });
+  on('activityMgrCloseBtn', 'click', function () { scheduleOwner.closeActivityMgr(); });
+  on('discardPileOpenBtn', 'click', lifecycleCtx.openDiscardPileModal);
+  on('discardPileCloseBtn', 'click', function () { window.closeModal('discardPileModal'); });
+  on('stateAssessmentOpenBtn', 'click', function () { stateAssessmentOwner.openModal(); });
+  on('stateAssessmentCancelBtn', 'click', function () { stateAssessmentOwner.closeModal(); });
+  on('stateAssessmentSaveBtn', 'click', function () { stateAssessmentOwner.save(); });
+  on('timerStartBtn', 'click', timerPanelController.startTimer);
+  on('timerPauseBtn', 'click', timerDockController.togglePause);
+  on('timerStopBtn', 'click', timerPanelController.stopTimer);
+  on('timerOutcomeCancelBtn', 'click', timerPanelController.cancelOutcome);
+  onAll('[data-timer-outcome]', 'click', function (btn) {
+    timerPanelController.handleTimerOutcome(btn.getAttribute('data-timer-outcome'));
+  });
+  on('taskFeedbackConfirmBtn', 'click', function () { feedbackPrompt.confirm(); });
+  on('taskFeedbackCancelBtn', 'click', function () { feedbackPrompt.cancel(); });
+  on('agentReadonlyOpenBtn', 'click', function () { agentRoOwner.openModal(); });
+  on('agentReadonlyCloseBtn', 'click', function () { agentRoOwner.closeModal(); });
+  onAll('.agent-ro-tab', 'click', function (btn) { agentRoOwner.switchTab(btn.getAttribute('data-agent-tab')); });
+  on('sleepSaveBtn', 'click', function () { sleepOwner.saveSleep(); });
+  on('fbEnergy', 'input', function () {
+    var el = document.getElementById('fbEnergyVal');
+    if (el) el.textContent = this.value;
+  });
+  on('timerDockPauseBtn', 'click', timerDockController.togglePause);
+  on('timerDockStopBtn', 'click', function () {
+    var snap = timerOwner.getSnapshot();
+    if (snap.session) timerDockController.stopFromDock(snap.session.id);
+  });
+  bindFreeCardFormListeners({ documentRef: document, getOwner: function () { return Promise.resolve(freeCardOwner); } });
+}
+
+function startOnce() {
+  ctx.showPage('gacha');
+  timerDockController.initDock();
+  loadTimerPanel();
+  startHealthCheck(document, 5000);
 }
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', function () {
     reportBoot();
     wireNav();
+    bindDomListeners();
+    startOnce();
   });
 } else {
   reportBoot();
   wireNav();
+  bindDomListeners();
+  startOnce();
+}
+
+// ---------------------------------------------------------------------------
+// 全局兼容门面注册（#124 / #125）
+// ---------------------------------------------------------------------------
+// 唯一实现全部在 static/modules/*；此处只以只读 getter / 薄委托暴露历史全局名，
+// 供既有 E2E 探针与诊断脚本读取。app.js 不再持有任何业务实现。
+
+function bindCompatGlobals(ctx) {
+  // #124 补齐：遗留 classic 全局仍可读到 owner 内的冻结快照。
+
+  var def = function (name, getter) {
+    if (Object.prototype.hasOwnProperty.call(window, name)) {
+      var desc = Object.getOwnPropertyDescriptor(window, name);
+      if (desc && desc.configurable === false) return;
+    }
+    Object.defineProperty(window, name, { get: getter, configurable: true });
+  };
+  ['allTasks', 'allTags', 'selectedTagFilter'].forEach(function (name) {
+    // 兼容全局在同一处统一声明为只读 getter（#125 契约）。
+  });
+  var delegate = function (obj, name) {
+    return function () {
+      if (!obj || typeof obj[name] !== 'function') return undefined;
+      return obj[name].apply(obj, arguments);
+    };
+  };
+
+  def('allTasks', function () { return tasksOwner.getTaskViews(); });
+  def('allTags', function () { return tasksOwner.getTagViews(); });
+  def('selectedTagFilter', function () { return tasksOwner.getSelectedTagFilter(); });
+  def('WARM_MESSAGES', function () { return WARM_MESSAGES; });
+  def('unifiedGachaEventDelivery', function () {
+    return typeof gachaOwner.getDeliverySnapshot === 'function'
+      ? gachaOwner.getDeliverySnapshot() : null;
+  });
+  def('showPage', function () { return ctx.showPage; });
+  def('startTick', function () { return function () { return timerOwner.startTick(); }; });
+  def('startTask', function () { return delegate(taskLifecycleOwner, 'startTask'); });
+  def('confirmComplete', function () { return delegate(taskLifecycleOwner, 'confirmComplete'); });
+  def('completeWithFeedback', function () { return delegate(taskLifecycleOwner, 'completeWithFeedback'); });
+  def('handleSkip', function () { return delegate(taskLifecycleOwner, 'handleSkip'); });
+  def('handleRefuse', function () { return delegate(taskLifecycleOwner, 'handleRefuse'); });
+  def('taskSkip', function () { return delegate(taskLifecycleOwner, 'taskSkip'); });
+  def('taskRefuse', function () { return delegate(taskLifecycleOwner, 'taskRefuse'); });
+  def('submitFeedback', function () { return delegate(taskLifecycleOwner, 'submitFeedback'); });
+  def('cancelFeedback', function () { return delegate(taskLifecycleOwner, 'cancelFeedback'); });
+  def('careSameCategory', function () { return delegate(taskLifecycleOwner, 'careSameCategory'); });
+  def('careSwitchCategory', function () { return delegate(taskLifecycleOwner, 'careSwitchCategory'); });
+  def('careRest', function () { return delegate(taskLifecycleOwner, 'careRest'); });
+  def('setMood', function () { return function (v, el) { return presentationSetMood(v, el); }; });
+  def('playCardAnim', function () { return cardRenderer.playCardAnim; });
+  def('flyCardToDiscard', function () { return cardRenderer.flyCardToDiscard; });
+  def('buildTaskCardHtml', function () { return cardRenderer.buildTaskCardHtml; });
+  def('buildTaskCardBodyHtml', function () { return cardRenderer.buildTaskCardBodyHtml; });
+  def('normalizeCardType', function () { return normalizeCardType; });
+  def('cardTypeLabel', function () { return cardTypeLabel; });
+  def('resolveTaskCardTheme', function () { return resolveTaskCardTheme; });
+  def('getTaskCardStatusClass', function () { return getTaskCardStatusClass; });
+  def('cardActButtons', function () { return cardActButtons; });
+  def('buildLangPatternHtml', function () { return buildLangPatternHtml; });
+  def('taskTextBlob', function () { return taskTextBlob; });
+  def('startTimer', function () { return timerPanelController.startTimer; });
+  def('stopTimer', function () { return timerPanelController.stopTimer; });
+  def('handleTimerOutcome', function () { return timerPanelController.handleTimerOutcome; });
+  def('updateTimerDisplay', function () { return function () { return timerOwner.updatePanel(); }; });
+  def('formatElapsed', function () { return timerFormatElapsed; });
+  def('populateTimerTaskSelect', function () { return function () {
+    return timerPopulateTimerTaskSelect(function () { return tasksOwner.getTaskViews(); }, window.escapeHtml);
+  }; });
+  def('_timerSnapshot', function () { return function () { return timerOwner.getSnapshot(); }; });
+  def('_timerRunning', function () { return function () { return !!timerOwner.getSnapshot().session; }; });
+  def('_refreshTimerViews', function () { return ctx.refreshTimerViews; });
+  def('loadTimerPanel', function () { return ctx.loadTimerPanel; });
+  def('updateTimerDock', function () { return timerDockController.loadDockActive; });
+  def('updateTimerDockDisplay', function () { return function () { return timerOwner.updateDock(); }; });
+  def('toggleTimerDockPause', function () { return timerDockController.togglePause; });
+  def('stopTimerFromDock', function () { return timerDockController.stopFromDock; });
+  def('resolveDockFreeCardTaskId', function () { return timerDockController.resolveFreeCardTaskId; });
+  def('openFreeCardEndFormFromDock', function () { return timerDockController.openFreeCardEndFormFromDock; });
+  def('startInlineTimer', function () { return function (id) { return timerOwner.startInlineTimer(id); }; });
+  def('pauseInlineTimer', function () { return ctx.pauseInlineTimer; });
+  def('checkTaskTimerStatus', function () { return function (id) { return timerOwner.checkTaskTimerStatus(id); }; });
+  def('normalizeTimerSessionId', function () { return normalizeTimerSessionId; });
+  def('validateFreeCardSessionId', function () { return validateFreeCardSessionId; });
+  def('findDrawnTask', function () { return ctx.findDrawnTask; });
+  def('isFreeCardTask', function () { return function (t) { return freeCardOwner.isFreeCardTask(t); }; });
+  def('resolveFreeCardMinutes', function () { return function (t) { return freeCardOwner.resolveFreeCardMinutes(t); }; });
+  def('normalizeFreeCardInputs', function () { return function (a, r) { return freeCardOwner.normalizeFreeCardInputs(a, r); }; });
+  def('openFreeCardAcceptForm', function () { return delegate(freeCardOwner, 'openFreeCardAcceptForm'); });
+  def('cancelFreeCardAcceptForm', function () { return delegate(freeCardOwner, 'cancelFreeCardAcceptForm'); });
+  def('submitFreeCardAccept', function () { return delegate(freeCardOwner, 'submitFreeCardAccept'); });
+  def('suggestFreeCardActivity', function () { return delegate(freeCardOwner, 'suggestFreeCardActivity'); });
+  def('compensateFreeCardAcceptFailure', function () { return delegate(freeCardOwner, 'compensateFreeCardAcceptFailure'); });
+  def('openFreeCardEndForm', function () { return delegate(freeCardOwner, 'openFreeCardEndForm'); });
+  def('cancelFreeCardEndForm', function () { return delegate(freeCardOwner, 'cancelFreeCardEndForm'); });
+  def('submitFreeCardEnd', function () { return delegate(freeCardOwner, 'submitFreeCardEnd'); });
+  def('returnToUnifiedGachaAfterFreeCard', function () { return ctx.returnToUnifiedGachaAfterFreeCard; });
+  def('_setCurrentDrawnTask', function () { return drawnCache.setCurrent; });
+  def('_setMultiDrawResults', function () { return drawnCache.setMulti; });
+  def('_getDrawnCardActionsCache', function () { return function (id) { return freeCardOwner.readCachedActions(id); }; });
+  def('_setDrawnCardActionsCache', function () { return function (id, html) { return freeCardOwner.cacheCardActions(id, html); }; });
+  def('getTaskFeedbackContext', function () { return ctx.getTaskFeedbackContext; });
+  def('promptTaskFeedback', function () { return delegate(feedbackPrompt, 'prompt'); });
+  def('confirmTaskFeedbackModal', function () { return delegate(feedbackPrompt, 'confirm'); });
+  def('cancelTaskFeedbackModal', function () { return delegate(feedbackPrompt, 'cancel'); });
+  def('submitTaskFeedbackEvent', function () { return ctx.submitTaskFeedbackEvent; });
+  def('getUnifiedGachaSessionId', function () { return delegate(gachaOwner, 'getUnifiedGachaSessionId'); });
+  def('beginUnifiedGachaSession', function () { return delegate(gachaOwner, 'beginUnifiedGachaSession'); });
+  def('endUnifiedGachaSession', function () { return delegate(gachaOwner, 'endUnifiedGachaSession'); });
+  def('resetReplaceChain', function () { return delegate(gachaOwner, 'resetReplaceChain'); });
+  def('showReplaceReason', function () { return delegate(gachaOwner, 'showReplaceReason'); });
+  def('readAllowRepeatReplaced', function () { return delegate(gachaOwner, 'readAllowRepeatReplaced'); });
+  def('doReplace', function () { return delegate(gachaOwner, 'doReplace'); });
+  def('drawGacha', function () { return delegate(gachaOwner, 'drawGacha'); });
+  def('drawGachaWithCategory', function () { return delegate(gachaOwner, 'drawGachaWithCategory'); });
+  def('getGachaAvailableMinutes', function () { return delegate(gachaOwner, 'getGachaAvailableMinutes'); });
+  def('renderDrawnCard', function () { return cardRenderer.renderDrawnCard; });
+  def('playCardFlyAnimation', function () { return cardRenderer.playCardFlyAnimation; });
+  def('renderFeedbackModal', function () { return renderFeedbackModal; });
+  def('openFeedbackModalForTask', function () { return ctx.openFeedbackModalForTask; });
+  def('transitionToCareModal', function () { return delegate(taskLifecycleOwner, 'transitionToCareModal'); });
+  def('showCareModal', function () { return ctx.showCareModal; });
+  def('renderDrawnCardResult', function () { return renderDrawnCardResult; });
+  def('renderFeedbackSuccess', function () { return renderFeedbackSuccess; });
+  def('renderCareRest', function () { return renderCareRest; });
+  def('renderDiscardPileLoading', function () { return renderDiscardPileLoading; });
+  def('renderDiscardPileEmpty', function () { return renderDiscardPileEmpty; });
+  def('renderDiscardPileItems', function () { return renderDiscardPileItems; });
+  def('renderDiscardPileError', function () { return renderDiscardPileError; });
+  def('confirmDiscardRestore', function () { return ctx.confirmDiscardRestore; });
+  def('getDiscardPileMessage', function () { return function () { return WARM_MESSAGES.discarded; }; });
+  def('refreshGachaStats', function () { return ownerRefreshGachaStats; });
+  def('updateDiscardPileVisual', function () { return ownerUpdateDiscardPileVisual; });
+  def('loadTasks', function () { return delegate(tasksOwner, 'loadTasks'); });
+  def('loadTags', function () { return delegate(tasksOwner, 'loadTags'); });
+  def('filterByTag', function () { return delegate(tasksOwner, 'filterByTag'); });
+  def('renderTasks', function () { return delegate(tasksOwner, 'renderTasks'); });
+  def('openBatchTags', function () { return delegate(tasksOwner, 'openBatchTags'); });
+  def('openDepGraph', function () { return delegate(tasksOwner, 'openDepGraph'); });
+  def('deleteTask', function () { return ctx.deleteTask; });
+  def('moveToDiscard', function () { return delegate(taskLifecycleOwner, 'moveToDiscard'); });
+  def('loadDiscardPileList', function () { return delegate(taskLifecycleOwner, 'loadDiscardPileList'); });
+  def('restoreFromDiscard', function () { return delegate(taskLifecycleOwner, 'restoreFromDiscard'); });
+  def('openDiscardPileModal', function () { return ctx.openDiscardPileModal; });
+  def('closeDiscardPileModal', function () { return function () { return window.closeModal('discardPileModal'); }; });
+  def('openTaskEdit', function () { return delegate(taskEditorOwner, 'openTaskEdit'); });
+  def('buildDepList', function () { return delegate(taskEditorOwner, 'buildDepList'); });
+  def('addTagChip', function () { return delegate(taskEditorOwner, 'addTagChip'); });
+  def('saveTask', function () { return delegate(taskEditorOwner, 'saveTask'); });
+  def('deleteCurrentTask', function () { return delegate(taskEditorOwner, 'deleteCurrentTask'); });
+  def('renderSchedule', function () { return delegate(scheduleOwner, 'renderSchedule'); });
+  def('shiftDate', function () { return delegate(scheduleOwner, 'shiftDate'); });
+  def('openActivityMgr', function () { return delegate(scheduleOwner, 'openActivityMgr'); });
+  def('closeActivityMgr', function () { return delegate(scheduleOwner, 'closeActivityMgr'); });
+  def('addActivity', function () { return delegate(scheduleOwner, 'addActivity'); });
+  def('mdToHtml', function () { return mdToHtml; });
+  def('openNoteFromCard', function () { return delegate(knowledgeOwner, 'openNoteFromCard'); });
+  def('loadCategories', function () { return delegate(knowledgeOwner, 'loadCategories'); });
+  def('loadCategoryNotes', function () { return delegate(knowledgeOwner, 'loadCategoryNotes'); });
+  def('loadNote', function () { return delegate(knowledgeOwner, 'loadNote'); });
+  def('openCurrentInObsidian', function () { return delegate(knowledgeOwner, 'openCurrentInObsidian'); });
+  def('loadConfigForm', function () { return delegate(configOwner, 'loadConfigForm'); });
+  def('saveConfigForm', function () { return delegate(configOwner, 'saveConfigForm'); });
+  def('refreshAgentReadonlyHint', function () { return delegate(agentRoOwner, 'refreshHint'); });
+  def('openAgentReadonlyModal', function () { return delegate(agentRoOwner, 'openModal'); });
+  def('closeAgentReadonlyModal', function () { return delegate(agentRoOwner, 'closeModal'); });
+  def('switchAgentTab', function () { return delegate(agentRoOwner, 'switchTab'); });
+  def('loadAgentRoList', function () { return delegate(agentRoOwner, 'loadAgentList'); });
+  def('selectAgentReadonly', function () { return delegate(agentRoOwner, 'selectAgent'); });
+  def('loadAgentRawList', function () { return delegate(agentRoOwner, 'loadRawList'); });
+  def('loadAgentRawContent', function () { return delegate(agentRoOwner, 'loadRawContent'); });
+  def('loadAgentVaultList', function () { return delegate(agentRoOwner, 'loadVaultList'); });
+  def('loadAgentVaultContent', function () { return delegate(agentRoOwner, 'loadVaultContent'); });
+  def('loadPromptList', function () { return delegate(promptsOwner, 'loadPromptList'); });
+  def('loadPromptContent', function () { return delegate(promptsOwner, 'loadPromptContent'); });
+  def('setPromptEditMode', function () { return delegate(promptsOwner, 'setPromptEditMode'); });
+  def('computePromptDiff', function () { return delegate(promptsOwner, 'computePromptDiff'); });
+  def('enterPromptEdit', function () { return delegate(promptsOwner, 'enterPromptEdit'); });
+  def('cancelPromptEdit', function () { return delegate(promptsOwner, 'cancelPromptEdit'); });
+  def('previewPromptDiff', function () { return delegate(promptsOwner, 'previewPromptDiff'); });
+  def('cancelPromptDiffModal', function () { return delegate(promptsOwner, 'cancelPromptDiffModal'); });
+  def('confirmPromptSave', function () { return delegate(promptsOwner, 'confirmPromptSave'); });
+  def('restorePromptLatest', function () { return delegate(promptsOwner, 'restorePromptLatest'); });
+  def('refreshPromptBackupStatus', function () { return delegate(promptsOwner, 'refreshPromptBackupStatus'); });
+  def('copyPromptContent', function () { return delegate(promptsOwner, 'copyPromptContent'); });
+  def('loadSleepInfo', function () { return delegate(sleepOwner, 'loadSleepInfo'); });
+  def('loadWeeklyEnergyTable', function () { return delegate(sleepOwner, 'loadWeeklyEnergyTable'); });
+  def('saveSleep', function () { return delegate(sleepOwner, 'saveSleep'); });
+  def('loadSleepPanel', function () { return delegate(sleepOwner, 'loadPanel'); });
+  def('loadStateAssessmentPanel', function () { return delegate(stateAssessmentOwner, 'loadPanel'); });
+  def('openStateAssessmentModal', function () { return delegate(stateAssessmentOwner, 'openModal'); });
+  def('closeStateAssessmentModal', function () { return delegate(stateAssessmentOwner, 'closeModal'); });
+  def('saveStateAssessment', function () { return delegate(stateAssessmentOwner, 'save'); });
 }

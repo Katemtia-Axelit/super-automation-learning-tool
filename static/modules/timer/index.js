@@ -397,3 +397,320 @@ export function createTimerOwner(deps) {
     hasTick: hasTick
   };
 }
+
+
+
+// ---------------------------------------------------------------------------
+// 计时 Dock 的唯一业务编排（#124 从 static/app.js 归位）
+// ---------------------------------------------------------------------------
+
+export function createTimerDockController(deps) {
+  var d = deps || {};
+  var doc = d.documentRef || (typeof document !== 'undefined' ? document : null);
+  var getOwner = typeof d.getOwner === 'function' ? d.getOwner : function () { return Promise.reject(new Error('计时模块未就绪')); };
+  var getSnapshot = typeof d.getSnapshot === 'function' ? d.getSnapshot : function () { return { session: null, paused: false }; };
+  var refreshViews = typeof d.refreshViews === 'function' ? d.refreshViews : function () {};
+  var toast = typeof d.toast === 'function' ? d.toast : function () {};
+  var loadTasks = typeof d.loadTasks === 'function' ? d.loadTasks : function () {};
+  var refreshGachaStats = typeof d.refreshGachaStats === 'function' ? d.refreshGachaStats : function () {};
+  var findDrawnTask = typeof d.findDrawnTask === 'function' ? d.findDrawnTask : function () { return null; };
+  var getDrawnTask = typeof d.getDrawnTask === 'function' ? d.getDrawnTask : function () { return null; };
+  var isFreeCardTask = typeof d.isFreeCardTask === 'function' ? d.isFreeCardTask : function () { return false; };
+  var renderDrawnCard = typeof d.renderDrawnCard === 'function' ? d.renderDrawnCard : function () { return null; };
+  var openFreeCardEndForm = typeof d.openFreeCardEndForm === 'function' ? d.openFreeCardEndForm : function () {};
+  var confirmFn = typeof d.confirm === 'function' ? d.confirm : function () { return true; };
+
+  async function initDock() {
+    try {
+      var owner = await getOwner();
+      owner.startTick();
+      await loadDockActive();
+    } catch (e) {
+      console.error('[timer] initTimerDock', e);
+    }
+  }
+
+  async function loadDockActive() {
+    try {
+      var owner = await getOwner();
+      await owner.loadActive();
+    } catch (e) {
+      var current = await getOwner().catch(function () { return null; });
+      if (current) current.clear();
+    }
+    refreshViews();
+  }
+
+  async function togglePause() {
+    try {
+      var owner = await getOwner();
+      var snap = owner.getSnapshot();
+      if (!snap.session) return;
+      if (snap.paused) await owner.resumeSession();
+      else await owner.pauseSession();
+    } catch (e) {
+      var msg = e && e.message ? e.message : '';
+      toast(msg || (getSnapshot().paused ? '恢复失败' : '暂停失败'), 'err');
+      return;
+    }
+    refreshViews();
+  }
+
+  function resolveFreeCardTaskId(session) {
+    if (!session) return null;
+    var numericId = parseInt(session.task_id, 10);
+    if (!isFinite(numericId) || numericId <= 0) return null;
+    var task = null;
+    try { task = findDrawnTask(numericId); } catch (e) { task = null; }
+    var freeByTask = !!(task && isFreeCardTask(task));
+    var freeByCard = false;
+    try {
+      var card = doc && doc.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
+      freeByCard = !!(card && card.getAttribute && card.getAttribute('data-card-type') === 'free');
+    } catch (e) { freeByCard = false; }
+    if (!freeByTask && !freeByCard) return null;
+    return numericId;
+  }
+
+  function openFreeCardEndFormFromDock(taskId) {
+    var numericId = parseInt(taskId, 10);
+    var card = null;
+    var rightPanel = null;
+    try {
+      card = doc.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
+      rightPanel = card ? card.querySelector('.drawn-card-right-panel') : null;
+    } catch (e) { card = null; rightPanel = null; }
+
+    if ((!card || !rightPanel) && !getDrawnTask()) {
+      try {
+        var task = findDrawnTask(numericId);
+        var holder = doc.getElementById('gachaResult');
+        if (task && holder) {
+          holder.innerHTML = '';
+          holder.appendChild(renderDrawnCard(task, 0, false));
+          card = holder.querySelector('.task-card.drawn-card[data-task-id="' + numericId + '"]');
+          rightPanel = card ? card.querySelector('.drawn-card-right-panel') : null;
+        }
+      } catch (e) { card = null; rightPanel = null; }
+    }
+
+    if (!card || !rightPanel) {
+      toast('找不到这张自由卡的结束反馈表单，计时仍在继续（未被中断）；请在抽卡页找到这张卡后再结束', 'err');
+      return;
+    }
+    openFreeCardEndForm(numericId);
+  }
+
+  async function stopFromDock() {
+    var owner = null;
+    try { owner = await getOwner(); }
+    catch (e) { toast('计时模块加载失败，计时状态未改变', 'err'); return; }
+    var snap = owner.getSnapshot();
+    var freeCardTaskId = resolveFreeCardTaskId(snap.session);
+    if (freeCardTaskId !== null) {
+      openFreeCardEndFormFromDock(freeCardTaskId);
+      return;
+    }
+    if (!confirmFn('确定提前结束此任务？')) return;
+    var session = snap.session;
+    try {
+      if (session && session.id) {
+        var actualMin = owner.getActualMinutes();
+        await owner.completeSession({
+          sessionId: session.id,
+          actualMinutes: actualMin,
+          result: 'abandoned',
+          reason: 'early_finish'
+        });
+      } else {
+        owner.clear();
+      }
+      owner.stopInlineTimer();
+      refreshViews();
+      if (session && session.task_id) {
+        await loadTasks();
+        await refreshGachaStats();
+      } else {
+        loadTasks();
+        refreshGachaStats();
+      }
+      toast('已中断任务，任务可重新计时', 'inf');
+    } catch (e) {
+      toast(e.message || '停止失败', 'err');
+    }
+  }
+
+  return {
+    initDock: initDock,
+    loadDockActive: loadDockActive,
+    togglePause: togglePause,
+    resolveFreeCardTaskId: resolveFreeCardTaskId,
+    openFreeCardEndFormFromDock: openFreeCardEndFormFromDock,
+    stopFromDock: stopFromDock
+  };
+}
+// ---------------------------------------------------------------------------
+// 计时面板的 DOM / 流程适配器（#124 从 static/app.js 归位）
+// ---------------------------------------------------------------------------
+// 不持有第二份 session / tick 句柄：所有状态一律经 timer owner 的 getSnapshot()
+// 读取，所有写操作经 owner 方法执行。
+
+/** 毫秒 → MM:SS（纯函数，与 owner 的 defaultFormatElapsed 一致）。 */
+export function formatElapsed(ms) {
+  var sec = Math.max(0, Math.floor(ms / 1000));
+  var m = Math.floor(sec / 60);
+  var s = sec % 60;
+  return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+/** 任务页的 #timerTaskSelect 下拉选项呈现。 */
+export function populateTimerTaskSelect(getTasks, escapeHtml) {
+  var sel = document.getElementById('timerTaskSelect');
+  if (!sel) return;
+  var current = sel.value;
+  var opts = '<option value="">选择任务...</option>';
+  var tasks = typeof getTasks === 'function' ? (getTasks() || []) : [];
+  var esc = typeof escapeHtml === 'function' ? escapeHtml : function (s) { return String(s == null ? '' : s); };
+  tasks.forEach(function (t) {
+    if (t.completed || t.in_discard_pile) return;
+    opts += '<option value="' + t.id + '">' + esc(t.name) + '</option>';
+  });
+  sel.innerHTML = opts;
+  if (current) sel.value = current;
+}
+
+/**
+ * 创建面板级计时流程（启动 / 停止 / 结论）的编排器。
+ * 唯一 session 与 tick 句柄仍归 timer owner；此处只做表单读取、确认与提示。
+ */
+export function createTimerPanelController(deps) {
+  var d = deps || {};
+  var doc = d.documentRef || (typeof document !== 'undefined' ? document : null);
+  var getOwner = typeof d.getOwner === 'function' ? d.getOwner : function () { return Promise.reject(new Error('计时模块未就绪')); };
+  var getSnapshot = typeof d.getSnapshot === 'function' ? d.getSnapshot : function () { return { session: null, paused: false }; };
+  var refreshViews = typeof d.refreshViews === 'function' ? d.refreshViews : function () {};
+  var taskNameById = typeof d.taskNameById === 'function' ? d.taskNameById : function (id) { return 'ID=' + id; };
+  var toast = typeof d.toast === 'function' ? d.toast : function () {};
+  var showModal = typeof d.showModal === 'function' ? d.showModal : function () {};
+  var closeModal = typeof d.closeModal === 'function' ? d.closeModal : function () {};
+  var loadTasks = typeof d.loadTasks === 'function' ? d.loadTasks : function () {};
+  var refreshGachaStats = typeof d.refreshGachaStats === 'function' ? d.refreshGachaStats : function () {};
+  var loadTimerPanel = typeof d.loadTimerPanel === 'function' ? d.loadTimerPanel : function () {};
+  var submitTaskFeedbackEvent = typeof d.submitTaskFeedbackEvent === 'function' ? d.submitTaskFeedbackEvent : function () {};
+  var WARM_MESSAGES = d.WARM_MESSAGES || {};
+  var byId = function (id) { return doc ? doc.getElementById(id) : null; };
+
+  // #97：面板结束结论的「恰好一次」守卫（按 session id 去重）。
+  var outcomePending = null;
+
+  async function startTimer() {
+    if (getSnapshot().session) {
+      toast('已有进行中的计时', 'err');
+      return;
+    }
+    var sel = byId('timerTaskSelect');
+    var planned = byId('timerPlannedMin');
+    var taskId = sel ? parseInt(sel.value, 10) : 0;
+    if (!taskId) { toast('请选择任务', 'err'); return; }
+    var minutes = planned ? parseInt(planned.value, 10) : 30;
+    if (!minutes || minutes < 1) minutes = 30;
+    try {
+      var owner = await getOwner();
+      await owner.startSession({
+        taskId: taskId,
+        plannedMinutes: minutes,
+        taskName: function (id) { return taskNameById(id); }
+      });
+      refreshViews();
+      toast('计时已开始', 'suc');
+    } catch (e) {
+      toast((e && e.message) || '开始计时失败', 'err');
+    }
+  }
+
+  async function stopTimer() {
+    var snap = getSnapshot();
+    if (!snap.session || !snap.session.id) {
+      toast('当前无进行中的计时', 'err');
+      return;
+    }
+    showModal('timerOutcomeModal');
+  }
+
+  function cancelOutcome() {
+    closeModal('timerOutcomeModal');
+  }
+
+  async function handleTimerOutcome(outcome) {
+    closeModal('timerOutcomeModal');
+    var owner;
+    try {
+      owner = await getOwner();
+    } catch (e) {
+      toast('计时模块加载失败，停止计时失败', 'err');
+      return;
+    }
+    var snap = owner.getSnapshot();
+    if (!snap.session || !snap.session.id) return;
+
+    var session = snap.session;
+    if (outcomePending === session.id) return;
+    outcomePending = session.id;
+    var actualMinutes = owner.getActualMinutes();
+    var planned = session.planned_minutes || 30;
+    var timerResult = outcome === 'completed' ? 'completed' : 'abandoned';
+
+    try {
+      await owner.completeSession({
+        sessionId: session.id,
+        actualMinutes: actualMinutes,
+        result: timerResult,
+        reason: outcome
+      });
+      owner.stopInlineTimer();
+      refreshViews();
+      toast('计时已结束（' + actualMinutes + ' 分钟）', 'suc');
+
+      if (outcome === 'completed') {
+        if (actualMinutes <= planned * 0.5) {
+          toast(WARM_MESSAGES.completedEarly, 'inf');
+        }
+        try {
+          await submitTaskFeedbackEvent('/api/tasks/' + session.task_id + '/complete', { method: 'POST' });
+          await submitTaskFeedbackEvent('/api/tasks/' + session.task_id + '/move-to-discard', { method: 'POST' });
+        } catch (taskErr) {
+          toast((taskErr && taskErr.message) || '任务状态更新失败，反馈未记录', 'err');
+          loadTasks();
+          refreshGachaStats();
+          return;
+        }
+        await submitTaskFeedbackEvent({
+          task_id: session.task_id,
+          event_type: 'finish_on_time',
+          planned_minutes: planned,
+          actual_minutes: actualMinutes,
+          completion_status: 'completed',
+          reason_category: 'other',
+          reason_detail: '按时完成',
+          note: null
+        });
+      } else if (outcome === 'unfinished' || outcome === 'abandoned') {
+        toast(WARM_MESSAGES.timeout, 'inf');
+      }
+      loadTasks();
+      refreshGachaStats();
+    } catch (e) {
+      toast((e && e.message) || '停止计时失败', 'err');
+      await loadTimerPanel();
+    } finally {
+      outcomePending = null;
+    }
+  }
+
+  return {
+    startTimer: startTimer,
+    stopTimer: stopTimer,
+    cancelOutcome: cancelOutcome,
+    handleTimerOutcome: handleTimerOutcome
+  };
+}

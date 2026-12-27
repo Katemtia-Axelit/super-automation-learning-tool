@@ -251,20 +251,43 @@ export function createTasksOwner(deps) {
     return Object.freeze({ ok: true, count: allTags.length });
   }
 
+  var tagsBarBound = false;
+  var tagBarClickHandler = null;
+
+  function bindTagBar() {
+    if (tagsBarBound || !documentRef) return;
+    var bar = documentRef.getElementById('tagsBar');
+    if (!bar || typeof bar.addEventListener !== 'function') return;
+    tagsBarBound = true;
+    tagBarClickHandler = function (ev) {
+      var target = ev && ev.target;
+      if (!target || typeof target.closest !== 'function') return;
+      var chip = target.closest('[data-tag-filter]');
+      if (!chip) return;
+      var raw = chip.getAttribute('data-tag-filter');
+      var id = raw === 'clear' || raw === 'null' || raw == null
+        ? null
+        : Number(raw);
+      filterByTag(id);
+    };
+    bar.addEventListener('click', tagBarClickHandler);
+  }
+
   /**
-   * 渲染标签栏（当前筛选高亮 + 「清除」徽章）。
+   * 渲染标签栏（当前筛选高亮 + 「清除」徽章）；事件由 #tagsBar 委托监听。
    */
   function renderTagBar() {
+    bindTagBar();
     if (!documentRef) return;
     var bar = documentRef.getElementById('tagsBar');
     if (!bar) return;
     bar.innerHTML = allTags.map(function (t) {
       return '<span class="badge ' + (selectedTagFilter === t.id ? 'bg-gold' : 'bg-blue') +
-        '" onclick="filterByTag(' + escapeHtml(String(t.id)) + ')">' + escapeHtml(t.name) +
-        ' (' + escapeHtml(String(t.task_count)) + ')</span>';
+        '" role="button" tabindex="0" data-tag-filter="' + escapeHtml(String(t.id)) + '">' +
+        escapeHtml(t.name) + ' (' + escapeHtml(String(t.task_count)) + ')</span>';
     }).join('');
     if (selectedTagFilter) {
-      bar.innerHTML += '<span class="badge bg-red" onclick="filterByTag(null)">清除</span>';
+      bar.innerHTML += '<span class="badge bg-red" role="button" tabindex="0" data-tag-filter="clear">清除</span>';
     }
   }
 

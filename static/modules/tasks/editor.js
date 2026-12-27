@@ -221,7 +221,35 @@ export function createTaskEditorOwner(deps) {
   // 对外入口
   // ------------------------------------------------------------------
 
+  var modalListenersBound = false;
+
+  function bindTaskModalListeners() {
+    if (modalListenersBound || !documentRef) return;
+    var tfTagInput = byId('tfTagInput');
+    var tfDepsInput = byId('tfDepSearch');
+    var tfSave = byId('tfSave');
+    var tfDelBtn = byId('tfDelBtn');
+    var tfCancel = documentRef.querySelector('#taskModal [data-close="taskModal"], #taskModal .modal-cancel, #taskModal button.btn:not(.pri):not(.danger)');
+    if (tfTagInput) {
+      tfTagInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); addTagChip('tf'); }
+      });
+    }
+    if (tfDepsInput) {
+      tfDepsInput.addEventListener('input', function () { buildDepList(window._depSelected || []); });
+    }
+    if (tfSave) tfSave.addEventListener('click', function () { saveTask(); });
+    if (tfDelBtn) tfDelBtn.addEventListener('click', function () { deleteCurrentTask(); });
+    if (tfCancel) {
+      tfCancel.addEventListener('click', function () {
+        closeModal('taskModal');
+      });
+    }
+    modalListenersBound = true;
+  }
+
   function openTaskEdit(id) {
+    bindTaskModalListeners();
     showModal('taskModal');
     byId('tfId').value = '';
     byId('taskModalTitle').textContent = '新建任务';

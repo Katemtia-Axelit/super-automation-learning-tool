@@ -568,17 +568,17 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
   <section class="page" id="page-tasks">
     <div class="section-title"><i class="fa-solid fa-list-check"></i> 任务列表</div>
     <div class="task-toolbar">
-      <button class="btn pri" onclick="openTaskEdit()"><i class="fa-solid fa-plus"></i> 新建任务</button>
-      <input type="text" class="full-width" placeholder="搜索任务..." id="taskSearch" style="max-width:200px" oninput="clearTimeout(window._st); window._st=setTimeout(renderTasks,300)">
-      <select id="taskFilter" onchange="renderTasks()" style="width:auto">
+      <button class="btn pri" id="newTaskBtn"><i class="fa-solid fa-plus"></i> 新建任务</button>
+      <input type="text" class="full-width" placeholder="搜索任务..." id="taskSearch" style="max-width:200px">
+      <select id="taskFilter" style="width:auto">
         <option value="unlocked" selected>可用任务</option>
         <option value="all">全部任务</option>
         <option value="daily">每日任务</option>
         <option value="weekly">每周任务</option>
         <option value="urgent">紧急(&lt;3天)</option>
       </select>
-      <button class="btn" onclick="openBatchTags()"><i class="fa-solid fa-tags"></i> 批量标签</button>
-      <button class="btn" onclick="openDepGraph()"><i class="fa-solid fa-diagram-project"></i> 依赖图</button>
+      <button class="btn" id="batchTagsBtn"><i class="fa-solid fa-tags"></i> 批量标签</button>
+      <button class="btn" id="depGraphBtn"><i class="fa-solid fa-diagram-project"></i> 依赖图</button>
       <button type="button" class="btn" id="discardPileOpenBtn"><i class="fa-solid fa-box-archive"></i> 查看弃牌堆</button>
     </div>
     <div class="card mb16" id="timerPanel">
@@ -626,10 +626,10 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
     </div>
 
     <div class="schedule-nav">
-      <button onclick="shiftDate(-1)" title="前一天"><i class="fa-solid fa-chevron-left"></i></button>
+      <button data-schedule-shift="-1" title="前一天"><i class="fa-solid fa-chevron-left"></i></button>
       <span class="date-label" id="schedDate"></span>
-      <button onclick="shiftDate(1)" title="后一天"><i class="fa-solid fa-chevron-right"></i></button>
-      <button class="btn" onclick="openActivityMgr()"><i class="fa-solid fa-list"></i> 活动管理</button>
+      <button data-schedule-shift="1" title="后一天"><i class="fa-solid fa-chevron-right"></i></button>
+      <button class="btn" id="activityMgrBtn"><i class="fa-solid fa-list"></i> 活动管理</button>
     </div>
     <div class="sched-grid" id="schedGrid"></div>
   </section>
@@ -645,7 +645,7 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
       <div class="know-main">
         <div id="knowTitle" class="section-title">选择笔记或知识点查看</div>
         <div class="flex gap8 mb16" style="display:none" id="knowActions">
-          <button class="btn sm" onclick="openCurrentInObsidian()" title="在 Obsidian 中打开此笔记"><i class="fa-solid fa-up-right-from-square"></i> Obsidian打开</button>
+          <button class="btn sm" id="openCurrentInObsidianBtn" title="在 Obsidian 中打开此笔记"><i class="fa-solid fa-up-right-from-square"></i> Obsidian打开</button>
         </div>
         <div id="knowContent" class="md-content"></div>
       </div>
@@ -669,8 +669,8 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
       </div>
     </div>
     <div class="modal-actions mt16">
-      <button class="btn" onclick="loadConfigForm()" title="重新加载配置"><i class="fa-solid fa-rotate"></i> 刷新</button>
-      <button class="btn pri" onclick="saveConfigForm()" title="保存配置"><i class="fa-solid fa-floppy-disk"></i> 保存</button>
+      <button class="btn" id="configReloadBtn" title="重新加载配置"><i class="fa-solid fa-rotate"></i> 刷新</button>
+      <button class="btn pri" id="configSaveBtn" title="保存配置"><i class="fa-solid fa-floppy-disk"></i> 保存</button>
     </div>
 
     <div class="card mt16" id="promptPanel">
@@ -733,16 +733,16 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
     </div>
     <div class="form-group"><label>标签</label>
       <div class="flex gap8 wrap mb8" id="tfExistingTags"></div>
-      <div class="tag-input-wrap"><input type="text" id="tfTagInput" placeholder="输入标签后回车..." onkeydown="if(event.key==='Enter'){event.preventDefault();addTagChip('tf')}"><div id="tfTagChips" class="flex gap8 wrap"></div></div>
+      <div class="tag-input-wrap"><input type="text" id="tfTagInput" placeholder="输入标签后回车..."><div id="tfTagChips" class="flex gap8 wrap"></div></div>
     </div>
     <div class="form-group"><label>前置任务</label>
-      <input type="text" id="tfDepSearch" class="full-width" placeholder="搜索任务..." oninput="buildDepList(window._depSelected||[])" style="margin-bottom:4px">
+      <input type="text" id="tfDepSearch" class="full-width" placeholder="搜索任务..." style="margin-bottom:4px">
       <div id="tfDepList" style="max-height:150px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-md);padding:6px;background:var(--bg-secondary)"></div>
     </div>
     <div class="modal-actions">
-      <input type="hidden" id="tfId"><button class="btn" onclick="closeModal('taskModal')">取消</button>
-      <button class="btn danger" id="taskDelBtn" onclick="deleteCurrentTask()" style="display:none">删除</button>
-      <button class="btn pri" onclick="saveTask()">保存</button>
+      <input type="hidden" id="tfId"><button class="btn" id="taskModalCancelBtn">取消</button>
+      <button class="btn danger" id="taskDelBtn" style="display:none">删除</button>
+      <button class="btn pri" id="tfSave">保存</button>
     </div>
   </div>
 </div>
@@ -884,16 +884,16 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
     <div class="form-group"><label>精力消耗后剩余 (1-10)</label><div class="flex gap8 ac"><input type="range" min="1" max="10" value="5" id="fbEnergy" class="grow"><span id="fbEnergyVal">5</span></div></div>
     <div class="form-group"><label>心情</label>
       <div class="feedback-emoji">
-        <button data-mood="3" onclick="setMood(3,this)" title="感觉不错">满意</button>
-        <button data-mood="2" onclick="setMood(2,this)" title="一般">一般</button>
-        <button data-mood="1" onclick="setMood(1,this)" title="不太好">不太好</button>
+        <button data-mood="3" title="感觉不错">满意</button>
+        <button data-mood="2" title="一般">一般</button>
+        <button data-mood="1" title="不太好">不太好</button>
       </div>
     </div>
     <input type="hidden" id="fbTaskId">
     <div class="modal-actions">
       <span style="color:var(--text-muted);font-size:0.8rem;flex:1">正在记录你的感受...</span>
-      <button class="btn" onclick="cancelFeedback()">取消</button>
-      <button class="btn pri" onclick="submitFeedback()">确认</button>
+      <button class="btn" id="feedbackCancelBtn">取消</button>
+      <button class="btn pri" id="feedbackSubmitBtn">确认</button>
     </div>
   </div>
 </div>
@@ -905,13 +905,13 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
     <p id="careEncourage" style="font-size:1.05rem;color:var(--gold);margin:16px 0 20px;font-family:var(--font-heading)"></p>
     <p id="careTaskInfo" style="font-size:0.85rem;color:var(--text-muted);margin-bottom:20px"></p>
     <div style="display:flex;flex-direction:column;gap:10px">
-      <button class="btn pri" id="careSameBtn" onclick="careSameCategory()" style="justify-content:center">
+      <button class="btn pri" id="careSameBtn" style="justify-content:center">
         💪 继续抽同一科的卡
       </button>
-      <button class="btn" id="careSwitchBtn" onclick="careSwitchCategory()" style="justify-content:center">
+      <button class="btn" id="careSwitchBtn" style="justify-content:center">
         🔄 换换口味
       </button>
-      <button class="btn" onclick="careRest()" style="justify-content:center">
+      <button class="btn" id="careRestBtn" style="justify-content:center">
         😌 休息一下
       </button>
     </div>
@@ -964,8 +964,11 @@ input.full-width, select.full-width, textarea.full-width { width: 100%; }
 <script src="/static/shared/timer.js"></script>
 <script src="/static/shared/formatters.js"></script>
 
-<!-- ④ classic 主逻辑 -->
+<!-- ④ classic 主逻辑（#124 卡面渲染器作为 classic 依赖先于 app.js 装载；
+     #125 deferred 空窗占位门最先同步执行） -->
+<script src="/static/core/gacha-gate.js"></script>
 <script src="/static/vendor/marked.min.js"></script>
+<script src="/static/modules/gacha/card-renderer.js"></script>
 <script src="/static/app.js?v=25"></script>
 
 <!-- ⑤ ESM 入口（静态 import 必须最后） -->

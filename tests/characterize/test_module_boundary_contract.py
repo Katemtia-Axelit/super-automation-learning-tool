@@ -151,6 +151,36 @@ class BoundaryScriptGateTests(unittest.TestCase):
         self.assertTrue(payload["ok"], "当前仓库的边界检查必须通过")
         self.assertIn("appScopedModules", payload)
 
+    def test_negative_self_test_detects_injected_violations(self):
+        """--self-test-negative 须以纯内存变异证明每条门禁真实生效。"""
+        if not self.available:
+            self.skipTest("node is not available on PATH")
+        proc = subprocess.run(
+            [self.node, str(CHECK_SCRIPT), "--self-test-negative"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(PROJECT_ROOT),
+            timeout=120,
+        )
+        self.assertEqual(
+            proc.returncode, 0,
+            "负向门禁自检失败：\n%s\n%s" % (proc.stdout, proc.stderr),
+        )
+        for rule in (
+            "cross-module",
+            "core-no-backdep",
+            "state-ownership",
+            "app-contraction",
+            "inline-handlers",
+        ):
+            self.assertIn(
+                "[%s]" % rule, proc.stdout,
+                "负向自检未覆盖规则：" + rule,
+            )
+            self.assertIn("PASS", proc.stdout)
+
 
 # ---------------------------------------------------------------------------
 # B. 规则 ⑥：循环依赖检测
