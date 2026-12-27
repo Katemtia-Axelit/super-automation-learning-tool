@@ -79,7 +79,9 @@ def save_config():
     失败时返回 ``200`` + ``{"success": False, "error": ...}`` ——
     与 legacy 的错误语义逐条一致（前端据此提示）。
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "config/config.json: 请求体必须是 JSON 对象"})
     path = config_service.resolve_config_path(_app_config())
     try:
         payload = config_service.save_config(path, data)

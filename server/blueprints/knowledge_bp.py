@@ -26,6 +26,7 @@ import urllib.parse
 from flask import Blueprint, current_app, jsonify, request
 
 from server.repositories import note_index_repo
+from server.services import agent as agent_service
 from server.services import knowledge
 
 
@@ -33,7 +34,7 @@ knowledge_bp = Blueprint("knowledge", __name__, url_prefix="/api")
 
 
 def _notes_dir() -> str:
-    """Resolve the vault root from app config (injected by app_factory)."""
+    """Resolve the absolute vault root from app config (both entrypoints)."""
     return current_app.config.get("_notes_dir", "") or ""
 
 
@@ -133,13 +134,16 @@ def open_in_obsidian():
         return jsonify({"error": "file_path is required"}), 400
 
     notes_dir = _notes_dir()
-    project_root = current_app.config.get("_project_root", "") or os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    )
-    full_path = os.path.join(project_root, notes_dir, file_path)
+    # #142：``_notes_dir`` 已是解析后的绝对路径（外部知识根或项目根），
+    # 不再二次拼接 ``project_root``；并拒绝越界 / 绝对路径穿越。
+    if not notes_dir:
+        return jsonify({"error": "Vault root not configured"}), 400
+    resolved = agent_service.safe_vault_path(file_path, notes_dir)
+    if resolved is None:
+        return jsonify({"error": "非法路径或文件不存在"}), 400
+    full_path = os.path.abspath(resolved)
     if not full_path.endswith(".md"):
         full_path += ".md"
-    full_path = os.path.abspath(full_path)
 
     if not os.path.exists(full_path):
         return jsonify({"error": "File not found"}), 404

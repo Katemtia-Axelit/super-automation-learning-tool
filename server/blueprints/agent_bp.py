@@ -66,11 +66,11 @@ def _notes_dir() -> str:
     override = current_app.config.get("_notes_dir")
     if override:
         return str(override)
-    project_root = (
-        current_app.config.get("_project_root")
-        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    )
-    return os.path.join(str(project_root), "src", "notes", "vault")
+    from server.app.config import resolve_knowledge_root
+
+    return str(resolve_knowledge_root(dict(current_app.config)).get(
+        "_notes_dir", ""
+    ))
 
 
 def _prompts_dir() -> str:
@@ -78,27 +78,24 @@ def _prompts_dir() -> str:
     override = current_app.config.get("_prompts_dir")
     if override:
         return str(override)
-    project_root = (
-        current_app.config.get("_project_root")
-        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    )
-    return os.path.join(str(project_root), "src", "notes", "prompts")
+    from server.app.config import resolve_knowledge_root
+
+    return str(resolve_knowledge_root(dict(current_app.config)).get(
+        "_prompts_dir", ""
+    ))
 
 
 def _raw_dir() -> str:
     """解析 raw 域根目录（``未分类/``）。
 
-    legacy ``backend_api.py`` 的 ``RAW_DIR`` 是
-    ``<project_root>/src/notes/未分类`` —— **不**在 vault 目录之下。
+    #142：由 ``server.app.config`` 解析出的知识根派生；
+    ``_root_dir()`` 给出知识根本身（旧布局为 ``<project_root>/src/notes``），
+    ``未分类/`` 与 ``已分类/`` 是其平行子目录 —— **不**在 vault 目录之下。
     """
     override = current_app.config.get("_raw_dir")
     if override:
         return str(override)
-    project_root = (
-        current_app.config.get("_project_root")
-        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    )
-    return os.path.join(str(project_root), "src", "notes", "未分类")
+    return os.path.join(_root_dir(), "未分类")
 
 
 def _classified_dir() -> str:
@@ -106,11 +103,19 @@ def _classified_dir() -> str:
     override = current_app.config.get("_classified_dir")
     if override:
         return str(override)
-    project_root = (
-        current_app.config.get("_project_root")
-        or os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    )
-    return os.path.join(str(project_root), "src", "notes", "已分类")
+    return os.path.join(_root_dir(), "已分类")
+
+
+def _root_dir() -> str:
+    """解析知识根本身（``_knowledge_root`` 由唯一 owner 派生）。"""
+    override = current_app.config.get("_knowledge_root")
+    if override:
+        return str(override)
+    from server.app.config import resolve_knowledge_root
+
+    return str(resolve_knowledge_root(dict(current_app.config)).get(
+        "_knowledge_root", ""
+    ))
 
 
 def _api_config() -> dict:

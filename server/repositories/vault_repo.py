@@ -42,11 +42,29 @@ def _safe_join(base: str, relative: str) -> Optional[str]:
     raw = relative.strip().replace("\\", "/").lstrip("/")
     if ".." in raw or raw.startswith(".."):
         return None
-    candidate = os.path.abspath(os.path.join(base, raw))
     base_abs = os.path.abspath(base)
+    candidate = os.path.abspath(os.path.join(base_abs, raw))
     if not candidate.startswith(base_abs + os.sep) and candidate != base_abs:
         return None
+    # 纵深防御：解析 symlink / junction 后仍须落在 base 之内。
+    try:
+        real_base = os.path.realpath(base_abs)
+        real_candidate = os.path.realpath(candidate)
+    except OSError:
+        return None
+    if (real_candidate != real_base
+            and not real_candidate.startswith(real_base + os.sep)):
+        return None
     return candidate
+
+
+def _safe_subdir(base: str, subdir: str) -> Optional[str]:
+    """把列表接口的 ``subdir`` / ``subject`` 安全拼到 ``base`` 下；越界返回 ``None``。"""
+    if not subdir:
+        return os.path.abspath(base)
+    if not isinstance(subdir, str):
+        return None
+    return _safe_join(base, subdir)
 
 
 def classified_dir_for(notes_dir: str) -> str:
@@ -150,11 +168,14 @@ def list_raw_txt_files(
 
     if subdir.startswith("已分类"):
         rel = subdir[len("已分类"):].lstrip("/")
-        base = os.path.join(classified_base, rel) if rel else classified_base
+        base = _safe_subdir(classified_base, rel) if rel else os.path.abspath(classified_base)
     elif subdir:
-        base = os.path.join(raw_base, subdir)
+        base = _safe_subdir(raw_base, subdir)
     else:
-        base = raw_base
+        base = os.path.abspath(raw_base)
+
+    if base is None:
+        return {"subdirs": [], "files": []}
 
     if not os.path.exists(base):
         # 与 legacy 一致：目录不存在时 **不** 返回 ``current`` 键。
@@ -203,7 +224,9 @@ def list_vault_markdown_files(notes_dir: str, subject: str = "") -> Dict[str, An
     * 目录只列 **含 .md 的** 子目录；文件只列 ``.md``；
     * 隐藏目录（``.`` 开头）被跳过。
     """
-    base = os.path.join(notes_dir, subject) if subject else notes_dir
+    base = _safe_subdir(notes_dir, subject)
+    if base is None:
+        return {"dirs": [], "files": []}
     if not os.path.exists(base) or not os.path.isdir(base):
         # 与 legacy 一致：目录不存在时 **不** 返回 ``current`` 键。
         return {"dirs": [], "files": []}

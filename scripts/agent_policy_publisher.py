@@ -328,9 +328,10 @@ def _assert_safe_target(policy_dir: str) -> str:
     if not os.path.isabs(raw):
         raise PublisherError("target_not_absolute", "目标策略目录必须是绝对路径")
     target = os.path.abspath(raw)
+    knowledge_roots = _knowledge_root_targets()
 
     # --- 1) 文本形式检查（保留既有行为） --------------------------------
-    _assert_path_not_protected(target)
+    _assert_path_not_protected(target, knowledge_roots)
 
     if os.path.exists(target) and not os.path.isdir(target):
         raise PublisherError("target_not_a_directory", "目标已存在但不是目录")
@@ -360,11 +361,103 @@ def _assert_safe_target(policy_dir: str) -> str:
                     "target_resolves_to_protected_path",
                     "目标解析后指向受保护的运行期数据文件（symlink / junction）",
                 )
+        if _is_under_protected_root(resolved, knowledge_roots):
+            raise PublisherError(
+                "target_resolves_to_protected_path",
+                "目标解析后落入受保护的知识根（symlink / junction）",
+            )
     return target
 
 
-def _assert_path_not_protected(target: str) -> None:
-    """对 *文本形式* 的路径做红线段 / 受保护基名检查。"""
+def _knowledge_root_targets() -> List[str]:
+    """只读解析配置中的知识根（显式与旧 obsidian 来源）；不触碰真实内容、不创建目录。
+
+    显式 ``knowledge_root`` 与解析后的旧 ``obsidian.notes_directory`` /
+    ``vault_path`` / 默认 ``_notes_dir`` 均受保护；配置不可读 / JSON 损坏 /
+    顶层非对象 / 显式路径非法时 **fail closed**：抛
+    ``knowledge_root_config_invalid``，绝不返回空保护集继续写；
+    错误详情仅含原因类别，不回显配置内容或密钥。
+    """
+    try:
+        from server.app import config as app_config
+        from server.app.config import load_config
+
+        cfg = load_config()
+        root = cfg.get("_knowledge_root")
+        if root and cfg.get("_knowledge_root_source") != "knowledge_root":
+            owner_legacy_root = os.path.join(app_config.PROJECT_ROOT, "src", "notes")
+            if os.path.normcase(os.path.abspath(root)) == os.path.normcase(owner_legacy_root):
+                root = None
+        notes = cfg.get("_notes_dir")
+        roots = []
+        if root:
+            roots.append(_normalized_protected_root(str(root)))
+        if notes:
+            normalized_notes = _normalized_protected_root(str(notes))
+            if not _is_under_protected_root(normalized_notes, roots):
+                roots.append(normalized_notes)
+        legacy_root = _normalized_protected_root(
+            os.path.join(app_config.PROJECT_ROOT, "src", "notes", "vault")
+        )
+        legacy_parent = _normalized_protected_root(
+            os.path.join(app_config.PROJECT_ROOT, "src", "notes")
+        )
+        if cfg.get("_knowledge_root_source") != "knowledge_root":
+            legacy_parent = _normalized_protected_root(
+                os.path.join(app_config.PROJECT_ROOT, "src", "notes")
+            )
+            roots = [
+                r for r in roots
+                if r != legacy_root
+                and not _is_under_protected_root(legacy_parent, [r])
+            ]
+            # 仅当配置来源为默认且解析结果就是旧默认 notes 目录时，保留 legacy-only。
+            if cfg.get("_knowledge_root_source") == "default" and roots == [legacy_root]:
+                roots = []
+        return roots
+    except Exception as exc:
+        raise PublisherError(
+            "knowledge_root_config_invalid",
+            "知识根配置无法读取、解析或显式路径非法，拒绝发布",
+        ) from exc
+
+
+def _normalized_protected_root(path: str) -> str:
+    """规范化受保护根，收敛盘符根 / UNC 根的重复分隔符（纯字符串操作）。
+
+    Windows 上 ``os.path.abspath('C:/')`` 得到 ``'C:\\'``；若直接拼
+    ``root + os.sep`` 会产生 ``'c:\\\\'``，使 ``'c:\\ext_knowledge'``
+    这类真实子路径全部漏判。先归一化到单分隔符根形式再比较。
+    """
+    normalized = os.path.normcase(os.path.abspath(str(path)))
+    drive, tail = os.path.splitdrive(normalized)
+    if not tail or tail in (os.sep, os.altsep):
+        return drive + os.sep
+    return normalized
+
+
+def _is_under_protected_root(path: str, roots: List[str]) -> bool:
+    """判断规范化路径是否等于或位于某个受保护知识根之下。
+
+    仅比较路径段边界，相似前缀（如 ``C:\\ext_knowledge2`` 对
+    ``C:\\ext_knowledge``）不算子路径。
+    """
+    candidate = _normalized_protected_root(path)
+    for root in roots:
+        normalized_root = _normalized_protected_root(root)
+        prefix = (
+            normalized_root
+            if normalized_root.endswith(os.sep)
+            else normalized_root + os.sep
+        )
+        if candidate == normalized_root or candidate.startswith(prefix):
+            return True
+    return False
+
+def _assert_path_not_protected(
+    target: str, knowledge_roots: Optional[List[str]] = None
+) -> None:
+    """对 *文本形式* 的路径做红线段 / 受保护基名 / 外部知识根检查。"""
     parts = _segments(target)
     for run in _DANGEROUS_SEGMENTS:
         if _contains_segment_run(parts, run):
@@ -377,6 +470,13 @@ def _assert_path_not_protected(target: str) -> None:
         raise PublisherError(
             "target_is_protected_path",
             "目标指向受保护的运行期数据文件",
+        )
+    # #142：拒绝落入显式配置的知识根（realpath 检查在 _assert_safe_target 中）。
+    roots = _knowledge_root_targets() if knowledge_roots is None else knowledge_roots
+    if _is_under_protected_root(target, roots):
+        raise PublisherError(
+            "target_is_protected_path",
+            "目标位于受保护的知识根之下",
         )
 
 

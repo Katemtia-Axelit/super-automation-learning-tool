@@ -32,7 +32,9 @@ CORS(app)
 
 DATA_DIR = "data"
 DB_PATH = CONFIG['database']['task_db_path']
-NOTES_DIR = CONFIG['obsidian']['notes_directory']
+# #142：知识根及派生路径均由 ``server.app.config`` 唯一解析，
+# 与 Factory 使用同一结果（不再读 ``CONFIG['obsidian']['notes_directory']`` 裸字符串）。
+NOTES_DIR = CONFIG['_notes_dir']
 
 # ---------------------------------------------------------------------------
 # AR03-ROUTE-G03（#59-b）：路由全部由 **真 Blueprint** 提供。legacy 模块入口
@@ -68,7 +70,14 @@ for _section in ('server', 'obsidian', 'api', 'database'):
         app.config[_section] = dict(_value)
 
 app.config["_project_root"] = _PROJECT_ROOT
+app.config["_knowledge_root"] = CONFIG["_knowledge_root"]
+app.config["_knowledge_root_source"] = CONFIG["_knowledge_root_source"]
 app.config["_notes_dir"] = NOTES_DIR
+# #142：与 Factory 注入同一组派生绝对路径（覆盖合成环境的 raw/prompts 等）。
+for _key in ("_prompts_dir", "_raw_dir", "_classified_dir", "_config_path"):
+    if CONFIG.get(_key):
+        app.config[_key] = CONFIG[_key]
+del _key
 # 与 ``create_app()`` 注册 **同一批** Blueprint（单一路由提供者）。
 for _bp in (
     config_bp,
@@ -165,6 +174,7 @@ except ImportError:  # pragma: no cover - legacy 独立入口的兜底
 if __name__ == '__main__':
     print(f"[CONFIG] Using port: {CONFIG['server']['port']}")
     print(f"[CONFIG] Notes directory: {NOTES_DIR}")
+    print(f"[CONFIG] Knowledge root: {CONFIG['_knowledge_root']} ({CONFIG['_knowledge_root_source']})")
     # BE-6（#117）：启动编排的唯一实现在 ``server.app.bootstrap``
     # ⇒ 本入口不再持有第二份顺序（configure → ensure_all → 同步 → run）。
     from server.app.bootstrap import run_legacy_entrypoint as _run
