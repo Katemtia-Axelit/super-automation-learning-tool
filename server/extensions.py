@@ -18,7 +18,6 @@ import sqlite3
 from typing import Optional
 
 from flask import Flask
-from flask_cors import CORS
 
 LOG = logging.getLogger("sal")
 
@@ -39,13 +38,15 @@ SQLITE_BUSY_TIMEOUT_MS = 30_000
 
 
 def init_extensions(app: Flask, db_path: str) -> None:
-    """Wire CORS + record DB path on the app object.
+    """Record DB path on the app object (CORS is owned by server.app.cors_policy).
 
-    Called once from `create_app()`.
+    #99: this helper used to call ``CORS(app)`` here, which installed an
+    unrestricted ``after_request`` hook on every app in processes that only
+    imported ``server.extensions`` (e.g. via tasks_bp / gacha_bp). CORS is now
+    configured once per app by :func:`server.app.cors_policy.configure_cors`.
     """
     global _LAST_DB_PATH
     _LAST_DB_PATH = db_path
-    CORS(app)
     app.extensions.setdefault("sal", {})
     app.extensions["sal"]["db_path"] = db_path
     LOG.info("extensions initialised: db_path=%s", db_path)

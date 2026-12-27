@@ -8,6 +8,7 @@
   Factory 与 Legacy 两个真实入口共用 :func:`load_config` 的派生结果。
 """
 
+import ast
 import copy
 import json
 import os
@@ -19,8 +20,16 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 #: 配置的默认值（缺文件 / 缺段时的权威兜底）。
 #: BE-6（#117）：``server/config.py`` 曾是第二份加载器并自带同名常量；
 #: 现在它只再导出这里的一份，两个入口不会再各持一套默认值。
+#:
+#: #99：默认只监听 loopback、关闭 debug、不放开任何跨域源（同源使用
+#: 浏览器原生策略，不经 CORS；跨域须显式配置可信源）。
 DEFAULT_CONFIG = {
-    "server": {"port": 5000, "host": "0.0.0.0", "debug": True},
+    "server": {
+        "port": 5000,
+        "host": "127.0.0.1",
+        "debug": False,
+        "cors_allowed_origins": [],
+    },
     "obsidian": {
         "vault_path": "src/notes/vault",
         "notes_directory": "src/notes/vault",
@@ -186,6 +195,33 @@ def _assert_config_path_is_regular_file(path: str) -> None:
         raise ConfigPathError("config/config.json: 配置路径不是普通文件")
 
 
+def _merge_explicit_config(cfg: dict, loaded: dict) -> None:
+    """Merge only **explicitly** configured keys over defaults.
+
+    Default sections are merged key-by-key; the four CORS keys in
+    :data:`server.app.cors_policy.CORS_CONFIG_KEYS` are mutually exclusive
+    aliases (canonical ``server.cors_allowed_origins`` first). If any of them
+    is explicitly provided at top level or in ``server``, remove the default
+    ``server.cors_allowed_origins`` placeholder so it cannot shadow the
+    explicit configuration. Explicit ``server`` keys still win over top-level
+    aliases by alias order; canonical precedence is enforced by
+    :func:`server.app.cors_policy.resolve_allowed_origins`.
+    """
+    from server.app.cors_policy import CORS_CONFIG_KEYS
+
+    if any(
+        key in (loaded if section is None else loaded.get(section, {}))
+        for section, key in CORS_CONFIG_KEYS
+        if section is None or isinstance(loaded.get(section), dict)
+    ):
+        cfg["server"].pop("cors_allowed_origins", None)
+    for top in loaded:
+        if isinstance(loaded[top], dict) and isinstance(cfg.get(top), dict):
+            cfg[top].update(loaded[top])
+        else:
+            cfg[top] = loaded[top]
+
+
 def load_config():
     """Read config/config.json; fail closed on invalid existing config.
 
@@ -216,12 +252,8 @@ def load_config():
             ) from exc
         if not isinstance(loaded, dict):
             raise ConfigPathError("config/config.json: 配置顶层必须是 JSON 对象")
-        # 浅合并：仅覆盖提供的 key
-        for top in loaded:
-            if isinstance(loaded[top], dict) and isinstance(cfg.get(top), dict):
-                cfg[top].update(loaded[top])
-            else:
-                cfg[top] = loaded[top]
+        # 浅合并：仅覆盖提供的 key（CORS 别名不被默认空键遮蔽）
+        _merge_explicit_config(cfg, loaded)
 
     cfg["_project_root"] = PROJECT_ROOT
     cfg["_static_dir"] = os.path.join(PROJECT_ROOT, "static")
