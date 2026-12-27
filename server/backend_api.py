@@ -1,5 +1,4 @@
 from flask import Flask
-from flask_cors import CORS
 import os
 
 # ⚠️ ``server.*`` 是 **包内绝对导入** ⇒ 以脚本方式运行
@@ -26,9 +25,12 @@ def load_config():
 
 CONFIG = load_config()
 
+from server.app.cors_policy import configure_cors as _configure_cors  # noqa: E402
+
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'static')
 app = Flask(__name__, static_folder=_STATIC_DIR, static_url_path='/static')
-CORS(app)
+_configure_cors(app, CONFIG)
+del _configure_cors
 
 DATA_DIR = "data"
 DB_PATH = CONFIG['database']['task_db_path']

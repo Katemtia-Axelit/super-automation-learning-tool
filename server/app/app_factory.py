@@ -12,11 +12,10 @@
 """
 
 from flask import Flask
-from flask_cors import CORS
 
 from server.app.config import load_config
+from server.app.cors_policy import configure_cors
 from server.app.extensions import get_db_connection, configure_sqlite
-from server.extensions import init_extensions
 from server.schema import ensure_all as ensure_all_schema
 from server.blueprints.tasks_bp import tasks_bp
 from server.blueprints.gacha_bp import gacha_bp
@@ -72,7 +71,7 @@ def create_app(config=None):
     """Build and configure the Flask app instance.
 
     Returns a fully-wired Flask app with:
-    - CORS enabled
+    - CORS restricted by shared local-origin policy
     - 3 Blueprints registered (tasks / gacha / tags)
     - All 7 ensure_* schema applied (idempotent)
 
@@ -85,7 +84,7 @@ def create_app(config=None):
         static_folder=cfg["_static_dir"],
         static_url_path="/static",
     )
-    CORS(app)
+    configure_cors(app, cfg)
     # Inject derived paths into app.config for blueprints to read.
     # #142：知识根及派生目录由 ``server.app.config`` 唯一解析 ⇒
     # Factory 与 Legacy 入口注入同一组绝对路径结果。
@@ -126,6 +125,9 @@ def create_app(config=None):
     # ``init_extensions`` 把 DB 路径记录到 app 对象上，此后
     # ``get_db_path()`` 才可用（Service 层的 ``service_transaction``
     # 依赖它，例如 ``GET /api/export``）。
+    from server.app.extensions import get_db_connection, configure_sqlite
+    from server.extensions import init_extensions
+
     init_extensions(app, cfg["_db_path"])
 
     conn = get_db_connection(cfg)
