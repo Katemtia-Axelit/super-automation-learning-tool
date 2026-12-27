@@ -661,3 +661,163 @@ test.describe('CSS 视觉回归 A/B 对比（6 页 × 2 主题 × 2 视口）', 
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// 首屏主题初始化（无 FOUC）+ 系统回退 + 切换持久化
+// 全部在 factory-sandbox-server.py 的 TEMP 合成根上运行，绝不触碰生产数据。
+// ---------------------------------------------------------------------------
+
+test.describe('首屏主题初始化 / 系统回退 / 切换持久化（隔离沙箱）', () => {
+  /**
+   * 观测早期同步脚本在第一个 CSS <link> 之前已把 data-theme 写到 <html>。
+   *
+   * CDP addScriptToEvaluateOnNewDocument 在 DOM 建立之前运行，可拦截
+   * Element.prototype.setAttribute 并记录首次 `data-theme` 赋值；
+   * 若此时 document 中还没有 `/static/css/theme.css` link，
+   * 就证明 data-theme 先于首屏样式表设置（无 FOUC）。
+   * CDP 会话随 page 关闭自动失效，不会在 reload 时重播并覆写存储。
+   */
+  async function captureFirstPaintTheme(browser, { stored, colorScheme }) {
+    const context = await browser.newContext({
+      colorScheme,
+      viewport: { width: 1280, height: 720 },
+    });
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        try {
+          if (!sessionStorage.getItem('__issue60_seeded')) {
+            ${stored === null ? "localStorage.removeItem('sal.theme');" : `localStorage.setItem('sal.theme', ${JSON.stringify(stored)});`}
+            sessionStorage.setItem('__issue60_seeded', '1');
+          }
+        } catch (e) {}
+        window.__themeHookLog = [];
+        const orig = Element.prototype.setAttribute;
+        Element.prototype.setAttribute = function (name, value) {
+          if (name === 'data-theme' && window.__themeHookLog.length === 0) {
+            window.__themeHookLog.push({
+              attr: value,
+              cssLinkPresent: Boolean(
+                document.querySelector('link[href="/static/css/theme.css"]')
+              ),
+              readyState: document.readyState,
+            });
+          }
+          return orig.call(this, name, value);
+        };
+      })();`,
+    });
+
+    const cssErrors = [];
+    page.on('response', (res) => {
+      if (!res.url().includes('/static/css/')) return;
+      if (res.status() >= 400) cssErrors.push(`${res.status()} ${res.url()}`);
+    });
+
+    await page.goto(factory.baseURL + '/', { waitUntil: 'networkidle' });
+    const readState = () => page.evaluate(() => ({
+      theme: document.documentElement.getAttribute('data-theme'),
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      stored: localStorage.getItem('sal.theme'),
+    }));
+
+    const finalState = await page.evaluate(() => ({
+      theme: document.documentElement.getAttribute('data-theme'),
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      stored: localStorage.getItem('sal.theme'),
+      themeHookLog: window.__themeHookLog || [],
+      headScriptBeforeCss: (() => {
+        const scripts = Array.from(document.head.querySelectorAll('script'));
+        const init = scripts.find((s) => s.textContent && s.textContent.includes('sal.theme'));
+        const link = document.head.querySelector('link[href="/static/css/theme.css"]');
+        return Boolean(init && link && init.compareDocumentPosition(link) &
+          Node.DOCUMENT_POSITION_FOLLOWING);
+      })(),
+      linkOrder: Array.from(
+        document.head.querySelectorAll('link[href*="/static/css/"]'),
+      ).map((l) => l.getAttribute('href').replace('/static/css/', '').replace('.css', '')),
+    }));
+
+    return { context, page, cssErrors, finalState, readState };
+  }
+
+  for (const theme of ['light', 'dark']) {
+    test(`预置 sal.theme=${theme} 时首屏 CSS 加载瞬间已是 ${theme}（无 FOUC）`, async ({ browser }) => {
+      const { context, cssErrors, finalState } =
+        await captureFirstPaintTheme(browser, {
+          stored: theme,
+          colorScheme: theme === 'light' ? 'dark' : 'light', // 故意让系统偏好相反
+        });
+      try {
+        expect(cssErrors, 'CSS 文件加载失败').toEqual([]);
+        expect(finalState.headScriptBeforeCss, 'sal.theme 早期脚本必须在 CSS 之前').toBe(true);
+        expect(finalState.linkOrder).toEqual([
+          'theme', 'layout', 'components', 'features', 'cards', 'responsive',
+        ]);
+        expect(
+          finalState.themeHookLog.length,
+          '早期同步脚本应唯一一次设置 data-theme（无二次闪烁）',
+        ).toBe(1);
+        expect(finalState.themeHookLog[0].attr, '首次 data-theme 赋值即为用户存储值').toBe(theme);
+        expect(finalState.themeHookLog[0].cssLinkPresent, 'data-theme 必须先于首个 CSS link').toBe(false);
+        expect(finalState.bodyBg).toBe(
+          theme === 'light' ? 'rgb(245, 241, 232)' : 'rgb(10, 14, 26)',
+        );
+        expect(finalState.theme).toBe(theme);
+        expect(finalState.stored).toBe(theme);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const colorScheme of ['light', 'dark']) {
+    test(`未预置 sal.theme 时按系统偏好 ${colorScheme} 回退且不写入存储`, async ({ browser }) => {
+      const { context, cssErrors, finalState } =
+        await captureFirstPaintTheme(browser, { stored: null, colorScheme });
+      try {
+        expect(cssErrors, 'CSS 文件加载失败').toEqual([]);
+        expect(finalState.themeHookLog[0].attr, '首次 data-theme 赋值即为系统偏好值').toBe(colorScheme);
+        expect(finalState.themeHookLog[0].cssLinkPresent, 'data-theme 必须先于首个 CSS link').toBe(false);
+        expect(finalState.themeHookLog.length, '早期同步脚本应唯一一次设置 data-theme').toBe(1);
+        expect(finalState.theme).toBe(colorScheme);
+        expect(finalState.stored, '系统回退不得落盘 sal.theme').toBeNull();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test('主题切换持久化且重载后保持（隔离沙箱，不写生产数据）', async ({ browser }) => {
+    const { context, page, cssErrors, readState } = await captureFirstPaintTheme(browser, {
+      stored: 'dark',
+      colorScheme: 'light',
+    });
+    try {
+      expect(cssErrors, 'CSS 文件加载失败').toEqual([]);
+      const before = await readState();
+      expect(before.theme).toBe('dark');
+
+      const switched = await page.evaluate(() => {
+        window.SAL.core.theme.toggleTheme();
+        return {
+          theme: document.documentElement.getAttribute('data-theme'),
+          stored: localStorage.getItem('sal.theme'),
+        };
+      });
+      expect(switched.theme).toBe('light');
+      expect(switched.stored).toBe('light');
+
+      await page.reload({ waitUntil: 'networkidle' });
+      const afterReload = await readState();
+      expect(afterReload.theme).toBe('light');
+      expect(afterReload.stored).toBe('light');
+      expect(afterReload.bodyBg).toBe('rgb(245, 241, 232)');
+    } finally {
+      await context.close();
+    }
+  });
+});

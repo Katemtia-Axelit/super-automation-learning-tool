@@ -11,6 +11,7 @@ CSS 架构契约。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -181,10 +182,12 @@ def test_gate2_no_inline_style_blocks_in_index_html():
 def test_gate2_index_html_keeps_dom_and_inline_handlers():
     """② 迁移不得改动 DOM：class / id / inline handler / style 属性数量保持。"""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert len(re.findall(r"\sstyle=\"", html)) == 66, "style 属性数量应为 66"
-    assert len(re.findall(r"\sonclick=", html)) > 0, "inline onclick handler 丢失"
-    assert 'id="freeTaskPanel"' in html, "自由任务面板 DOM 丢失"
-    assert 'id="toastContainer"' in html, "toast 容器 DOM 丢失"
+    body = html[html.index("<body>") : html.index("</body>") + len("</body>")]
+    assert len(re.findall(r"\sstyle=\"", html)) == 65, "style 属性数量应为 65"
+    assert len(re.findall(r"\sonclick=", html)) == 0, "不应回退到 inline onclick handler（已迁移至模块化 owner）"
+    assert hashlib.sha256(body.encode("utf-8")).hexdigest() == (
+        "6be7b1e0acf238da45095597bc871cef4f61541eecaff52d57cee3b7d2feaec8"
+    ), "body DOM 被改动（应保持 e50d728 基线的全部 id / class / style 属性）"
 
 
 # ---------------------------------------------------------------------------
