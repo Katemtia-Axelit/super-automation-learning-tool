@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import json
 import random
+import re
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Protocol, Tuple, runtime_checkable
 
@@ -206,7 +207,22 @@ VALID_REPLACE_REASONS = frozenset({
     "no_time",
     "similar_done",
     "other",
+    "dont_know_just_unwilling",
 })
+
+M05_EVENT_TYPES = frozenset({"replace", "skip", "refuse"})
+
+VALID_M05_FEEDBACK_REASONS = VALID_REPLACE_REASONS | frozenset({
+    "state_issue",
+    "task_definition_issue",
+    "time_estimation_issue",
+    "ability_issue",
+    "external_interrupt",
+    "priority_issue",
+})
+
+M05_MAX_NOTE_LENGTH = 500
+_M05_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def row_to_dict(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -362,10 +378,10 @@ def record_rejection(
     reason: str,
     pool_name: str = "fragment",
     available_time: int = 30,
-) -> None:
-    """同一连接内原子写入拒绝日志、递增 ``refusal_count`` 及拒绝台账行。"""
+) -> int:
+    """同一连接内原子写入拒绝日志、递增 ``refusal_count`` 及拒绝台账行，返回日志 id。"""
     now = datetime.now().isoformat()
-    gacha_repo.insert_rejection_log(conn, task_id, reason, now)
+    rejection_id = gacha_repo.insert_rejection_log(conn, task_id, reason, now)
     gacha_repo.increment_refusal_count(conn, task_id, now)
     gacha_repo.insert_gacha_record(
         conn,
@@ -376,6 +392,456 @@ def record_rejection(
         accepted=False,
         refusal_reason=reason,
     )
+    return rejection_id
+
+
+def _m05_table_exists(conn, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _parse_iso_dt(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
+    except (TypeError, ValueError):
+        return None
+
+
+def detect_anomalies(
+    conn,
+    now: Optional[datetime] = None,
+    *,
+    chain_task_ids: Optional[List[int]] = None,
+    session_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """纯读：从近期换牌拒绝与跳过/拒绝事件中确定性检测 M05 异常线索。
+
+    仅产生两类中性线索（不是诊断）：
+    - ``repeated_replacement``：同一连续换卡链连续 ≥2 次换牌
+    - ``same_day_refusal_spike``：同任务/同类别当日拒绝 ≥2 次，或当日总拒绝 ≥3 次
+    """
+    now_dt = now if isinstance(now, datetime) else datetime.now()
+    if now_dt.tzinfo is not None:
+        now_dt = now_dt.astimezone().replace(tzinfo=None)
+    local_date = now_dt.strftime("%Y-%m-%d")
+    since = local_date
+
+    rejections = gacha_repo.query_recent_rejections(conn, since, limit=500)
+    today_rejections = [
+        r for r in rejections if str(r.get("timestamp") or "")[:10] == local_date
+    ]
+    today_rejections.sort(key=lambda r: (str(r.get("timestamp") or ""), int(r.get("id") or 0)))
+
+    feedbacks = gacha_repo.query_recent_feedback_events(conn, since, limit=500)
+    today_refusal_feedbacks = [
+        f
+        for f in feedbacks
+        if str(f.get("created_at") or "")[:10] == local_date
+        and f.get("event_type") in ("skip_task", "refuse")
+    ]
+
+    anomalies: List[Dict[str, Any]] = []
+    seen_keys = set()
+
+    def _add_anomaly(
+        anomaly_key: str,
+        anomaly_type: str,
+        severity: str,
+        evidence: Dict[str, Any],
+        summary: str,
+    ) -> None:
+        if anomaly_key in seen_keys:
+            return
+        seen_keys.add(anomaly_key)
+        anomalies.append(
+            {
+                "anomaly_key": anomaly_key,
+                "anomaly_type": anomaly_type,
+                "severity": severity,
+                "evidence": evidence,
+                "evidence_json": json.dumps(evidence, ensure_ascii=False, sort_keys=True),
+                "summary": summary,
+                "created_at": now_dt.isoformat(),
+            }
+        )
+
+    # 1) repeated_replacement
+    if chain_task_ids and len(chain_task_ids) >= 2:
+        unique_chain: List[int] = []
+        for tid in chain_task_ids:
+            if tid not in unique_chain:
+                unique_chain.append(tid)
+        chain_set = set(unique_chain)
+        chain_items = [
+            {
+                "rejection_id": r["id"],
+                "task_id": r["task_id"],
+                "category": r.get("category"),
+                "reason": r.get("reason"),
+                "timestamp": r.get("timestamp"),
+            }
+            for r in today_rejections
+            if r.get("task_id") in chain_set
+        ]
+        if len(chain_items) >= 2 or len(chain_task_ids) >= 2:
+            chain_id = (
+                session_id.strip()
+                if isinstance(session_id, str) and session_id.strip()
+                else f"chain-{chain_task_ids[0]}"
+            )
+            evidence = {
+                "date": local_date,
+                "chain_id": chain_id,
+                "count": max(len(chain_items), len(chain_task_ids)),
+                "task_ids": list(chain_task_ids),
+                "items": chain_items,
+            }
+            _add_anomaly(
+                f"repeated_replacement|{local_date}|{chain_id}",
+                "repeated_replacement",
+                "clue",
+                evidence,
+                f"连续换牌 {evidence['count']} 次，可能精力低或有情绪卡点，仅作讨论线索，不是诊断。",
+            )
+    elif len(today_rejections) >= 2:
+        # 纯 DB 回溯：将今日 30 分钟时间窗内连续换牌聚成一条链
+        chains: List[List[Dict[str, Any]]] = []
+        current_chain: List[Dict[str, Any]] = []
+        prev_dt: Optional[datetime] = None
+        for r in today_rejections:
+            dt = _parse_iso_dt(r.get("timestamp"))
+            if (
+                current_chain
+                and prev_dt is not None
+                and dt is not None
+                and (dt - prev_dt) <= timedelta(minutes=30)
+            ):
+                current_chain.append(r)
+            else:
+                if len(current_chain) >= 2:
+                    chains.append(current_chain)
+                current_chain = [r]
+            prev_dt = dt
+        if len(current_chain) >= 2:
+            chains.append(current_chain)
+        for ch in chains:
+            chain_id = f"chain-{ch[0]['task_id']}"
+            items = [
+                {
+                    "rejection_id": r["id"],
+                    "task_id": r["task_id"],
+                    "category": r.get("category"),
+                    "reason": r.get("reason"),
+                    "timestamp": r.get("timestamp"),
+                }
+                for r in ch
+            ]
+            evidence = {
+                "date": local_date,
+                "chain_id": chain_id,
+                "count": len(items),
+                "task_ids": [r["task_id"] for r in ch],
+                "items": items,
+            }
+            _add_anomaly(
+                f"repeated_replacement|{local_date}|{chain_id}",
+                "repeated_replacement",
+                "clue",
+                evidence,
+                f"连续换牌 {len(items)} 次，可能精力低或有情绪卡点，仅作讨论线索，不是诊断。",
+            )
+
+    # 2) same_day_refusal_spike
+    combined_events: List[Dict[str, Any]] = []
+    for r in today_rejections:
+        combined_events.append(
+            {
+                "source": "task_rejection_log",
+                "event_id": r["id"],
+                "task_id": r["task_id"],
+                "category": r.get("category"),
+                "reason": r.get("reason"),
+                "timestamp": r.get("timestamp"),
+            }
+        )
+    for f in today_refusal_feedbacks:
+        combined_events.append(
+            {
+                "source": "task_feedback_events",
+                "event_id": f["id"],
+                "task_id": f["task_id"],
+                "category": f.get("category"),
+                "reason": f.get("reason_detail") or f.get("reason_category") or f.get("event_type"),
+                "event_type": f.get("event_type"),
+                "timestamp": f.get("created_at"),
+            }
+        )
+
+    by_task: Dict[int, List[Dict[str, Any]]] = {}
+    by_category: Dict[str, List[Dict[str, Any]]] = {}
+    for ev in combined_events:
+        tid = ev.get("task_id")
+        if isinstance(tid, int) and tid > 0:
+            by_task.setdefault(tid, []).append(ev)
+        cat = ev.get("category")
+        if isinstance(cat, str) and cat.strip():
+            by_category.setdefault(cat.strip(), []).append(ev)
+
+    for tid, evs in sorted(by_task.items()):
+        if len(evs) >= 2:
+            evidence = {
+                "date": local_date,
+                "subject": f"task:{tid}",
+                "task_id": tid,
+                "count": len(evs),
+                "rejection_ids": [e["event_id"] for e in evs if e["source"] == "task_rejection_log"],
+                "feedback_event_ids": [e["event_id"] for e in evs if e["source"] == "task_feedback_events"],
+                "items": evs,
+            }
+            _add_anomaly(
+                f"same_day_refusal_spike|{local_date}|task:{tid}",
+                "same_day_refusal_spike",
+                "clue",
+                evidence,
+                f"任务 #{tid} 今日被拒绝或跳过 {len(evs)} 次，可能精力低或任务颗粒度不合适，仅作讨论线索，不是诊断。",
+            )
+
+    for cat, evs in sorted(by_category.items()):
+        if len(evs) >= 2:
+            evidence = {
+                "date": local_date,
+                "subject": f"category:{cat}",
+                "category": cat,
+                "count": len(evs),
+                "rejection_ids": [e["event_id"] for e in evs if e["source"] == "task_rejection_log"],
+                "feedback_event_ids": [e["event_id"] for e in evs if e["source"] == "task_feedback_events"],
+                "items": evs,
+            }
+            _add_anomaly(
+                f"same_day_refusal_spike|{local_date}|category:{cat}",
+                "same_day_refusal_spike",
+                "clue",
+                evidence,
+                f"类别 {cat} 今日被拒绝或跳过 {len(evs)} 次，可能精力低或有情绪阻力，仅作讨论线索，不是诊断。",
+            )
+
+    if len(combined_events) >= 3:
+        evidence = {
+            "date": local_date,
+            "subject": "total",
+            "count": len(combined_events),
+            "rejection_ids": [e["event_id"] for e in combined_events if e["source"] == "task_rejection_log"],
+            "feedback_event_ids": [e["event_id"] for e in combined_events if e["source"] == "task_feedback_events"],
+            "items": combined_events,
+        }
+        _add_anomaly(
+            f"same_day_refusal_spike|{local_date}|total",
+            "same_day_refusal_spike",
+            "clue",
+            evidence,
+            f"今日累计拒绝或跳过 {len(combined_events)} 次，可能精力低或有情绪卡点，仅作讨论线索，不是诊断。",
+        )
+
+    return anomalies
+
+
+def _persist_detected_anomalies(
+    conn, anomalies: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """把检测到的异常幂等写入 ``m05_anomaly_events``，返回本次新写入的线索列表。"""
+    if not anomalies or not _m05_table_exists(conn, "m05_anomaly_events"):
+        return []
+    newly_inserted: List[Dict[str, Any]] = []
+    for item in anomalies:
+        row_id, inserted_new = gacha_repo.insert_m05_anomaly(
+            conn,
+            anomaly_key=item["anomaly_key"],
+            anomaly_type=item["anomaly_type"],
+            severity=item["severity"],
+            evidence_json=item["evidence_json"],
+            summary=item["summary"],
+            created_at=item["created_at"],
+        )
+        if inserted_new and row_id > 0:
+            copied = dict(item)
+            copied["id"] = row_id
+            newly_inserted.append(copied)
+    return newly_inserted
+
+
+def record_m05_feedback(
+    conn, payload: Dict[str, Any]
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+    """校验并幂等持久化 M05 显式反馈记录。"""
+    if not isinstance(payload, dict):
+        return None, "Invalid JSON object", 400
+
+    task_id = payload.get("task_id")
+    if type(task_id) is not int or task_id <= 0:
+        return None, "Invalid or missing task_id", 400
+
+    event_type = payload.get("event_type")
+    if not isinstance(event_type, str) or event_type not in M05_EVENT_TYPES:
+        return None, "Invalid event_type", 400
+
+    selected_reason = payload.get("selected_reason")
+    if (
+        not isinstance(selected_reason, str)
+        or selected_reason not in VALID_M05_FEEDBACK_REASONS
+    ):
+        return None, "Invalid or missing selected_reason", 400
+
+    event_id = payload.get("event_id")
+    if event_id is not None and (type(event_id) is not int or event_id <= 0):
+        return None, "Invalid event_id", 400
+
+    raw_cat = payload.get("reason_category")
+    if raw_cat is None:
+        reason_category = (
+            "no_explicit_reason"
+            if selected_reason == "dont_know_just_unwilling"
+            else selected_reason
+        )
+    else:
+        if (
+            not isinstance(raw_cat, str)
+            or not raw_cat.strip()
+            or len(raw_cat.strip()) > 64
+            or _M05_CONTROL_CHARS.search(raw_cat)
+        ):
+            return None, "Invalid reason_category", 400
+        reason_category = raw_cat.strip()
+
+    raw_note = payload.get("note")
+    clean_note: Optional[str] = None
+    if raw_note is not None:
+        if not isinstance(raw_note, str):
+            return None, "Invalid note", 400
+        stripped_note = _M05_CONTROL_CHARS.sub("", raw_note).strip()
+        if len(stripped_note) > M05_MAX_NOTE_LENGTH:
+            return None, "Note too long", 400
+        clean_note = stripped_note or None
+
+    raw_ctx = payload.get("prompt_context")
+    ctx_json: Optional[str] = None
+    if raw_ctx is not None:
+        if not isinstance(raw_ctx, dict):
+            return None, "Invalid prompt_context", 400
+        ctx_json = json.dumps(raw_ctx, ensure_ascii=False, sort_keys=True)
+        if len(ctx_json) > 2000:
+            return None, "prompt_context too long", 400
+
+    if not _m05_table_exists(conn, "m05_feedback_prompts"):
+        return None, "M05 feedback table missing", 500
+
+    now_iso = datetime.now().isoformat()
+    row_id, inserted_new = gacha_repo.insert_m05_feedback(
+        conn,
+        event_id=event_id,
+        task_id=task_id,
+        event_type=event_type,
+        selected_reason=selected_reason,
+        reason_category=reason_category,
+        note=clean_note,
+        prompt_context_json=ctx_json,
+        created_at=now_iso,
+    )
+    if row_id <= 0:
+        return None, "Failed to persist m05 feedback", 500
+
+    return (
+        {
+            "saved": True,
+            "id": row_id,
+            "duplicate": not inserted_new,
+            "event_id": event_id,
+            "task_id": task_id,
+            "event_type": event_type,
+            "selected_reason": selected_reason,
+            "reason_category": reason_category,
+        },
+        None,
+        201 if inserted_new else 200,
+    )
+
+
+def get_anomalies(conn, days: int = 7) -> Dict[str, Any]:
+    """只读返回近期 M05 异常线索与结构化统计（供 Agent 工作台导出）。"""
+    safe_days = max(1, min(int(days), 90))
+    now_dt = datetime.now()
+    since_dt = (now_dt - timedelta(days=safe_days - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    since = since_dt.isoformat()
+
+    anomalies_raw = gacha_repo.list_m05_anomalies(conn, since, limit=200)
+    anomalies: List[Dict[str, Any]] = []
+    for row in anomalies_raw:
+        item = dict(row)
+        try:
+            item["evidence"] = json.loads(item.get("evidence_json") or "{}")
+        except (TypeError, ValueError):
+            item["evidence"] = {}
+        anomalies.append(item)
+
+    rejections = gacha_repo.query_recent_rejections(conn, since, limit=500)
+    feedbacks = gacha_repo.query_recent_feedback_events(conn, since, limit=500)
+    refusal_feedbacks = [
+        f for f in feedbacks if f.get("event_type") in ("skip_task", "refuse")
+    ]
+
+    by_date: Dict[str, int] = {}
+    by_category: Dict[str, int] = {}
+    by_reason: Dict[str, int] = {}
+    rejection_ids: List[int] = []
+    feedback_event_ids: List[int] = []
+
+    for r in rejections:
+        d = str(r.get("timestamp") or "")[:10]
+        if d:
+            by_date[d] = by_date.get(d, 0) + 1
+        cat = str(r.get("category") or "unclassified")
+        by_category[cat] = by_category.get(cat, 0) + 1
+        rsn = str(r.get("reason") or "unknown")
+        by_reason[rsn] = by_reason.get(rsn, 0) + 1
+        rejection_ids.append(int(r["id"]))
+
+    for f in refusal_feedbacks:
+        d = str(f.get("created_at") or "")[:10]
+        if d:
+            by_date[d] = by_date.get(d, 0) + 1
+        cat = str(f.get("category") or "unclassified")
+        by_category[cat] = by_category.get(cat, 0) + 1
+        rsn = str(f.get("reason_detail") or f.get("reason_category") or "unknown")
+        by_reason[rsn] = by_reason.get(rsn, 0) + 1
+        feedback_event_ids.append(int(f["id"]))
+
+    return {
+        "days": safe_days,
+        "generated_at": now_dt.isoformat(),
+        "anomalies": anomalies,
+        "statistics": {
+            "total_anomalies": len(anomalies),
+            "total_rejections": len(rejections),
+            "total_refusal_feedbacks": len(refusal_feedbacks),
+            "by_date": by_date,
+            "by_category": by_category,
+            "by_reason": by_reason,
+            "rejection_event_ids": rejection_ids,
+            "feedback_event_ids": feedback_event_ids,
+        },
+    }
 
 
 def _draw_and_record(
@@ -480,6 +946,15 @@ def replace_task(
     ):
         return None, "Invalid allow_repeat_replaced", 400
 
+    session_id = data.get("session_id")
+    if session_id is not None:
+        if (
+            not isinstance(session_id, str)
+            or len(session_id) > 128
+            or _M05_CONTROL_CHARS.search(session_id)
+        ):
+            return None, "Invalid session_id", 400
+
     energy = data.get("energy", "medium")
     hide_today = data.get("hide_today", False)
     allow_repeat = data.get("allow_repeat_replaced", False)
@@ -500,24 +975,87 @@ def replace_task(
     if not selected:
         return None, "No replacement available", 404
 
-    record_rejection(conn, task_id, reason, pool_id, 30)
+    now_dt = datetime.now()
+    rejection_log_id = record_rejection(conn, task_id, reason, pool_id, 30)
+    if _m05_table_exists(conn, "m05_feedback_prompts"):
+        gacha_repo.insert_m05_feedback(
+            conn,
+            event_id=rejection_log_id,
+            task_id=task_id,
+            event_type="replace",
+            selected_reason=reason,
+            reason_category=(
+                "no_explicit_reason"
+                if reason == "dont_know_just_unwilling"
+                else reason
+            ),
+            note=None,
+            prompt_context_json=json.dumps(
+                {
+                    "pool": pool_id,
+                    "hide_today": hide_today,
+                    "allow_repeat_replaced": allow_repeat,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            created_at=now_dt.isoformat(),
+        )
     record_draw(conn, selected["id"])
     if hide_today:
-        now_dt = datetime.now()
         until = (now_dt + timedelta(days=1)).replace(
             hour=0, minute=0, second=0, microsecond=0
         ).isoformat()
         gacha_repo.hide_task_until(conn, task_id, until, now_dt.isoformat())
 
-    return (
-        {
-            "task": row_to_dict(selected),
-            "replaced": task_id,
-            "reason": reason,
-        },
-        None,
-        200,
+    chain_ids = list(replaced_raw or []) + [task_id]
+    detected = detect_anomalies(
+        conn, now=now_dt, chain_task_ids=chain_ids, session_id=session_id
     )
+    newly_inserted = _persist_detected_anomalies(conn, detected)
+
+    response: Dict[str, Any] = {
+        "task": row_to_dict(selected),
+        "replaced": task_id,
+        "reason": reason,
+        "rejection_log_id": rejection_log_id,
+    }
+    if newly_inserted:
+        first_new = newly_inserted[0]
+        response["anomaly_hint"] = {
+            "anomaly_key": first_new["anomaly_key"],
+            "anomaly_type": first_new["anomaly_type"],
+            "message": "最近换牌有点多，想聊聊是什么卡住了吗？",
+            "summary": first_new["summary"],
+        }
+
+    return response, None, 200
+
+
+def persist_refusal_anomalies(
+    conn, now: Optional[datetime] = None
+) -> Optional[Dict[str, Any]]:
+    """在 skip_task / refuse 反馈写入后检测并幂等持久化当日拒绝激增线索。
+
+    仅处理 ``same_day_refusal_spike``，不触发无关的 ``repeated_replacement``；
+    仅当本次新写入异常线索时返回中性低打扰 ``anomaly_hint``。
+    """
+    now_dt = now if isinstance(now, datetime) else datetime.now()
+    detected = [
+        item
+        for item in detect_anomalies(conn, now=now_dt)
+        if item.get("anomaly_type") == "same_day_refusal_spike"
+    ]
+    newly_inserted = _persist_detected_anomalies(conn, detected)
+    if not newly_inserted:
+        return None
+    first_new = newly_inserted[0]
+    return {
+        "anomaly_key": first_new["anomaly_key"],
+        "anomaly_type": first_new["anomaly_type"],
+        "message": "今天跳过或拒绝的次数有点多，想聊聊是什么卡住了吗？",
+        "summary": first_new["summary"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -565,28 +1103,52 @@ def replace_task_action(
         return replace_task(conn, data)
 
 
+def get_anomalies_action(days: int = 7) -> Dict[str, Any]:
+    from server.repositories.db import service_transaction
+
+    with service_transaction(commit=False) as conn:
+        return get_anomalies(conn, days=days)
+
+
+def record_m05_feedback_action(
+    payload: Dict[str, Any]
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+    from server.repositories.db import service_transaction
+
+    with service_transaction() as conn:
+        return record_m05_feedback(conn, payload)
+
+
 __all__ = [
     "DefaultGachaAlgo",
     "GachaAlgo",
+    "M05_EVENT_TYPES",
     "POOLS",
     "POOL_ORDER",
     "TIME_RANGES",
+    "VALID_M05_FEEDBACK_REASONS",
     "VALID_REPLACE_REASONS",
     "WeightInputs",
     "care_draw_task",
     "care_draw_task_action",
+    "detect_anomalies",
     "draw_from_tasks",
     "draw_task",
     "draw_task_action",
     "filter_pool",
+    "get_anomalies",
+    "get_anomalies_action",
     "get_pools_detail",
     "get_pools_detail_action",
     "get_statistics",
     "get_statistics_action",
     "list_pools",
+    "persist_refusal_anomalies",
     "pool_id_for_minutes",
     "record_draw",
     "record_issuance",
+    "record_m05_feedback",
+    "record_m05_feedback_action",
     "record_rejection",
     "replace_task",
     "replace_task_action",

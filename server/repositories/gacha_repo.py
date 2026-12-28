@@ -36,8 +36,14 @@ __all__ = [
     "increment_draw_count",
     "increment_refusal_count",
     "insert_gacha_record",
+    "insert_m05_anomaly",
+    "insert_m05_feedback",
     "insert_rejection_log",
     "list_eligible_tasks",
+    "list_m05_anomalies",
+    "list_m05_feedback",
+    "query_recent_feedback_events",
+    "query_recent_rejections",
 ]
 
 
@@ -72,12 +78,183 @@ def insert_rejection_log(
     task_id: int,
     reason: str,
     timestamp: str,
-) -> None:
-    """写入一条拒绝日志（``task_rejection_log``）。"""
-    conn.execute(
+) -> int:
+    """写入一条拒绝日志（``task_rejection_log``）并返回行 id。"""
+    cur = conn.execute(
         "INSERT INTO task_rejection_log (task_id, reason, timestamp) VALUES (?,?,?)",
         (task_id, reason, timestamp),
     )
+    return int(cur.lastrowid)
+
+
+def _table_exists(conn, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def insert_m05_anomaly(
+    conn,
+    *,
+    anomaly_key: str,
+    anomaly_type: str,
+    severity: str,
+    evidence_json: str,
+    summary: str,
+    created_at: str,
+) -> Tuple[int, bool]:
+    """幂等写入一条 M05 异常线索（``UNIQUE(anomaly_key)``）。
+
+    返回 ``(row_id, inserted_new)``。
+    """
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO m05_anomaly_events "
+        "(anomaly_key, anomaly_type, severity, evidence_json, summary, created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (anomaly_key, anomaly_type, severity, evidence_json, summary, created_at),
+    )
+    if cur.rowcount and cur.rowcount > 0:
+        return int(cur.lastrowid), True
+    existing = conn.execute(
+        "SELECT id FROM m05_anomaly_events WHERE anomaly_key = ?",
+        (anomaly_key,),
+    ).fetchone()
+    return (int(existing["id"]) if existing else 0), False
+
+
+def list_m05_anomalies(
+    conn, since: str, limit: int = 100
+) -> List[Dict[str, Any]]:
+    """查询 ``since`` 之后的 M05 异常线索（纯读）。"""
+    if not _table_exists(conn, "m05_anomaly_events"):
+        return []
+    rows = conn.execute(
+        "SELECT id, anomaly_key, anomaly_type, severity, evidence_json, "
+        "summary, created_at FROM m05_anomaly_events "
+        "WHERE created_at >= ? ORDER BY created_at DESC, id DESC LIMIT ?",
+        (since, int(limit)),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_m05_feedback(
+    conn,
+    *,
+    event_id: Optional[int],
+    task_id: int,
+    event_type: str,
+    selected_reason: str,
+    reason_category: str,
+    note: Optional[str],
+    prompt_context_json: Optional[str],
+    created_at: str,
+) -> Tuple[int, bool]:
+    """幂等写入一条 M05 显式反馈记录（``UNIQUE(event_id)``）。
+
+    返回 ``(row_id, inserted_new)``。
+    """
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO m05_feedback_prompts "
+        "(event_id, task_id, event_type, selected_reason, reason_category, "
+        "note, prompt_context_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (
+            event_id,
+            task_id,
+            event_type,
+            selected_reason,
+            reason_category,
+            note,
+            prompt_context_json,
+            created_at,
+        ),
+    )
+    if cur.rowcount and cur.rowcount > 0:
+        return int(cur.lastrowid), True
+    if event_id is not None:
+        existing = conn.execute(
+            "SELECT id FROM m05_feedback_prompts WHERE event_id = ?",
+            (event_id,),
+        ).fetchone()
+        if existing:
+            return int(existing["id"]), False
+    return 0, False
+
+
+def list_m05_feedback(
+    conn, since: str, limit: int = 100
+) -> List[Dict[str, Any]]:
+    """查询 ``since`` 之后的 M05 显式反馈记录（纯读）。"""
+    if not _table_exists(conn, "m05_feedback_prompts"):
+        return []
+    rows = conn.execute(
+        "SELECT id, event_id, task_id, event_type, selected_reason, "
+        "reason_category, note, prompt_context_json, created_at "
+        "FROM m05_feedback_prompts "
+        "WHERE created_at >= ? ORDER BY created_at DESC, id DESC LIMIT ?",
+        (since, int(limit)),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_recent_rejections(
+    conn, since: str, limit: int = 200
+) -> List[Dict[str, Any]]:
+    """查询近期换卡拒绝日志（JOIN ``tasks`` 取 ``category`` 与 ``name``，纯读）。"""
+    if not _table_exists(conn, "task_rejection_log"):
+        return []
+    has_tasks = _table_exists(conn, "tasks")
+    if has_tasks:
+        rows = conn.execute(
+            "SELECT r.id, r.task_id, r.reason, r.timestamp, "
+            "t.category AS category, t.name AS task_name "
+            "FROM task_rejection_log r "
+            "LEFT JOIN tasks t ON t.id = r.task_id "
+            "WHERE r.timestamp >= ? "
+            "ORDER BY r.timestamp DESC, r.id DESC LIMIT ?",
+            (since, int(limit)),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, task_id, reason, timestamp, "
+            "NULL AS category, NULL AS task_name "
+            "FROM task_rejection_log WHERE timestamp >= ? "
+            "ORDER BY timestamp DESC, id DESC LIMIT ?",
+            (since, int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_recent_feedback_events(
+    conn, since: str, limit: int = 200
+) -> List[Dict[str, Any]]:
+    """查询近期 ``task_feedback_events``（纯读）。"""
+    if not _table_exists(conn, "task_feedback_events"):
+        return []
+    has_tasks = _table_exists(conn, "tasks")
+    if has_tasks:
+        rows = conn.execute(
+            "SELECT f.id, f.task_id, f.event_type, f.reason_category, "
+            "f.reason_detail, f.note, f.completion_status, f.created_at, "
+            "t.category AS category, t.name AS task_name "
+            "FROM task_feedback_events f "
+            "LEFT JOIN tasks t ON t.id = f.task_id "
+            "WHERE f.created_at >= ? "
+            "ORDER BY f.created_at DESC, f.id DESC LIMIT ?",
+            (since, int(limit)),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, task_id, event_type, reason_category, "
+            "reason_detail, note, completion_status, created_at, "
+            "NULL AS category, NULL AS task_name "
+            "FROM task_feedback_events WHERE created_at >= ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (since, int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def increment_refusal_count(

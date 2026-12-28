@@ -275,6 +275,10 @@ function createCardRenderer(deps) {
       '</div></div>';
     card.classList.add('is-drawing');
     wrap.appendChild(card);
+    var anomalySlot = documentRef.createElement('div');
+    anomalySlot.className = 'm05-anomaly-slot';
+    anomalySlot.setAttribute('data-m05-anomaly-slot', '1');
+    wrap.appendChild(anomalySlot);
 
     // 双 rAF 触发动画
     raf(function () {
@@ -383,13 +387,31 @@ function buildTaskCardHtml(task, opts) {
   return '<div class="task-card card ' + theme + ' ' + status + '" data-task-id="' + task.id + '">' +
     buildTaskCardBodyHtml(task, opts) + '</div>';
 }
+  function appendTaskFeedbackExplicitOption(container, docRef) {
+    var doc = docRef || documentRef;
+    if (!container || !doc) return null;
+    if (container.querySelector('#taskFbOpt_dk')) return container.querySelector('#taskFbOpt_dk');
+    var label = doc.createElement('label');
+    label.className = 'feedback-option';
+    var input = doc.createElement('input');
+    input.type = 'radio';
+    input.name = 'taskFbOpt';
+    input.id = 'taskFbOpt_dk';
+    input.value = 'dont_know_just_unwilling';
+    label.appendChild(input);
+    label.appendChild(doc.createTextNode(' 不知道，我就是不想做'));
+    container.appendChild(label);
+    return input;
+  }
+
   return {
     renderDrawnCard: renderDrawnCard,
     playCardFlyAnimation: playCardFlyAnimation,
     playCardAnim: playCardAnim,
     flyCardToDiscard: flyCardToDiscard,
     buildTaskCardBodyHtml: buildTaskCardBodyHtml,
-    buildTaskCardHtml: buildTaskCardHtml
+    buildTaskCardHtml: buildTaskCardHtml,
+    appendTaskFeedbackExplicitOption: appendTaskFeedbackExplicitOption
   };
 }
 

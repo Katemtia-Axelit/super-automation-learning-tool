@@ -167,7 +167,9 @@ def record_task_completion(conn, task_id: int, payload: Dict[str, Any]) -> Dict[
     return {'ok': True, 'error': None}
 
 
-def create_event(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
+def create_event(
+    conn, payload: Dict[str, Any], *, commit: bool = True
+) -> Dict[str, Any]:
     """Insert a task_feedback_events row after validation.
 
     Returns dict with keys: ok (bool), id (int|None), error (str|None).
@@ -198,7 +200,7 @@ def create_event(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
         'reason_detail': payload.get('reason_detail'),
         'note': payload.get('note'),
     }
-    new_id = feedback_repo.insert_event(conn, event_data)
+    new_id = feedback_repo.insert_event(conn, event_data, commit=commit)
     return {'ok': True, 'id': new_id, 'error': None}
 
 

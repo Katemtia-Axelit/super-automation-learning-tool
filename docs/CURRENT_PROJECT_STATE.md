@@ -1,5 +1,38 @@
 # Current Project State
 
+## 2026-12-29 — M05 第一阶段（#10 / #68）：**待 Controller 独立验证**
+
+> 任务：`DOT-LEARN-10-68-M05-INHERITED-20261229-0355`（继承自 `DOT_LEARN_10_68_M05_CURSOR_20261229_0045`）
+> 执行模式：无头只改 16 个授权文件（未调用任何命令行工具，未读取/修改真实个人数据；所有测试与门禁由 Controller 独立执行；仅追加本节，不改写下方历史章节）。
+
+### 已锁定的审阅裁决
+
+- **裁决点 A（前端挂载）**：在 `src/index.html` 通过 `<script type="module" src="/static/modules/agent/index.js"></script>` 独立 ESM 挂载并自绑定事件，未修改 `static/app.entry.js`。
+- **裁决点 B（反馈理由兼容）**：未修改授权外的 `server/services/feedback.py`；向 `/api/task-feedback` 上报时 `reason_category` 沿用既有 `other` 并在 `reason_detail` 逐字保存用户显式选择（`dont_know_just_unwilling` / 「不知道，我就是不想做」），同时在 `m05_feedback_prompts` 完整保留 `selected_reason` 与 `reason_category`。
+- **裁决点 C（发布与回滚边界）**：`POST /api/agent-policy/preview` 仅调用只读校验与 `prepare`，`GET /api/agent-policy/rollback-info` 仅只读查询版本与锁状态；工作台「批准发布」与回滚按钮仅生成待 Controller 核对的请求摘要，绝不自动发布或自动回滚，绝不直接写 `data/agent-policy/latest.json`。
+
+### 本批交付（16 文件范围）
+
+| 层 | 改动文件 | 核心能力 |
+|---|---|---|
+| Schema / Repo | `server/schema/gacha.py`、`server/repositories/gacha_repo.py` | 幂等新增 `m05_anomaly_events`、`m05_feedback_prompts` 及显式 `conn` 纯 SQL 读写查询。 |
+| 抽卡服务 / BP | `server/services/gacha.py`、`server/blueprints/gacha_bp.py` | `VALID_REPLACE_REASONS` 新增 `dont_know_just_unwilling`；确定性 `detect_anomalies`（`repeated_replacement` / `same_day_refusal_spike`）；`replace_task` 附加非破坏性 `anomaly_hint`；新增 `GET /api/gacha/anomalies` 与 `POST /api/gacha/m05-feedback`；未改实时权重算法与 `get_statistics` 既有返回形状。 |
+| 策略与工作台后端 | `server/services/agent_policy.py`、`server/blueprints/agent_policy_bp.py`、`server/services/agent.py` | 只读 `GET /api/agent-policy/context`、`POST /api/agent-policy/preview`（仅 `prepare`，当隔离沙箱无 `scripts/` 时提供等价只读 V1 校验回退）、`GET /api/agent-policy/rollback-info` 及 `load_steward_prompt()` 元信息索引。 |
+| 前端 UI / ESM | `static/modules/gacha/index.js`、`static/modules/gacha/presentation.js`、`static/modules/gacha/card-renderer.js`、`static/modules/agent/index.js`、`src/index.html`、`scripts/verify_frontend_boot.js` | 换卡与 skip/refuse 显式「不知道，我就是不想做」选项；卡面下方不打断轻提示条；独立挂载 Agent 工作台模态（场景切换、脱敏上下文导出与剪贴板降级、提案效果预览、待核对发布/回滚摘要）。 |
+| 合成测试 | `tests/characterize/test_m05_feedback.py`、`tests/e2e/m05-feedback.spec.js` | 合成 SQLite + Flask 特征测试与隔离 Chromium 真实页面 E2E（待 Controller 执行）。 |
+
+### 如实登记的限制与待办（供 Controller 核对）
+
+1. **无头模式未运行测试**：本会话按 `HEADLESS EXECUTION CONSTRAINT` 未执行任何 shell 命令；以下检查待 Controller 独立运行并裁决 PASS/FAIL/SKIP：
+   - `pytest tests/characterize/test_m05_feedback.py tests/characterize/test_gacha_replace_no_repeat.py tests/characterize/test_gacha_frontend_multidraw_contract.py tests/characterize/test_task_skip_refuse_owner.py`
+   - `node scripts/verify_frontend_boot.js`
+   - `npx playwright test tests/e2e/m05-feedback.spec.js tests/e2e/gacha-96-realpage.spec.js --config tests/e2e/playwright.config.js`
+2. **授权范围外门禁常量未同步更新（已预见）**：
+   - `scripts/check_schema_consistency.py` 的 `DDL_WHITELIST["server/schema/gacha.py"]` 仍登记为 `{"gacha_records", "task_rejection_log"}`（未含 `m05_anomaly_events` / `m05_feedback_prompts`）；
+   - `scripts/verify_p0_cleanup.py` 的 `EXPECTED_ROUTE_COUNTS` 仍登记为 `"gacha": 7`、`"agent_policy": 1`（本批各新增 2 / 3 条路由）。
+   以上两脚本均在本次 16 文件授权写范围之外，未作修改，待后续按 Controller 评审意见同步门禁口径。
+3. **受控发布与回滚**：仍需真实用户对话批准证据后由 Controller 调用 `scripts/agent_policy_publisher.py` 执行，界面不直写策略文件。
+
 ## 2026-12-28 — M02 主循环 ScopeFix（#7 / #96 / #67）实施：**待 Controller 独立验证**
 
 > 任务：`DOT-LEARN-7-M02-MAIN-LOOP-SCOPEFIX-20261228-1921` · 计划令牌：`DOT_LEARN_7_M02_MAIN_LOOP_SCOPEFIX_PLAN_20261228_1921`
