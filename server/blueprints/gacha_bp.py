@@ -107,6 +107,31 @@ def gacha_replace():
     return jsonify(_enrich_free_card_payload(payload))
 
 
+@gacha_bp.route("/gacha/anomalies", methods=["GET"])
+def gacha_anomalies():
+    raw_days = request.args.get("days", "7")
+    try:
+        days = int(raw_days)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid days"}), 400
+    if days < 1 or days > 90:
+        return jsonify({"error": "Invalid days"}), 400
+    return jsonify(gacha_service.get_anomalies_action(days=days))
+
+
+@gacha_bp.route("/gacha/m05-feedback", methods=["POST"])
+def gacha_m05_feedback():
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
+    payload, error, status = gacha_service.record_m05_feedback_action(data)
+    if error is not None:
+        return jsonify({"error": error}), status
+    return jsonify(payload), status
+
+
 @gacha_bp.route("/gacha/free-card/suggestion", methods=["GET"])
 def free_card_suggestion():
     """自由卡「帮我选」——从 **已批准** 策略的候选池里取 **一条** 建议。"""

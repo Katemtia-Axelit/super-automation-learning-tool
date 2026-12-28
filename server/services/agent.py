@@ -40,6 +40,7 @@ Agent 交互的 **主路径** 是"复制提示词 → 外部聊天 → 手动粘
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -63,6 +64,7 @@ __all__ = [
     "list_raw_files",
     "list_vault_files",
     "load_prompt",
+    "load_steward_prompt",
     "parse_import_payload",
     "process_agent_action",
     "read_agent_prompt",
@@ -458,7 +460,66 @@ def save_note_blocked() -> Dict[str, Any]:
     知识库。此前由兼容桥注入视图函数实现；Stage 6 起 **内建** 在
     真 Blueprint 里，不再依赖桥。
     """
-    return {"error": "AI knowledge-base writes are disabled"}
+    return {
+        "error": "AI knowledge-base writes are disabled"
+    }
+
+
+def load_steward_prompt(project_root: Optional[str] = None) -> Dict[str, Any]:
+    """只读读取 ``static/bootstrap-steward-prompt.txt`` 的版本与场景索引（不复制正文）。"""
+    root = (
+        os.path.abspath(project_root)
+        if project_root
+        else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    )
+    prompt_path = os.path.join(root, "static", "bootstrap-steward-prompt.txt")
+    rel_source = "static/bootstrap-steward-prompt.txt"
+    if not os.path.isfile(prompt_path):
+        return {
+            "exists": False,
+            "source": rel_source,
+            "version": None,
+            "line_count": 0,
+            "sections": [],
+            "scenarios": [
+                {"id": "initial_steward", "label": "初次管家引导"},
+                {"id": "policy_review", "label": "策略复盘与微调"},
+                {"id": "refusal_consultation", "label": "长期拒绝原因咨询"},
+            ],
+        }
+    try:
+        with open(prompt_path, "r", encoding="utf-8") as handle:
+            raw = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return {
+            "exists": False,
+            "source": rel_source,
+            "version": None,
+            "line_count": 0,
+            "sections": [],
+            "scenarios": [],
+        }
+
+    lines = raw.splitlines()
+    sections: List[str] = []
+    for idx, line in enumerate(lines):
+        if idx > 0 and line.strip() and set(line.strip()) <= {"-", "="}:
+            title = lines[idx - 1].strip()
+            if title and title not in sections:
+                sections.append(title)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return {
+        "exists": True,
+        "source": rel_source,
+        "version": f"steward-{digest}",
+        "line_count": len(lines),
+        "sections": sections,
+        "scenarios": [
+            {"id": "initial_steward", "label": "初次管家引导"},
+            {"id": "policy_review", "label": "策略复盘与微调"},
+            {"id": "refusal_consultation", "label": "长期拒绝原因咨询"},
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------

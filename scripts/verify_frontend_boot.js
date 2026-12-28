@@ -273,6 +273,50 @@ function mockApi(urlPath, method, body) {
   if (urlPath === '/api/agent-policy/status') {
     return { initialized: false, reason: 'latest_json_absent', status: 'missing', version: null };
   }
+  if (urlPath === '/api/agent-policy/context') {
+    return {
+      generated_at: '2026-12-29T00:00:00',
+      days: 7,
+      empty: true,
+      completeness: 'empty',
+      sources: ['policy_status'],
+      privacy_notice: 'synthetic context',
+      policy: { initialized: false, version: null, status: 'missing', reason: 'latest_json_absent', history_versions: [] },
+      all_time_summary: { total_draws: 0, total_accepted: 0, total_rejections: 0, m05_anomaly_count: 0, m05_feedback_count: 0 },
+      recent_events: { rejections: [], anomalies: [], m05_feedback: [], task_feedback_events: [] },
+      guidance: '当前尚无真实历史事件记录。请向用户询问他的目标与真实处境，不得虚构或编造历史数据。',
+    };
+  }
+  if (urlPath === '/api/agent-policy/rollback-info') {
+    return {
+      ok: true,
+      current: { initialized: false, version: null, status: 'missing', reason: 'latest_json_absent' },
+      lock: { locked: false, age_seconds: null, detail: '无发布锁' },
+      rollback_candidates: [],
+      all_versions: [],
+      auto_rollback: false,
+    };
+  }
+  if (urlPath === '/api/agent-policy/preview' && method === 'POST') {
+    return {
+      ok: true,
+      operation: 'preview',
+      proposal_sha256: 'synthetic-sha256',
+      proposed_version: (body && body.version) || '2026-12-29.1',
+      current_version: null,
+      effect_summary: (body && body.effect_summary) || '合成预览效果',
+      expected_change: {},
+      weight_changes: [],
+      warnings: [],
+      authorized: false,
+    };
+  }
+  if (urlPath === '/api/gacha/anomalies') {
+    return { days: 7, anomalies: [], statistics: { total_anomalies: 0 } };
+  }
+  if (urlPath === '/api/gacha/m05-feedback' && method === 'POST') {
+    return { saved: true, id: 1 };
+  }
   if (urlPath === '/api/discard/pile') {
     records.legacyDiscardPileGets += 1;
     return [];
@@ -692,12 +736,13 @@ async function main() {
       bar: !!document.getElementById('replaceReasonBar'),
       allowRepeat: !!document.getElementById('rr_allow_repeat'),
       hideToday: !!document.getElementById('rr_hide_today'),
+      dkOption: !!document.getElementById('rr_dk'),
       checkedRadios: document.querySelectorAll('#replaceReasonBar input[name="reason"]:checked').length,
     }));
-    check('P1-6 换卡表单：replaceReasonBar / rr_allow_repeat / rr_hide_today 运行时存在',
-      replaceDom.bar && replaceDom.allowRepeat && replaceDom.hideToday &&
+    check('P1-6 换卡表单：replaceReasonBar / rr_dk / rr_allow_repeat / rr_hide_today 运行时存在',
+      replaceDom.bar && replaceDom.dkOption && replaceDom.allowRepeat && replaceDom.hideToday &&
       replaceDom.checkedRadios === 0,
-      'bar=' + replaceDom.bar + ' allowRepeat=' + replaceDom.allowRepeat +
+      'bar=' + replaceDom.bar + ' dk=' + replaceDom.dkOption + ' allowRepeat=' + replaceDom.allowRepeat +
       ' hideToday=' + replaceDom.hideToday + ' preChecked=' + replaceDom.checkedRadios);
 
     const beforeReplace = records.posts.length;
@@ -1462,7 +1507,23 @@ async function main() {
       firstModalPosts === 1 && secondModalPosts === 1,
       'first=' + firstModalPosts + ' second=' + secondModalPosts);
 
-    // 7. 扩展交互全程无未捕获异常 / console.error / 静态 404
+    // 7. M05 Agent 工作台入口存在且可正常启动加载上下文
+    await page.click('.nav-btn[data-page="config"]');
+    await page.waitForSelector('#agentWorkbenchOpenBtn', { timeout: 5000 });
+    await page.click('#agentWorkbenchOpenBtn');
+    await page.waitForSelector('#agentWorkbenchModal:not(.hidden)', { timeout: 5000 });
+    await page.waitForTimeout(500);
+    const workbenchState = await page.evaluate(() => ({
+      modalOpen: !(document.getElementById('agentWorkbenchModal') || { classList: { contains: () => true } }).classList.contains('hidden'),
+      ctxLen: ((document.getElementById('agentWorkbenchContextView') || {}).value || '').length,
+    }));
+    check('M05-1 Agent 工作台入口存在且可打开并加载上下文',
+      workbenchState.modalOpen && workbenchState.ctxLen > 20,
+      JSON.stringify(workbenchState));
+    await page.click('#agentWorkbenchCloseBtn');
+    await page.waitForTimeout(200);
+
+    // 8. 扩展交互全程无未捕获异常 / console.error / 静态 404
     const finalMissing = Array.from(new Set(records.missing));
     check('AR05-7 扩展交互全程 pageerror=0 / console.error=0 / 静态404=0',
       pageErrors.length === 0 && consoleErrors.length === 0 && finalMissing.length === 0,

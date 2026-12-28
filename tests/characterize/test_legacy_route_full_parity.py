@@ -337,6 +337,8 @@ class LegacyRouteSurfaceCoverageTests(unittest.TestCase):
             ("/api/gacha/care-draw", "POST", "gacha.care_draw"),
             ("/api/gacha/statistics", "GET", "gacha.gacha_statistics"),
             ("/api/gacha/replace", "POST", "gacha.gacha_replace"),
+            ("/api/gacha/anomalies", "GET", "gacha.gacha_anomalies"),
+            ("/api/gacha/m05-feedback", "POST", "gacha.gacha_m05_feedback"),
             ("/api/gacha/free-card/suggestion", "GET", "gacha.free_card_suggestion"),
         }
         for mode, owners in self.owners.items():

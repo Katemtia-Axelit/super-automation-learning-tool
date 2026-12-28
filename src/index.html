@@ -232,7 +232,10 @@
     <div class="card mt16" id="agentReadonlyPanel">
       <div class="section-title"><i class="fa-solid fa-robot"></i> 智能体只读浏览</div>
       <p id="agentReadonlyHint" style="font-size:0.85rem;color:var(--text-muted);margin-bottom:12px">查看 Agent 列表、提示词与 Vault/Raw 文件（本模式不执行、不写入）。</p>
-      <button type="button" class="btn pri sm" id="agentReadonlyOpenBtn" title="浏览 Agent 和文件"><i class="fa-solid fa-eye"></i> 打开智能体浏览</button>
+      <div class="flex gap8 wrap">
+        <button type="button" class="btn pri sm" id="agentReadonlyOpenBtn" title="浏览 Agent 和文件"><i class="fa-solid fa-eye"></i> 打开智能体浏览</button>
+        <button type="button" class="btn sm" id="agentWorkbenchOpenBtn" title="导出近7天结构化上下文并与 Agent 讨论/预览策略"><i class="fa-solid fa-comments"></i> 与 Agent 讨论 / 策略复盘</button>
+      </div>
     </div>
   </section>
 </main>
@@ -336,6 +339,68 @@
     </div>
     <div class="modal-actions mt16">
       <button type="button" class="btn" id="agentReadonlyCloseBtn">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay hidden" id="agentWorkbenchModal">
+  <div class="modal" style="max-width:860px;max-height:90vh;overflow:auto">
+    <h2><i class="fa-solid fa-compass"></i> 与 Agent 讨论 / 策略复盘</h2>
+    <p id="agentWorkbenchBanner" style="font-size:0.84rem;color:var(--text-muted);margin-bottom:10px">仅打包结构化摘要与近 7 天事件（不含笔记正文/密钥/路径）；不调用外部 API，不自动发布或回滚。</p>
+    <div class="flex gap8 wrap ac mb8">
+      <label for="agentWorkbenchScenario" style="font-size:0.85rem">讨论场景</label>
+      <select id="agentWorkbenchScenario" style="flex:1;min-width:220px">
+        <option value="initial_steward">初次管家引导（建立初始策略）</option>
+        <option value="policy_review" selected>策略复盘与微调（近 7 天行为）</option>
+        <option value="refusal_consultation">长期拒绝原因咨询（卡点探讨）</option>
+      </select>
+      <button type="button" class="btn sm" id="agentWorkbenchRefreshCtxBtn"><i class="fa-solid fa-rotate"></i> 刷新上下文</button>
+    </div>
+    <div id="agentWorkbenchStatusInfo" style="font-size:0.82rem;color:var(--gold);margin-bottom:6px">加载中...</div>
+    <div class="form-group">
+      <label for="agentWorkbenchContextView">上下文包预览（只读、可复制）</label>
+      <textarea id="agentWorkbenchContextView" class="full-width" readonly rows="8" style="font-family:Consolas,monospace;font-size:0.8rem"></textarea>
+    </div>
+    <div class="flex gap8 wrap mb8">
+      <button type="button" class="btn pri sm" id="agentWorkbenchCopyFullBtn"><i class="fa-solid fa-copy"></i> 复制完整提示词</button>
+      <button type="button" class="btn sm" id="agentWorkbenchCopyDataBtn"><i class="fa-solid fa-code"></i> 仅复制数据包</button>
+    </div>
+    <div class="form-group hidden" id="agentWorkbenchCopyFallback">
+      <label for="agentWorkbenchCopyFallbackText" style="color:var(--gold);font-size:0.8rem">剪贴板不可用：请全选以下内容手动复制</label>
+      <textarea id="agentWorkbenchCopyFallbackText" class="full-width" readonly rows="4" style="font-family:Consolas,monospace;font-size:0.78rem"></textarea>
+    </div>
+
+    <div class="card mt16">
+      <div class="section-title"><i class="fa-solid fa-sliders"></i> 粘贴 Agent 策略提案并预览效果</div>
+      <div class="form-group">
+        <label for="agentWorkbenchProposalInput">策略提案 JSON（V1 格式，仅预览不自动生效）</label>
+        <textarea id="agentWorkbenchProposalInput" class="full-width" rows="5" placeholder='{"schema_version":1,"version":"2026-12-29.1","effect_summary":"...","weights":{"card_type:free":1.0}}'></textarea>
+      </div>
+      <div class="flex gap8 wrap mb8">
+        <button type="button" class="btn pri sm" id="agentWorkbenchPreviewBtn"><i class="fa-solid fa-magnifying-glass"></i> 预览提案效果</button>
+      </div>
+      <div id="agentWorkbenchPreviewResult" style="margin-top:8px"></div>
+      <div id="agentWorkbenchApprovalSection" class="hidden mt8" style="border-top:1px solid var(--border);padding-top:8px">
+        <label style="display:flex;gap:8px;align-items:center;font-size:0.84rem;margin-bottom:8px">
+          <input type="checkbox" id="agentWorkbenchApproveConfirm"> 我已确认以上预期效果，请求经受控发布器发布（需真实对话批准证据后生效）
+        </label>
+        <button type="button" class="btn pri sm" id="agentWorkbenchApproveBtn"><i class="fa-solid fa-check"></i> 批准发布</button>
+        <pre id="agentWorkbenchApprovalReceipt" style="margin-top:8px;font-size:0.78rem;white-space:pre-wrap;color:var(--text-secondary)"></pre>
+      </div>
+    </div>
+
+    <div class="card mt16" id="agentWorkbenchRollbackSection">
+      <div class="section-title"><i class="fa-solid fa-clock-rotate-left"></i> 策略版本与回滚提示（只读）</div>
+      <div id="agentWorkbenchRollbackList"></div>
+      <div class="flex gap8 wrap ac mt8">
+        <select id="agentWorkbenchRollbackSelect" style="flex:1;min-width:200px"></select>
+        <button type="button" class="btn sm" id="agentWorkbenchRollbackReqBtn" disabled><i class="fa-solid fa-file-signature"></i> 生成回滚请求摘要</button>
+      </div>
+      <pre id="agentWorkbenchRollbackReceipt" style="margin-top:8px;font-size:0.78rem;white-space:pre-wrap;color:var(--text-secondary)"></pre>
+    </div>
+
+    <div class="modal-actions mt16">
+      <button type="button" class="btn" id="agentWorkbenchCloseBtn">关闭</button>
     </div>
   </div>
 </div>
@@ -509,5 +574,6 @@
 
 <!-- ⑤ ESM 入口（静态 import 必须最后） -->
 <script type="module" src="/static/app.entry.js"></script>
+<script type="module" src="/static/modules/agent/index.js"></script>
 </body>
 </html>

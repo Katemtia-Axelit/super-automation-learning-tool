@@ -24,6 +24,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from server.repositories import db as repo_db
 from server.services import feedback as feedback_service
+from server.services import gacha as gacha_service
 
 
 feedback_bp = Blueprint("feedback", __name__, url_prefix="/api")
@@ -71,11 +72,19 @@ def api_create_task_feedback():
     data = request.json or {}
     conn = _conn()
     try:
-        result = feedback_service.create_event(conn, data)
+        is_refusal = data.get("event_type") in ("skip_task", "refuse")
+        result = feedback_service.create_event(conn, data, commit=not is_refusal)
         if not result["ok"]:
             return jsonify({"error": result["error"]}), 400
-        return jsonify({"saved": True, "id": result["id"]}), 201
+        resp: Dict[str, Any] = {"saved": True, "id": result["id"]}
+        if is_refusal:
+            hint = gacha_service.persist_refusal_anomalies(conn)
+            conn.commit()
+            if hint is not None:
+                resp["anomaly_hint"] = hint
+        return jsonify(resp), 201
     except (TypeError, ValueError, sqlite3.Error) as e:
+        conn.rollback()
         return jsonify({"error": "保存反馈失败: " + str(e)}), 500
     finally:
         conn.close()

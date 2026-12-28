@@ -83,3 +83,55 @@ export async function updateDiscardPileVisual(api) {
     }
   } catch (e) { /* ignore */ }
 }
+
+export function renderAnomalyHint(hint, container) {
+  var doc = typeof document !== 'undefined' ? document : null;
+  if (!doc) return null;
+  var host = container || doc.getElementById('gachaResult');
+  if (!host) return null;
+  var bar = host.querySelector ? host.querySelector('.m05-anomaly-hint') : null;
+  if (!hint || !hint.message) {
+    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+    return null;
+  }
+  if (!bar) {
+    bar = doc.createElement('div');
+    bar.className = 'm05-anomaly-hint card mt8';
+    bar.setAttribute('role', 'status');
+    bar.setAttribute('data-anomaly-key', String(hint.anomaly_key || ''));
+    host.appendChild(bar);
+  } else {
+    bar.setAttribute('data-anomaly-key', String(hint.anomaly_key || ''));
+  }
+  while (bar.firstChild) bar.removeChild(bar.firstChild);
+
+  var textWrap = doc.createElement('div');
+  textWrap.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 12px;font-size:0.85rem;';
+  var msgSpan = doc.createElement('span');
+  msgSpan.textContent = String(hint.message);
+  textWrap.appendChild(msgSpan);
+
+  var actions = doc.createElement('span');
+  actions.style.cssText = 'display:inline-flex;gap:6px;align-items:center;';
+
+  var talkBtn = doc.createElement('button');
+  talkBtn.type = 'button';
+  talkBtn.className = 'btn sm';
+  talkBtn.setAttribute('data-m05-open-workbench', '1');
+  talkBtn.textContent = '和 Agent 聊聊';
+  actions.appendChild(talkBtn);
+
+  var dismissBtn = doc.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.className = 'btn sm';
+  dismissBtn.setAttribute('data-m05-dismiss-hint', '1');
+  dismissBtn.textContent = '知道了';
+  dismissBtn.addEventListener('click', function () {
+    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+  });
+  actions.appendChild(dismissBtn);
+
+  textWrap.appendChild(actions);
+  bar.appendChild(textWrap);
+  return bar;
+}

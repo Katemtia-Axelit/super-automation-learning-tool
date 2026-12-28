@@ -32,6 +32,8 @@
 // 的 deps 列表）：renderMultiResults / playCardFlyAnimation 由装配层注入。
 // 这样模块可以被链接、可以被 import，且不再依赖 presentation.js 的导出面。
 
+import { renderAnomalyHint } from './presentation.js';
+
 //: 应用级启动标志：保证 initAppScoped() 的全局接线只做一次。
 var _appScopedInitialized = false;
 
@@ -119,6 +121,8 @@ export function createGachaOwner(deps) {
   var _eventSeq = 0;
   // card_shown 去重表：session + task + surface + action。
   var _shownKeys = {};
+  // M05：由 skip/refuse 反馈触发的最近一条未关闭中性提示（防止 renderDrawnCardResult 覆盖）
+  var _pendingFeedbackHint = null;
   // 未送达状态（可复用）：成功 / 失败 / 在途计数 + 最近一次错误 + 可重放的载荷。
   var _delivery = {
     sent: 0,
@@ -211,6 +215,9 @@ export function createGachaOwner(deps) {
       reason_category: 'other',
       note: JSON.stringify(note)
     };
+    if (context && typeof context.reason === 'string' && context.reason) {
+      payload.reason_detail = context.reason;
+    }
     return api('/api/task-feedback', {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -249,6 +256,30 @@ export function createGachaOwner(deps) {
     };
   }
 
+  // M05：展示由 skip/refuse 触发的 /api/task-feedback 响应中的 anomaly_hint，
+  // 由装配根（app.entry.js）在真实响应返回后显式调用（零全局 fetch 劫持）。
+  function showFeedbackAnomalyHint(hint) {
+    if (!hint || !hint.message) return null;
+    _pendingFeedbackHint = hint;
+    var resultHost = documentRef.getElementById('gachaResult');
+    var targetHost = resultHost;
+    if (resultHost) {
+      renderAnomalyHint(hint, resultHost);
+    }
+    var tasksGrid = documentRef.getElementById('taskGrid');
+    if (tasksGrid && tasksGrid.parentNode && (!resultHost || resultHost.offsetParent === null)) {
+      var tasksHintHost = documentRef.getElementById('m05TasksAnomalyHost');
+      if (!tasksHintHost) {
+        tasksHintHost = documentRef.createElement('div');
+        tasksHintHost.id = 'm05TasksAnomalyHost';
+        tasksGrid.parentNode.insertBefore(tasksHintHost, tasksGrid);
+      }
+      renderAnomalyHint(hint, tasksHintHost);
+      targetHost = tasksHintHost;
+    }
+    return targetHost;
+  }
+
   // ------------------------------------------------------------------
   // 换卡链
   // ------------------------------------------------------------------
@@ -279,10 +310,11 @@ export function createGachaOwner(deps) {
         '<input type="radio" name="reason" value="no_time" id="rr_no"><label for="rr_no">时间不够</label>' +
         '<input type="radio" name="reason" value="similar_done" id="rr_sim"><label for="rr_sim">刚做过类似</label>' +
         '<input type="radio" name="reason" value="other" id="rr_ot"><label for="rr_ot">其他</label>' +
+        '<input type="radio" name="reason" value="dont_know_just_unwilling" id="rr_dk"><label for="rr_dk">不知道，我就是不想做</label>' +
         '<label class="replace-opt" for="rr_allow_repeat"><input type="checkbox" id="rr_allow_repeat"> 允许曾被更换的卡牌再次抽出</label>' +
         '<label class="replace-opt" for="rr_hide_today"><input type="checkbox" id="rr_hide_today"> 我今天内不想再看到这张卡</label>' +
         '<button class="btn pri sm" onclick="doReplace()">确认换牌</button>';
-      var card = documentRef.getElementById('gachaResult').querySelector('.task-card.drawn-card');
+    var card = documentRef.getElementById('gachaResult').querySelector('.task-card.drawn-card');
       if (card) card.appendChild(bar);
     } else {
       bar.style.display = 'flex';
@@ -323,7 +355,8 @@ export function createGachaOwner(deps) {
           preferred_tag: state.selectedTag || null,
           replaced_task_ids: chainIds,
           allow_repeat_replaced: allowRepeat,
-          hide_today: hideToday
+          hide_today: hideToday,
+          session_id: getUnifiedGachaSessionId()
         })
       });
       if (r.task) {
@@ -339,6 +372,8 @@ export function createGachaOwner(deps) {
         var result = documentRef.getElementById('gachaResult');
         result.innerHTML = '';
         result.appendChild(renderDrawnCard(r.task, 0, state.canReplace));
+        var anomalySlot = result.querySelector('[data-m05-anomaly-slot="1"]') || result;
+        renderAnomalyHint(r.anomaly_hint || null, anomalySlot);
         // 只有成功才记录 card_replaced。
         var newTaskId = unifiedGachaTaskId(r.task.id);
         if (replacedTaskId !== null) {
@@ -429,6 +464,91 @@ export function createGachaOwner(deps) {
       });
     });
     initGachaTagSelect();
+
+    // M05：在不修改 tasks/presentation.js 的前提下，为 skip/refuse 反馈弹窗追加显式选项
+    var lastSkipRefuse = { taskId: null, eventType: null };
+    function injectTaskFeedbackExplicitOption() {
+      var optsEl = documentRef.getElementById('taskFeedbackOptions');
+      if (!optsEl || optsEl.querySelector('#taskFbOpt_dk')) return;
+      var label = documentRef.createElement('label');
+      label.className = 'feedback-option';
+      var input = documentRef.createElement('input');
+      input.type = 'radio';
+      input.name = 'taskFbOpt';
+      input.id = 'taskFbOpt_dk';
+      input.value = 'dont_know_just_unwilling';
+      label.appendChild(input);
+      label.appendChild(documentRef.createTextNode(' 不知道，我就是不想做'));
+      optsEl.appendChild(label);
+    }
+    var fbOptsEl = documentRef.getElementById('taskFeedbackOptions');
+    if (fbOptsEl) {
+      injectTaskFeedbackExplicitOption();
+      if (typeof MutationObserver === 'function') {
+        var obs = new MutationObserver(function () {
+          injectTaskFeedbackExplicitOption();
+        });
+        obs.observe(fbOptsEl, { childList: true });
+      }
+    }
+    if (documentRef.addEventListener) {
+      documentRef.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') return;
+        var btn = target.closest(
+          'button[onclick^="handleSkip("],button[onclick^="handleRefuse("],button[onclick^="taskSkip("],button[onclick^="taskRefuse("]'
+        );
+        if (!btn) return;
+        var oc = btn.getAttribute('onclick') || '';
+        var m = /^(handleSkip|handleRefuse|taskSkip|taskRefuse)\((\d+)/.exec(oc);
+        if (m) {
+          lastSkipRefuse.taskId = parseInt(m[2], 10);
+          lastSkipRefuse.eventType = (m[1].indexOf('Refuse') !== -1) ? 'refuse' : 'skip';
+        }
+      }, true);
+    }
+    var fbConfirmBtn = documentRef.getElementById('taskFeedbackConfirmBtn');
+    if (fbConfirmBtn) {
+      fbConfirmBtn.addEventListener('click', function () {
+        var checked = documentRef.querySelector('#taskFeedbackOptions input[name="taskFbOpt"]:checked');
+        if (!checked || checked.id !== 'taskFbOpt_dk') return;
+        var tid = lastSkipRefuse.taskId || state.currentTaskId;
+        if (!tid) return;
+        var noteEl = documentRef.getElementById('taskFeedbackNote');
+        var noteVal = noteEl ? String(noteEl.value || '').trim() : '';
+        api('/api/gacha/m05-feedback', {
+          method: 'POST',
+          body: JSON.stringify({
+            task_id: tid,
+            event_type: lastSkipRefuse.eventType || 'skip',
+            selected_reason: 'dont_know_just_unwilling',
+            reason_category: 'no_explicit_reason',
+            note: noteVal || null
+          })
+        }).catch(function () {});
+      }, true);
+    }
+
+    // M05：在 #gachaResult 重绘后保留未关闭的中性提示，并监听显式关闭按钮。
+    var gachaResultEl = documentRef.getElementById('gachaResult');
+    if (gachaResultEl && typeof MutationObserver === 'function') {
+      var hintObs = new MutationObserver(function () {
+        if (!_pendingFeedbackHint) return;
+        if (gachaResultEl.querySelector && gachaResultEl.querySelector('.m05-anomaly-hint')) return;
+        renderAnomalyHint(_pendingFeedbackHint, gachaResultEl);
+      });
+      hintObs.observe(gachaResultEl, { childList: true });
+    }
+
+    if (documentRef.addEventListener) {
+      documentRef.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || typeof target.closest !== 'function') return;
+        if (target.closest('[data-m05-dismiss-hint="1"]')) {
+          _pendingFeedbackHint = null;
+        }
+      }, true);
+    }
   }
 
   // `#gachaBtn` 的**唯一**一次 click 绑定（FE-2 / #108 · Plan 契约 A）。
@@ -494,6 +614,7 @@ export function createGachaOwner(deps) {
     state.isDrawing = true;
     // 发起新抽卡 → 本链结束。
     resetReplaceChain();
+    _pendingFeedbackHint = null;
     // 一次新的抽卡 → 开启新的行为事件 session。
     beginUnifiedGachaSession();
     var actionId = newUnifiedGachaActionId('draw');
@@ -574,6 +695,7 @@ export function createGachaOwner(deps) {
     state.isDrawing = true;
     // 发起新抽卡 → 本链结束。
     resetReplaceChain();
+    _pendingFeedbackHint = null;
     // 一次新的抽卡 → 开启新的行为事件 session。
     beginUnifiedGachaSession();
     var actionId = newUnifiedGachaActionId('care');
@@ -672,6 +794,7 @@ export function createGachaOwner(deps) {
     sendUnifiedGachaEvent: sendUnifiedGachaEvent,
     reportUnifiedGachaCardShown: reportUnifiedGachaCardShown,
     getDeliverySnapshot: getDeliverySnapshot,
+    showFeedbackAnomalyHint: showFeedbackAnomalyHint,
     // 抽卡
     getGachaAvailableMinutes: getGachaAvailableMinutes,
     drawGacha: drawGacha,

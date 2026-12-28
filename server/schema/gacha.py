@@ -32,6 +32,8 @@ from typing import Optional, Sequence, Tuple
 
 __all__ = [
     "GACHA_RECORDS_COLUMNS",
+    "M05_ANOMALY_EVENTS_COLUMNS",
+    "M05_FEEDBACK_PROMPTS_COLUMNS",
     "TASK_REJECTION_LOG_COLUMNS",
     "ensure_schema",
 ]
@@ -85,6 +87,56 @@ TASK_REJECTION_LOG_COLUMNS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("timestamp", "TEXT", "CURRENT_TIMESTAMP"),
 )
 
+#: ``m05_anomaly_events`` 的权威 DDL（M05 异常线索，幂等去重，无外键）。
+M05_ANOMALY_EVENTS_DDL = """
+CREATE TABLE IF NOT EXISTS m05_anomaly_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    anomaly_key TEXT NOT NULL,
+    anomaly_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(anomaly_key)
+)
+"""
+
+M05_ANOMALY_EVENTS_COLUMNS: Tuple[Tuple[str, str, Optional[str]], ...] = (
+    ("anomaly_key", "TEXT", None),
+    ("anomaly_type", "TEXT", None),
+    ("severity", "TEXT", None),
+    ("evidence_json", "TEXT", None),
+    ("summary", "TEXT", None),
+    ("created_at", "TEXT", None),
+)
+
+#: ``m05_feedback_prompts`` 的权威 DDL（M05 显式反馈持久化，幂等去重，无外键）。
+M05_FEEDBACK_PROMPTS_DDL = """
+CREATE TABLE IF NOT EXISTS m05_feedback_prompts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER,
+    task_id INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    selected_reason TEXT NOT NULL,
+    reason_category TEXT NOT NULL,
+    note TEXT,
+    prompt_context_json TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(event_id)
+)
+"""
+
+M05_FEEDBACK_PROMPTS_COLUMNS: Tuple[Tuple[str, str, Optional[str]], ...] = (
+    ("event_id", "INTEGER", None),
+    ("task_id", "INTEGER", None),
+    ("event_type", "TEXT", None),
+    ("selected_reason", "TEXT", None),
+    ("reason_category", "TEXT", None),
+    ("note", "TEXT", None),
+    ("prompt_context_json", "TEXT", None),
+    ("created_at", "TEXT", None),
+)
+
 
 def _ensure_table_columns(
     cur,
@@ -109,10 +161,22 @@ def _ensure_table_columns(
 
 
 def ensure_schema(conn) -> None:
-    """幂等建立抽卡域的 2 张表并补齐列（空库可成功）。"""
+    """幂等建立抽卡域表（含 M05 异常/反馈表）并补齐列（空库可成功）。"""
     cur = conn.cursor()
     cur.execute(GACHA_RECORDS_DDL)
     _ensure_table_columns(cur, "gacha_records", GACHA_RECORDS_COLUMNS)
     cur.execute(TASK_REJECTION_LOG_DDL)
     _ensure_table_columns(cur, "task_rejection_log", TASK_REJECTION_LOG_COLUMNS)
+    cur.execute(M05_ANOMALY_EVENTS_DDL)
+    _ensure_table_columns(cur, "m05_anomaly_events", M05_ANOMALY_EVENTS_COLUMNS)
+    cur.execute(M05_FEEDBACK_PROMPTS_DDL)
+    _ensure_table_columns(cur, "m05_feedback_prompts", M05_FEEDBACK_PROMPTS_COLUMNS)
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_m05_anomaly_created "
+        "ON m05_anomaly_events(created_at)"
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_m05_feedback_created "
+        "ON m05_feedback_prompts(created_at)"
+    )
     conn.commit()

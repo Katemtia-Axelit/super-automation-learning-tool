@@ -51,11 +51,13 @@ canonical schema (``latest.json``)
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 #: ``latest.json`` 必须声明的 schema 版本。
 POLICY_SCHEMA_VERSION = 1
@@ -351,6 +353,541 @@ def install_bootstrap_gate(app, policy_dir: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# M05 只读上下文导出 / V1 提案效果预览 / 只读回滚信息
+# ---------------------------------------------------------------------------
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _read_policy_summary_readonly(policy_dir: str) -> Dict[str, Any]:
+    """只读读取当前策略状态与历史版本摘要（绝不返回路径或私密正文）。"""
+    status = read_policy_status(policy_dir)
+    history_versions: List[Dict[str, Any]] = []
+    if policy_dir:
+        hist_dir = os.path.join(policy_dir, "history")
+        if os.path.isdir(hist_dir):
+            for name in sorted(os.listdir(hist_dir)):
+                if not name.endswith(".json"):
+                    continue
+                fpath = os.path.join(hist_dir, name)
+                if not os.path.isfile(fpath):
+                    continue
+                try:
+                    with open(fpath, "r", encoding="utf-8") as handle:
+                        entry = json.load(handle)
+                except (OSError, ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(entry, dict):
+                    history_versions.append(
+                        {
+                            "sequence": entry.get("sequence"),
+                            "version": entry.get("new_version"),
+                            "previous_version": entry.get("previous_version"),
+                            "published_at": entry.get("published_at"),
+                            "effect_summary": entry.get("effect_summary"),
+                        }
+                    )
+            history_versions.sort(key=lambda item: int(item.get("sequence") or 0))
+    return {
+        "initialized": bool(status.get("initialized")),
+        "version": status.get("version"),
+        "status": status.get("status"),
+        "reason": status.get("reason"),
+        "history_versions": history_versions,
+    }
+
+
+def _describe_weight_changes(weights: Dict[str, float]) -> List[Dict[str, Any]]:
+    """把合法 [0,1] 权重转成正交维度的可读效果说明（不报伪系数增减）。"""
+    changes: List[Dict[str, Any]] = []
+    for key, val in sorted(weights.items()):
+        if key.startswith("category:"):
+            dim = "category"
+            target = key.split(":", 1)[1]
+        elif key.startswith("card_type:"):
+            dim = "card_type"
+            target = key.split(":", 1)[1]
+        else:
+            dim = "custom"
+            target = key
+
+        if val == 0.0:
+            effect = "暂停抽取该维度"
+        elif val == 1.0:
+            effect = "维持中性基准"
+        else:
+            effect = f"相对基准降低抽取倾向（比例 {val}，合法域 [0, 1]）"
+        changes.append(
+            {
+                "key": key,
+                "dimension": dim,
+                "target": target,
+                "weight": val,
+                "effect": effect,
+            }
+        )
+    return changes
+
+
+def build_agent_context(
+    policy_dir: str, db_path: Optional[str], days: int = 7
+) -> Dict[str, Any]:
+    """只读组装 Agent 对话上下文（全历史摘要 + 最近 N 天事件 + 策略版本）。
+
+    绝不创建目录或数据库，绝不返回路径、密钥或笔记正文。
+    """
+    safe_days = max(1, min(int(days), 90))
+    now_dt = datetime.now()
+    since_dt = (now_dt - timedelta(days=safe_days - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    since = since_dt.isoformat()
+
+    policy_summary = _read_policy_summary_readonly(policy_dir)
+
+    all_time_summary: Dict[str, Any] = {
+        "total_draws": 0,
+        "total_accepted": 0,
+        "total_rejections": 0,
+        "rejection_reasons": {},
+        "m05_anomaly_count": 0,
+        "m05_feedback_count": 0,
+        "task_feedback_event_count": 0,
+    }
+    recent_events: Dict[str, List[Dict[str, Any]]] = {
+        "rejections": [],
+        "anomalies": [],
+        "m05_feedback": [],
+        "task_feedback_events": [],
+    }
+    task_feedback_breakdown: Dict[str, int] = {}
+    sources: List[str] = ["policy_status", "policy_history"]
+    db_available = False
+
+    if db_path and isinstance(db_path, str) and os.path.isfile(db_path):
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            abs_db = os.path.abspath(db_path)
+            conn = sqlite3.connect(f"file:{abs_db}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            db_available = True
+
+            if _table_exists(conn, "gacha_records"):
+                sources.append("gacha_records")
+                all_time_summary["total_draws"] = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS n FROM gacha_records WHERE refusal_reason IS NULL"
+                    ).fetchone()["n"]
+                )
+                all_time_summary["total_accepted"] = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS n FROM gacha_records "
+                        "WHERE refusal_reason IS NULL AND accepted = 1"
+                    ).fetchone()["n"]
+                )
+
+            has_tasks = _table_exists(conn, "tasks")
+            if _table_exists(conn, "task_rejection_log"):
+                sources.append("task_rejection_log")
+                all_time_summary["total_rejections"] = int(
+                    conn.execute("SELECT COUNT(*) AS n FROM task_rejection_log").fetchone()["n"]
+                )
+                for r in conn.execute(
+                    "SELECT reason, COUNT(*) AS cnt FROM task_rejection_log GROUP BY reason"
+                ).fetchall():
+                    all_time_summary["rejection_reasons"][str(r["reason"])] = int(r["cnt"])
+                if has_tasks:
+                    rej_rows = conn.execute(
+                        "SELECT r.id, r.task_id, r.reason, r.timestamp, t.category AS category "
+                        "FROM task_rejection_log r LEFT JOIN tasks t ON t.id = r.task_id "
+                        "WHERE r.timestamp >= ? ORDER BY r.timestamp DESC, r.id DESC LIMIT 200",
+                        (since,),
+                    ).fetchall()
+                else:
+                    rej_rows = conn.execute(
+                        "SELECT id, task_id, reason, timestamp, NULL AS category "
+                        "FROM task_rejection_log WHERE timestamp >= ? "
+                        "ORDER BY timestamp DESC, id DESC LIMIT 200",
+                        (since,),
+                    ).fetchall()
+                recent_events["rejections"] = [
+                    {
+                        "id": int(r["id"]),
+                        "task_id": int(r["task_id"]),
+                        "category": r["category"],
+                        "reason": r["reason"],
+                        "timestamp": r["timestamp"],
+                    }
+                    for r in rej_rows
+                ]
+
+            if _table_exists(conn, "m05_anomaly_events"):
+                sources.append("m05_anomaly_events")
+                all_time_summary["m05_anomaly_count"] = int(
+                    conn.execute("SELECT COUNT(*) AS n FROM m05_anomaly_events").fetchone()["n"]
+                )
+                anom_rows = conn.execute(
+                    "SELECT id, anomaly_key, anomaly_type, severity, evidence_json, summary, created_at "
+                    "FROM m05_anomaly_events WHERE created_at >= ? "
+                    "ORDER BY created_at DESC, id DESC LIMIT 100",
+                    (since,),
+                ).fetchall()
+                for r in anom_rows:
+                    try:
+                        evidence = json.loads(r["evidence_json"] or "{}")
+                    except (TypeError, ValueError):
+                        evidence = {}
+                    recent_events["anomalies"].append(
+                        {
+                            "id": int(r["id"]),
+                            "anomaly_key": r["anomaly_key"],
+                            "anomaly_type": r["anomaly_type"],
+                            "severity": r["severity"],
+                            "summary": r["summary"],
+                            "evidence": evidence,
+                            "created_at": r["created_at"],
+                        }
+                    )
+
+            if _table_exists(conn, "m05_feedback_prompts"):
+                sources.append("m05_feedback_prompts")
+                all_time_summary["m05_feedback_count"] = int(
+                    conn.execute("SELECT COUNT(*) AS n FROM m05_feedback_prompts").fetchone()["n"]
+                )
+                fb_rows = conn.execute(
+                    "SELECT id, event_id, task_id, event_type, selected_reason, "
+                    "reason_category, note, created_at "
+                    "FROM m05_feedback_prompts WHERE created_at >= ? "
+                    "ORDER BY created_at DESC, id DESC LIMIT 200",
+                    (since,),
+                ).fetchall()
+                recent_events["m05_feedback"] = [
+                    {
+                        "id": int(r["id"]),
+                        "event_id": r["event_id"],
+                        "task_id": int(r["task_id"]),
+                        "event_type": r["event_type"],
+                        "selected_reason": r["selected_reason"],
+                        "reason_category": r["reason_category"],
+                        "note": r["note"],
+                        "created_at": r["created_at"],
+                    }
+                    for r in fb_rows
+                ]
+
+            if _table_exists(conn, "task_feedback_events"):
+                sources.append("task_feedback_events")
+                all_time_summary["task_feedback_event_count"] = int(
+                    conn.execute("SELECT COUNT(*) AS n FROM task_feedback_events").fetchone()["n"]
+                )
+                for r in conn.execute(
+                    "SELECT event_type, COUNT(*) AS cnt FROM task_feedback_events GROUP BY event_type"
+                ).fetchall():
+                    task_feedback_breakdown[str(r["event_type"])] = int(r["cnt"])
+                if has_tasks:
+                    tfe_rows = conn.execute(
+                        "SELECT f.id, f.task_id, f.event_type, f.reason_category, "
+                        "f.reason_detail, f.completion_status, f.created_at, t.category AS category "
+                        "FROM task_feedback_events f LEFT JOIN tasks t ON t.id = f.task_id "
+                        "WHERE f.created_at >= ? ORDER BY f.created_at DESC, f.id DESC LIMIT 200",
+                        (since,),
+                    ).fetchall()
+                else:
+                    tfe_rows = conn.execute(
+                        "SELECT id, task_id, event_type, reason_category, "
+                        "reason_detail, completion_status, created_at, NULL AS category "
+                        "FROM task_feedback_events WHERE created_at >= ? "
+                        "ORDER BY created_at DESC, id DESC LIMIT 200",
+                        (since,),
+                    ).fetchall()
+                recent_events["task_feedback_events"] = [
+                    {
+                        "id": int(r["id"]),
+                        "task_id": int(r["task_id"]),
+                        "category": r["category"],
+                        "event_type": r["event_type"],
+                        "reason_category": r["reason_category"],
+                        "reason_detail": r["reason_detail"],
+                        "completion_status": r["completion_status"],
+                        "created_at": r["created_at"],
+                    }
+                    for r in tfe_rows
+                ]
+        except sqlite3.Error:
+            db_available = False
+        finally:
+            if conn is not None:
+                conn.close()
+
+    all_time_summary["task_feedback_breakdown"] = task_feedback_breakdown
+
+    is_empty = (
+        all_time_summary["total_draws"] == 0
+        and all_time_summary["total_rejections"] == 0
+        and all_time_summary["m05_anomaly_count"] == 0
+        and all_time_summary["m05_feedback_count"] == 0
+        and all_time_summary["task_feedback_event_count"] == 0
+    )
+    if is_empty:
+        completeness = "empty"
+    elif db_available:
+        completeness = "complete"
+    else:
+        completeness = "partial"
+
+    payload: Dict[str, Any] = {
+        "generated_at": now_dt.replace(microsecond=0).isoformat(),
+        "days": safe_days,
+        "empty": is_empty,
+        "completeness": completeness,
+        "sources": sources,
+        "privacy_notice": (
+            "本上下文仅包含脱敏后的结构化行为摘要与最近事件，不包含本地路径、密钥或知识库笔记正文。"
+        ),
+        "policy": policy_summary,
+        "all_time_summary": all_time_summary,
+        "recent_events": recent_events,
+    }
+    if is_empty:
+        payload["guidance"] = (
+            "当前尚无真实历史事件记录。请向用户询问他的目标与真实处境，不得虚构或编造历史数据。"
+        )
+    return payload
+
+
+def _fallback_validate_and_prepare(
+    proposal: Dict[str, Any], policy_dir: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[Tuple[str, str]]]:
+    """当独立沙箱未复制 ``scripts/`` 时的等价只读 V1 提案校验与预览回退。"""
+    if "schema_version" not in proposal:
+        return None, ("invalid_schema_version", "提案缺少 schema_version")
+    sv = proposal.get("schema_version")
+    if isinstance(sv, bool) or not isinstance(sv, int) or sv != POLICY_SCHEMA_VERSION:
+        return None, ("invalid_schema_version", "schema_version 必须是严格整数 1")
+
+    version = proposal.get("version")
+    if (
+        not isinstance(version, str)
+        or not version.strip()
+        or len(version.strip()) > MAX_VERSION_LENGTH
+        or _CONTROL_CHARS.search(version)
+    ):
+        return None, ("invalid_version", "version 必须是非空合法字符串")
+
+    effect_summary = proposal.get("effect_summary")
+    if not isinstance(effect_summary, str) or len(effect_summary.strip()) < 8:
+        return None, ("missing_effect_summary", "effect_summary 太短或缺失")
+    if len(effect_summary) > 4000 or _CONTROL_CHARS.sub("", effect_summary) != effect_summary:
+        return None, ("invalid_effect_summary", "effect_summary 非法")
+
+    raw_weights = proposal.get("weights")
+    weights: Dict[str, float] = {}
+    if raw_weights is not None:
+        if not isinstance(raw_weights, dict):
+            return None, ("invalid_weights", "weights 必须是对象")
+        for k, v in raw_weights.items():
+            if not isinstance(k, str) or not k.strip() or len(k) > 64 or _CONTROL_CHARS.search(k):
+                return None, ("invalid_weights", "weights 的键必须是纯文本")
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return None, ("invalid_weights", "weights 的值必须是数字")
+            num = float(v)
+            if num != num or num in (float("inf"), float("-inf")) or num < 0.0 or num > 1.0:
+                return None, ("invalid_weights", "weights 的值必须落在 [0, 1] 区间")
+            weights[k] = num
+
+    reserved = {
+        "schema_version", "version", "approved_by_user", "approved_at",
+        "approval", "approval_evidence", "authorization_note", "effect_summary",
+        "proposal_sha256", "published_policy_sha256", "previous_policy_sha256",
+        "weights", "published_at", "trust_boundary", "entry_type", "sequence",
+        "previous_version", "new_version", "history_file", "latest_file",
+        "policy_document", "entry_file",
+    }
+    policy_payload = proposal.get("policy")
+    if policy_payload is None:
+        policy_payload = {}
+    if not isinstance(policy_payload, dict):
+        return None, ("invalid_policy_payload", "policy 必须是对象")
+    for k in policy_payload:
+        if not isinstance(k, str) or not k.strip() or len(k) > 64 or _CONTROL_CHARS.search(k):
+            return None, ("invalid_policy_payload", "policy 的键必须是纯文本")
+        if k.strip().lower() in reserved:
+            return None, ("policy_reserved_field_conflict", f"提案 policy 试图覆盖托管字段: {k}")
+
+    canonical = json.dumps(
+        proposal, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    current = read_policy_status(policy_dir)
+    warnings: List[str] = []
+    if not current.get("initialized"):
+        warnings.append("current_policy_missing_or_unreadable")
+    ignored = [f for f in ("approved_by_user", "approved_at", "approval") if f in proposal]
+    if ignored:
+        warnings.append("draft_approval_fields_ignored:" + ",".join(ignored))
+
+    return (
+        {
+            "ok": True,
+            "operation": "prepare",
+            "proposal_sha256": digest,
+            "proposal": {
+                "schema_version": POLICY_SCHEMA_VERSION,
+                "version": version.strip(),
+                "effect_summary": effect_summary,
+                "weights": weights,
+                "policy": policy_payload,
+            },
+            "current": current,
+            "effect_summary": effect_summary,
+            "expected_change": {
+                "proposed_version": version.strip(),
+                "previous_version": current.get("version"),
+                "weights": weights,
+                "policy_fields": sorted(policy_payload.keys()),
+            },
+            "warnings": warnings,
+            "authorized": False,
+        },
+        None,
+    )
+
+
+def preview_policy_proposal(
+    proposal: Any, policy_dir: str
+) -> Tuple[Dict[str, Any], int]:
+    """只读校验并预览 V1 提案效果（调用发布器 prepare，绝不调用 publish）。"""
+    if not isinstance(proposal, dict):
+        return (
+            {
+                "ok": False,
+                "error": "proposal_not_object",
+                "detail": "提案根必须是 JSON 对象",
+                "authorized": False,
+            },
+            400,
+        )
+
+    try:
+        from scripts import agent_policy_publisher as publisher
+    except ImportError:
+        prepared, err = _fallback_validate_and_prepare(proposal, policy_dir)
+        if err is not None:
+            return (
+                {
+                    "ok": False,
+                    "error": err[0],
+                    "detail": err[1],
+                    "authorized": False,
+                },
+                400,
+            )
+    else:
+        try:
+            prepared = publisher.prepare(proposal, policy_dir=policy_dir)
+        except publisher.PublisherError as exc:
+            return (
+                {
+                    "ok": False,
+                    "error": exc.code,
+                    "detail": exc.detail,
+                    "authorized": False,
+                },
+                400,
+            )
+
+    weights = prepared.get("proposal", {}).get("weights") or {}
+    weight_changes = _describe_weight_changes(weights)
+    current = prepared.get("current") or {}
+
+    return (
+        {
+            "ok": True,
+            "operation": "preview",
+            "proposal_sha256": prepared["proposal_sha256"],
+            "proposed_version": prepared["proposal"]["version"],
+            "current_version": current.get("version"),
+            "current_initialized": bool(current.get("initialized")),
+            "effect_summary": prepared["effect_summary"],
+            "expected_change": prepared["expected_change"],
+            "weight_changes": weight_changes,
+            "human_summary": (
+                "权重值域为 [0, 1]，category: 与 card_type: 正交相乘；"
+                "提高某类相对出现频率应将其保持为 1.0 并压低其他类别。"
+            ),
+            "warnings": prepared.get("warnings") or [],
+            "authorized": False,
+            "trust_boundary": (
+                "仅完成校验与效果预览；需用户明确批准并经受控发布器与批准证据后才能生效。"
+            ),
+        },
+        200,
+    )
+
+
+def read_rollback_info(policy_dir: str) -> Dict[str, Any]:
+    """只读查看可回滚版本与发布锁状态（绝不解锁、绝不执行回滚）。"""
+    policy_summary = _read_policy_summary_readonly(policy_dir)
+    current_version = policy_summary.get("version")
+
+    lock_info: Dict[str, Any] = {
+        "locked": False,
+        "age_seconds": None,
+        "detail": "无发布锁",
+    }
+    if policy_dir:
+        try:
+            from scripts import agent_policy_publisher as publisher
+        except ImportError:
+            lock_path = os.path.join(policy_dir, ".publish.lock")
+            if os.path.isfile(lock_path):
+                lock_info = {
+                    "locked": True,
+                    "age_seconds": None,
+                    "detail": "锁文件存在（只读查看，不自动解锁）",
+                }
+        else:
+            try:
+                raw_lock = publisher.lock_status(policy_dir)
+                lock_info = {
+                    "locked": bool(raw_lock.get("locked")),
+                    "age_seconds": raw_lock.get("age_seconds"),
+                    "detail": str(raw_lock.get("detail") or ""),
+                }
+            except publisher.PublisherError as exc:
+                lock_info = {
+                    "locked": False,
+                    "age_seconds": None,
+                    "detail": exc.detail or exc.code,
+                }
+
+    all_versions = list(policy_summary.get("history_versions") or [])
+    rollback_candidates = [
+        item for item in all_versions if item.get("version") != current_version
+    ]
+    return {
+        "ok": True,
+        "current": {
+            "initialized": policy_summary["initialized"],
+            "version": current_version,
+            "status": policy_summary["status"],
+            "reason": policy_summary["reason"],
+        },
+        "lock": lock_info,
+        "rollback_candidates": rollback_candidates,
+        "all_versions": all_versions,
+        "auto_rollback": False,
+        "trust_boundary": "回滚需由用户明确批准并经受控发布器执行，本接口只提供只读版本信息。",
+    }
+
+
 __all__ = [
     "BLOCKED_WRITE_PREFIXES",
     "DEFAULT_POLICY_DIRNAME",
@@ -373,9 +910,12 @@ __all__ = [
     "APPROVED_AT_FUTURE_TOLERANCE",
     "MAX_APPROVAL_LENGTH",
     "MAX_VERSION_LENGTH",
+    "build_agent_context",
     "default_policy_dir",
     "install_bootstrap_gate",
+    "preview_policy_proposal",
     "read_policy_status",
+    "read_rollback_info",
     "should_block_write",
     "validate_policy_document",
 ]
