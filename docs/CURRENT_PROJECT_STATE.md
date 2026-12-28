@@ -1,5 +1,27 @@
 # Current Project State
 
+## 2026-12-28 — AR05 抽卡主链路集成缺陷修复与合成闭环刻画（#17 / #66）：**待 Controller 独立验证**
+
+> 任务：`DOT-LEARN-17-66-AR05-INHERITED-20261228-1410` · 基线：`8fbce9f5c28a3ff0ae22967be2091a9978f6716c`
+> 执行模式：无头只改授权文件（未在本会话运行任何 shell/测试命令，全量与合成验证由 Controller 独立执行）。
+> 本节**追加**于顶部，**不改写**下方任何历史章节。
+
+### 已修复的确认集成缺陷
+
+| # | 位置 | 缺陷与修法 |
+|---|---|---|
+| 1 | `static/app.entry.js` | `renderTaskRightPanel(taskId, html)` 原把第 2 参数当 `planned` 分钟插进模板且返回 `'OK'`，导致标准卡 `startTask` 永不启计时；已对齐为直接写入渲染好的 `html` 并返回 `'RENDERED'`（保留错误恢复按钮与三态返回值）。 |
+| 2 | `static/app.entry.js` | `flyDrawnCardToDiscard` 原直接透传 `cardRenderer.flyCardToDiscard`，把数字 `taskId` 当 `cardEl` 抛错阻断后续 `/move-to-discard` 与反馈；现先查询 `.task-card.drawn-card[data-task-id="..."]` 元素，缺失时安全 `Promise.resolve()` 返回。 |
+| 3 | `static/modules/timer/index.js` + `static/app.entry.js` | `createTimerPanelController` 在 `handleTimerOutcome('completed')` 中原误把 `/complete` 与 `/move-to-discard` URL 字符串传给 `submitTaskFeedbackEvent`；已在装配根注入 `api` 并在计时面板完成路径直接 `POST` 任务状态接口，同时保留 `finish_on_time` 反馈负载语义。 |
+| 4 | `static/app.entry.js` + `static/modules/tasks/editor.js` | ① 为 `createTaskFeedbackPrompt` 注入 `submitTaskFeedbackEvent`；② 将 `renderDiscardPileItems` 的 `onRestore` 回调接回 `taskLifecycleOwner.restoreFromDiscard`；③ 对齐 `renderDrawnCardResult`（映射 `'skipped'`/`'refused'` 图标与 `WARM_MESSAGES`）及 `showCareModal`（接收 `lifecycle` 传入的 `encText`/`catLabel`）；④ `editor.js` 新增 `skipModalAutoBind`（默认 `false`），装配根传 `true`，消除 `#taskModal` 重复事件监听。 |
+| 5 | `scripts/verify_frontend_boot.js` + `tests/characterize/test_ar05_card_loop_integration.py` | 修正前端合成 mock `/api/discard/pile` → `/api/discard-pile`，并新增 `AR05-1..AR05-7` 区分性检查（标准卡启动、完成/飞牌/反馈→关怀、计时面板完成、跳过先反馈、弃牌恢复、任务弹窗单发绑定、零报错）；新增纯 `tempfile`/`sandbox_env` 的 Factory & Legacy 集成刻画测试（完整卡循环、自由卡 vs 标准卡差异、中断自由卡不标记完成、SQLite 实例/事务隔离）。 |
+
+### 如实登记的限制与基线事实
+
+1. **未在本会话执行测试**：受无头执行约束（禁止调用 shell/命令行工具），以上前端与 Python 合成测试**尚未在本会话运行**，需由 Controller 独立运行 `node scripts/verify_frontend_boot.js` 与 `pytest tests/characterize/test_ar05_card_loop_integration.py`（及既有门禁）裁决通过与否。
+2. **授权范围外旧源码字面量断言**：`tests/characterize/test_task_lifecycle_owner.py`（不在本轮授权写范围内）仍包含两条针对旧 `#125` 缺陷形态的源码字符串断言（`"renderTaskRightPanel: function (taskId, planned)"` 与 `"flyDrawnCardToDiscard: cardRenderer.flyCardToDiscard"`），在 `static/app.entry.js` 修复后该两处旧字面量不再存在，待后续在测试写范围内同步更新。
+3. **基线既有限制保持不变**：既有的 `css-architecture` 与 `pytest-collection` 基线失败属于既有基线事实，本轮未改动门禁或削弱基线；后端代码未改动，范围外疑似重复 abandon 问题未追查。
+
 
 ## 2026-11-29 — 前端首屏崩溃修复 + 行为埋点白名单扩展（AR03-FE-P0）：**已交付**
 

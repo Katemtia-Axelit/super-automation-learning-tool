@@ -607,14 +607,34 @@ class TaskLifecycleOwnerTest(unittest.TestCase):
                 "renderTaskRightPanel 链路必须保留 %s" % token,
             )
         self.assertIn(
-            "renderTaskRightPanel: function (taskId, planned)",
+            "renderTaskRightPanel: function (taskId, html)",
             app_entry_js,
-            "app.entry.js 必须提供 renderTaskRightPanel adapter",
+            "app.entry.js 必须提供 renderTaskRightPanel(taskId, html) adapter",
         )
         self.assertIn(
-            "flyDrawnCardToDiscard: cardRenderer.flyCardToDiscard",
+            "rightPanel.innerHTML = typeof html === 'string' ? html : '';",
             app_entry_js,
-            "app.entry.js 必须委托 cardRenderer.flyCardToDiscard",
+            "renderTaskRightPanel adapter 必须安全写入 HTML 字符串",
+        )
+        self.assertIn(
+            "return 'RENDERED';",
+            app_entry_js,
+            "renderTaskRightPanel adapter 写入成功后必须返回 RENDERED",
+        )
+        self.assertIn(
+            "flyDrawnCardToDiscard: function (taskId)",
+            app_entry_js,
+            "app.entry.js 必须提供 ID 到元素解析的 flyDrawnCardToDiscard(taskId) adapter",
+        )
+        self.assertIn(
+            "var cardEl = document.querySelector('.task-card.drawn-card[data-task-id=\"' + taskId + '\"]');",
+            app_entry_js,
+            "flyDrawnCardToDiscard adapter 必须按 taskId 解析drawn card 元素",
+        )
+        self.assertIn(
+            "return cardRenderer.flyCardToDiscard(cardEl);",
+            app_entry_js,
+            "flyDrawnCardToDiscard adapter 必须委托 cardRenderer.flyCardToDiscard(cardEl)",
         )
         for name in FACADE_NAMES:
             self.assertIn(
