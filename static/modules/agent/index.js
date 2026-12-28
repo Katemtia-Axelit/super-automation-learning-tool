@@ -57,13 +57,24 @@ function extractProposalJson(rawText) {
 }
 
 export function buildWorkbenchMarkdown(ctx, scenario) {
-  var data = ctx || {};
-  var summary = data.all_time_summary || {};
-  var policy = data.policy || {};
-  var recent = data.recent_events || {};
+  var data = ctx && typeof ctx === 'object' ? ctx : {};
+  var summary = data.all_time_summary && typeof data.all_time_summary === 'object' ? data.all_time_summary : {};
+  var policy = data.policy && typeof data.policy === 'object' ? data.policy : {};
+  var recent = data.recent_events && typeof data.recent_events === 'object' ? data.recent_events : {};
+  var historyVersions = Array.isArray(policy.history_versions)
+    ? policy.history_versions.filter(function (h) { return h && typeof h === 'object'; })
+    : [];
+  var rawBreakdown = summary.task_feedback_breakdown;
+  var breakdownEntries = rawBreakdown && typeof rawBreakdown === 'object' && !Array.isArray(rawBreakdown)
+    ? Object.keys(rawBreakdown).sort().map(function (k) { return k + '=' + (rawBreakdown[k] != null ? rawBreakdown[k] : 0); })
+    : [];
+  var breakdownText = breakdownEntries.length ? breakdownEntries.join('，') : '暂无';
   var rejections = Array.isArray(recent.rejections) ? recent.rejections : [];
   var anomalies = Array.isArray(recent.anomalies) ? recent.anomalies : [];
   var feedbacks = Array.isArray(recent.m05_feedback) ? recent.m05_feedback : [];
+  var taskFeedbackEvents = Array.isArray(recent.task_feedback_events)
+    ? recent.task_feedback_events.filter(function (ev) { return ev && typeof ev === 'object'; })
+    : [];
 
   var scenarioTitles = {
     initial_steward: '初次管家引导（建立初始个人策略）',
@@ -79,11 +90,28 @@ export function buildWorkbenchMarkdown(ctx, scenario) {
   lines.push('- 生成时间：' + (data.generated_at || '-'));
   lines.push('- 数据完整度：' + (data.completeness || 'unknown'));
   lines.push('- 当前策略：' + (policy.initialized ? ('已批准版本 ' + (policy.version || '-')) : '未初始化/待批准'));
+  if (data.privacy_notice) {
+    lines.push('- 隐私说明：' + data.privacy_notice);
+  }
+  lines.push('');
+  lines.push('## 策略历史版本');
+  if (!historyVersions.length) {
+    lines.push('- 暂无历史版本');
+  } else {
+    historyVersions.forEach(function (h) {
+      var ver = h.version || '-';
+      var prev = h.previous_version || '无';
+      var eff = h.effect_summary || '-';
+      var pubAt = h.published_at || '-';
+      lines.push('- 版本 ' + ver + '（前序：' + prev + '） 效果摘要：' + eff + ' @ ' + pubAt);
+    });
+  }
   lines.push('');
   lines.push('## 全历史摘要');
   lines.push('- 总抽卡数：' + (summary.total_draws || 0) + '，已接受：' + (summary.total_accepted || 0));
   lines.push('- 换牌拒绝总计：' + (summary.total_rejections || 0));
   lines.push('- 异常线索数：' + (summary.m05_anomaly_count || 0) + '，显式反馈数：' + (summary.m05_feedback_count || 0));
+  lines.push('- 任务反馈事件总计：' + (summary.task_feedback_event_count || 0) + '（分类分布：' + breakdownText + '）');
   lines.push('');
   lines.push('## 最近 ' + (data.days || 7) + ' 天事件与线索');
 
@@ -108,13 +136,35 @@ export function buildWorkbenchMarkdown(ctx, scenario) {
         lines.push('- task#' + f.task_id + ' (' + f.event_type + ') 选择=' + f.selected_reason + (f.note ? (' 备注=' + f.note) : ''));
       });
     }
+    if (taskFeedbackEvents.length) {
+      lines.push('### 近期任务反馈事件');
+      taskFeedbackEvents.slice(0, 20).forEach(function (ev) {
+        var taskLabel = ev.task_id != null && ev.task_id !== '' ? ('task#' + ev.task_id) : 'task#-';
+        var evtType = ev.event_type || '-';
+        var status = ev.completion_status || '-';
+        var category = ev.category || '未分类';
+        var reasonParts = [];
+        if (ev.reason_category) reasonParts.push(String(ev.reason_category));
+        if (ev.reason_detail) reasonParts.push(String(ev.reason_detail));
+        var reasonText = reasonParts.length ? reasonParts.join(' / ') : '-';
+        var createdAt = ev.created_at || '-';
+        lines.push(
+          '- ' + taskLabel +
+          ' [' + category + ']' +
+          ' 事件=' + evtType +
+          ' 状态=' + status +
+          ' 原因=' + reasonText +
+          ' @ ' + createdAt
+        );
+      });
+    }
   }
 
   lines.push('');
   lines.push('## 提案格式约束');
-  lines.push('- 仅输出 V1 JSON 提案（schema_version=1, version, effect_summary, weights, policy）；');
-  lines.push('- 权重 domain 为 [0, 1]，category: 与 card_type: 正交，只讲预期效果不问用户调系数；');
-  lines.push('- 未经用户明确批准及受控发布器处理，任何提案都不会自动生效。');
+  lines.push('- 仅输出 V1 JSON 提案，含 schema_version=1（严格整数）、version（非空纯文本）、effect_summary（面向用户的预期效果说明）、weights（对象，值域 [0, 1]）、policy（对象，不得覆盖受控托管字段）；');
+  lines.push('- 权重维度正交：category:<内容类别> 与 card_type:<free|micro|goal|standard> 不可混用；1.0 为中性基准，0 为停发，(0,1) 为相对压低，只讲预期效果不问用户调系数；');
+  lines.push('- 必须先经用户明确批准并由受控发布器（scripts/agent_policy_publisher.py）处理后方可生效；禁止自动发布，提案中自称的 approved_by_user/approved_at/approval 字段会被忽略。');
   return lines.join('\n');
 }
 
