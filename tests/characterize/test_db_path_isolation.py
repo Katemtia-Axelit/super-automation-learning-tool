@@ -47,8 +47,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parent
 sys.path.insert(0, str(root))
 
+from flask import Flask
 from server.app import create_app
-from server.extensions import get_db_path
+from server.extensions import get_db_path, make_request_conn
 
 
 def make_cfg(db):
@@ -116,6 +117,12 @@ def names(client):
 out["names_a"] = names(ca)
 out["names_b"] = names(cb)
 
+# --- 3b. 交替请求不串扰 --------------------------------------------------
+ca.post("/api/tasks", json={"name": "ALT_ALPHA_2"})
+cb.post("/api/tasks", json={"name": "ALT_BETA_2"})
+out["alt_names_a"] = names(ca)
+out["alt_names_b"] = names(cb)
+
 # --- 4. repo 连接助手按 app 作用域解析 -----------------------------------
 from server.repositories import db as repo_db
 
@@ -157,6 +164,46 @@ with app_a.test_request_context("/api/health"):
             "SELECT COUNT(*) FROM tasks WHERE name='COMMIT_ME'"
         ).fetchone()[0]
     out["commit_rows"] = cnt
+
+# --- 7. A/B 初始化后，无上下文 / 未绑定 / 空路径均 fail closed；显式路径可用 ---
+for label, fn in (
+    ("absent_get_db_path", get_db_path),
+    ("absent_resolve", repo_db.resolve_db_path),
+    ("absent_make_conn_none", lambda: make_request_conn(None)),
+):
+    try:
+        fn()
+        out[label] = "no_error"
+    except RuntimeError:
+        out[label] = "RuntimeError"
+
+unbound_app = Flask("unbound_probe")
+with unbound_app.app_context():
+    for label, fn in (
+        ("unbound_get_db_path", get_db_path),
+        ("unbound_resolve", repo_db.resolve_db_path),
+        ("unbound_make_conn_none", lambda: make_request_conn(None)),
+    ):
+        try:
+            fn()
+            out[label] = "no_error"
+        except RuntimeError:
+            out[label] = "RuntimeError"
+
+for label, bad in (("empty", ""), ("blank", "   ")):
+    for kind, fn in (
+        (f"resolve_{label}", lambda b=bad: repo_db.resolve_db_path(b)),
+        (f"make_{label}", lambda b=bad: make_request_conn(b)),
+    ):
+        try:
+            fn()
+            out[kind] = "no_error"
+        except ValueError:
+            out[kind] = "ValueError"
+
+out["explicit_outside_ctx"] = repo_db.resolve_db_path(str(db_a))
+with repo_db.read_connection(str(db_a)) as conn:
+    out["explicit_conn_file"] = conn.execute("PRAGMA database_list").fetchone()[2]
 
 print("PROBE_JSON=" + json.dumps(out))
 '''
@@ -258,39 +305,53 @@ class DualFactoryIsolationTests(unittest.TestCase):
         p = self.PROBE
         self.assertEqual(p.get("commit_rows"), 1, p)
 
+    def test_alternating_requests_stay_isolated(self):
+        p = self.PROBE
+        self.assertIn("ALT_ALPHA_2", p["alt_names_a"], p)
+        self.assertNotIn("ALT_ALPHA_2", p["alt_names_b"], p)
+        self.assertIn("ALT_BETA_2", p["alt_names_b"], p)
+        self.assertNotIn("ALT_BETA_2", p["alt_names_a"], p)
+
+    def test_absent_or_unbound_context_fails_closed_after_ab_init(self):
+        p = self.PROBE
+        for key in (
+            "absent_get_db_path",
+            "absent_resolve",
+            "absent_make_conn_none",
+            "unbound_get_db_path",
+            "unbound_resolve",
+            "unbound_make_conn_none",
+        ):
+            self.assertEqual(p.get(key), "RuntimeError", key)
+
+    def test_empty_explicit_db_path_rejected_and_nonblank_allowed(self):
+        p = self.PROBE
+        for key in ("resolve_empty", "make_empty", "resolve_blank", "make_blank"):
+            self.assertEqual(p.get(key), "ValueError", key)
+        self.assertTrue(str(p.get("explicit_outside_ctx")).endswith("iso_a.sqlite3"), p)
+        self.assertTrue(str(p.get("explicit_conn_file")).endswith("iso_a.sqlite3"), p)
+
 
 class NoProcessLevelMutableGlobalTests(unittest.TestCase):
-    """静态契约：不得再有 ``_DB_PATH`` 形式的进程级可变状态源。"""
+    """静态契约：不得再有 ``_DB_PATH`` / ``_LAST_DB_PATH`` 进程级可变状态源。"""
 
     def test_extensions_has_no_mutable_db_path_global(self):
-        """``server.extensions`` 不得再有 ``_DB_PATH`` 形式的进程级可变全局。
-
-        Stage 1 之后：权威存储是 app 对象
-        （``app.extensions["sal"]["db_path"]``）；模块级只保留
-        ``_LAST_DB_PATH`` 作为 **请求期之外** 的兼容兜底。
-        """
+        """``server.extensions`` 不得持有 ``_DB_PATH`` 或 ``_LAST_DB_PATH`` 兜底。"""
         text = (PROJECT_ROOT / "server" / "extensions.py").read_text(
             encoding="utf-8"
         )
-        self.assertNotIn("global _DB_PATH", text)
-        self.assertNotIn("_DB_PATH:", text.replace("_LAST_DB_PATH:", ""))
-        self.assertIn("_LAST_DB_PATH", text)
+        self.assertNotIn("_DB_PATH", text)
+        self.assertNotIn("_LAST_DB_PATH", text)
+        self.assertNotIn('"data/task_publisher.db"', text)
+        self.assertNotIn("'data/task_publisher.db'", text)
         # 权威来源必须是 app 对象
-        self.assertIn('app.extensions["sal"]["db_path"] = db_path', text)
+        self.assertIn('app.extensions["sal"]["db_path"]', text)
 
     def test_repositories_do_not_import_backend_api(self):
-        """repository 层不得 import legacy 单体（方向单向）。
-
-        例外：``task_repo`` / ``gacha_repo`` 目前仍是 P1 遗留的 **转发壳**，
-        它们在 Stage 2 / Stage 3 被真 SQL 实现替换。本断言锁定
-        "除这两个已知待迁移壳之外，不得有新的 legacy 依赖"。
-        """
+        """repository 层不得 import legacy 单体（方向单向）。"""
         repo_dir = PROJECT_ROOT / "server" / "repositories"
-        known_shells = {"task_repo.py", "gacha_repo.py"}
         offenders = []
         for path in sorted(repo_dir.glob("*.py")):
-            if path.name in known_shells:
-                continue
             text = path.read_text(encoding="utf-8")
             if "from server.backend_api" in text or (
                 "import server.backend_api" in text

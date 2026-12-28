@@ -2,16 +2,10 @@
 
 AR03-ROUTE-G03 / Issue #59-b
 -----------------------------
-本模块此前是 **转发壳**（每个函数 ``from server.backend_api import ...``），
-而 :mod:`server.services.tasks` 早已按「Service 不写 SQL」的约定调用
-``task_repo.list_tasks`` / ``get_task`` / ``insert_task`` /
-``all_prereqs_completed`` 等 **本模块并不存在** 的函数 ——
-只要有任何一条真 Blueprint 走到任务域，就会 ``AttributeError`` → HTTP 500
-（例：``POST /api/agent/import-tasks`` → ``task_service.create_task``）。
+本模块是任务域的 **显式 ``conn`` SQL 层**，供 :mod:`server.services.tasks`
+与 :mod:`server.services.discard` 调用：
 
-现在本模块是 **真的 SQL 层**：
-
-* 所有函数 **接收显式 ``conn``**（调用方管理生命周期）；
+* 所有函数 **接收显式 ``conn``**（调用方管理连接与事务生命周期）；
 * **不** import Flask、**不** import legacy 单体、**不** 开连接；
 * 业务规则（解锁判定、循环依赖检测、周期语义）在
   :mod:`server.services.tasks` 与 :mod:`server.services.discard`。
@@ -47,6 +41,7 @@ __all__ = [
     "insert_dependency_row",
     "insert_task",
     "insert_task_row",
+    "list_dependency_graph_rows",
     "list_incomplete_task_ids",
     "list_tasks",
     "list_tasks_with_prerequisites",
@@ -54,6 +49,7 @@ __all__ = [
     "recompute_task_unlock",
     "refuse_task",
     "sync_dependency_edges",
+    "touch_updated_at",
     "unlock_dependents",
     "update_task_fields",
 ]
@@ -130,22 +126,24 @@ def get_task(conn, task_id: int) -> Optional[Dict[str, Any]]:
 def get_task_dependents(conn, task_id: int) -> List[Dict[str, Any]]:
     """返回直接依赖者（``task_dependencies`` 边 + ``prerequisite_ids`` 兜底）。
 
-    与 legacy ``get_task_dependents`` 逐条等价：先取规范表里的边，
-    再扫 ``prerequisite_ids`` JSON 列补上 **未登记** 的下游。
+    返回 ``[{"id": ..., "name": ..., "completed": ...}, ...]``。
     """
     rows = conn.execute(
         """
-        SELECT DISTINCT t.id, t.name
+        SELECT DISTINCT t.id, t.name, t.completed
         FROM task_dependencies td JOIN tasks t ON td.task_id = t.id
         WHERE td.depends_on_task_id = ?
         """,
         (task_id,),
     ).fetchall()
-    deps: List[Dict[str, Any]] = [{"id": row["id"], "name": row["name"]} for row in rows]
+    deps: List[Dict[str, Any]] = [
+        {"id": row["id"], "name": row["name"], "completed": row["completed"]}
+        for row in rows
+    ]
     seen = {dep["id"] for dep in deps}
 
     extra = conn.execute(
-        "SELECT id, name, prerequisite_ids FROM tasks "
+        "SELECT id, name, completed, prerequisite_ids FROM tasks "
         "WHERE prerequisite_ids IS NOT NULL"
     ).fetchall()
     for row in extra:
@@ -153,9 +151,19 @@ def get_task_dependents(conn, task_id: int) -> List[Dict[str, Any]]:
             continue
         if row["id"] in seen:
             continue
-        deps.append({"id": row["id"], "name": row["name"]})
+        deps.append(
+            {"id": row["id"], "name": row["name"], "completed": row["completed"]}
+        )
         seen.add(row["id"])
     return deps
+
+
+def list_dependency_graph_rows(conn) -> List[Dict[str, Any]]:
+    """列出构建依赖图所需的任务行。"""
+    rows = conn.execute(
+        "SELECT id, name, prerequisite_ids, is_unlocked, completed FROM tasks"
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def list_incomplete_task_ids(conn) -> List[int]:
@@ -403,14 +411,24 @@ def insert_task_row(
 def update_task_fields(
     conn, task_id: int, fields: Dict[str, Any]
 ) -> None:
-    """按字段白名单更新 ``tasks`` 的一行。"""
+    """按字段白名单更新 ``tasks`` 的一行，默认维护 ``updated_at``。"""
     if not fields:
         return
-    assignments = ", ".join(f"{column} = ?" for column in fields)
+    assignments = [f"{column} = ?" for column in fields]
+    if "updated_at" not in fields:
+        assignments.append("updated_at = CURRENT_TIMESTAMP")
     values = list(fields.values())
     values.append(task_id)
     conn.execute(
-        f"UPDATE tasks SET {assignments} WHERE id = ?", values
+        f"UPDATE tasks SET {', '.join(assignments)} WHERE id = ?", values
+    )
+
+
+def touch_updated_at(conn, task_id: int) -> None:
+    """仅刷新任务的 ``updated_at``（如仅改标签时保持时间戳一致）。"""
+    conn.execute(
+        "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (task_id,),
     )
 
 
@@ -488,7 +506,7 @@ def _detach_prerequisite(conn, dep_id: int, removed_prereq_id: int) -> None:
         if pid != removed_prereq_id
     ]
     conn.execute(
-        "UPDATE tasks SET prerequisite_ids=? WHERE id=?",
+        "UPDATE tasks SET prerequisite_ids=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
         (json.dumps(prereqs), dep_id),
     )
     conn.execute(
@@ -554,10 +572,10 @@ def unlock_dependents(conn, parent_id: int) -> List[str]:
 
 
 def refuse_task(conn, task_id: int) -> None:
-    """记录一次拒绝（``refusal_count`` + 1）。"""
+    """记录一次拒绝（``refusal_count`` + 1 并更新 ``updated_at``）。"""
     conn.execute(
-        "UPDATE tasks SET refusal_count = COALESCE(refusal_count, 0) + 1 "
-        "WHERE id = ?",
+        "UPDATE tasks SET refusal_count = COALESCE(refusal_count, 0) + 1, "
+        "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (task_id,),
     )
 
@@ -565,12 +583,15 @@ def refuse_task(conn, task_id: int) -> None:
 def recompute_task_unlock(conn, task_id: int) -> None:
     """按前置完成状态重算单个任务的 ``is_unlocked``。"""
     row = conn.execute(
-        "SELECT prerequisite_ids FROM tasks WHERE id = ?", (task_id,)
+        "SELECT prerequisite_ids, is_unlocked FROM tasks WHERE id = ?", (task_id,)
     ).fetchone()
     if row is None:
         return
     prereqs = _parse_prereq_ids(row["prerequisite_ids"])
     unlocked = 1 if all_prereqs_completed(conn, prereqs) else 0
-    conn.execute(
-        "UPDATE tasks SET is_unlocked = ? WHERE id = ?", (unlocked, task_id)
-    )
+    if row["is_unlocked"] != unlocked:
+        conn.execute(
+            "UPDATE tasks SET is_unlocked = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ?",
+            (unlocked, task_id),
+        )

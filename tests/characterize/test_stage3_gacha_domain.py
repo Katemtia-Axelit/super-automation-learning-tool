@@ -83,10 +83,13 @@ class GachaLayeringTests(unittest.TestCase):
             self.assertNotIn(marker, code, "gacha_bp 仍含裸 SQL: " + marker)
         self.assertNotIn(".execute(", code, "gacha_bp 直接执行 SQL")
 
-    def test_blueprint_delegates_to_service_and_repo(self):
+    def test_blueprint_delegates_to_service(self):
         text = GACHA_BP.read_text(encoding="utf-8")
+        code = _code_only(GACHA_BP)
         self.assertIn("from server.services import gacha as gacha_service", text)
-        self.assertIn("from server.repositories import gacha_repo", text)
+        self.assertNotIn("gacha_repo", code)
+        self.assertNotIn("make_request_conn", code)
+        self.assertNotIn(".commit(", code)
 
     def test_service_delegates_sql_to_repo(self):
         text = GACHA_SERVICE.read_text(encoding="utf-8")
@@ -163,7 +166,7 @@ client.post("/api/gacha/draw", json={})
 stats = client.get("/api/gacha/statistics").get_json(force=True)
 out["stats_after_draw"] = stats
 
-with write_connection() as conn:
+with write_connection(str(db)) as conn:
     conn.execute(
         "INSERT INTO gacha_records "
         "(timestamp,pool_name,available_time,task_id,accepted,refusal_reason) "
@@ -194,7 +197,7 @@ out["replace_bad_reason_zero_effect"] = (
 # ---- 6. 候选解析失败 → 404 且零副作用 -------------------------------------
 # 造一个"只剩自己"的场景：把其它任务全部完成/弃牌，只留 task 1 可选；
 # 换牌时当前 task_id **始终** 被排除 → 无候选 → 404。
-with write_connection() as conn:
+with write_connection(str(db)) as conn:
     conn.execute(
         "UPDATE tasks SET completed=1, in_discard_pile=1 WHERE id != 1"
     )
@@ -210,7 +213,7 @@ out["replace_fail_zero_effect"] = (
 
 # ---- 7. 成功换牌：台账三处一致 --------------------------------------------
 # 恢复候选：把 task 2 放回可抽状态。
-with write_connection() as conn:
+with write_connection(str(db)) as conn:
     conn.execute(
         "UPDATE tasks SET completed=0, in_discard_pile=0, "
         "is_unlocked=1 WHERE id != 1"
@@ -220,7 +223,7 @@ out["replace_ok_status"] = r.status_code
 stats4 = client.get("/api/gacha/statistics").get_json(force=True)
 out["rejections_after_ok"] = stats4["rejections"]
 out["rejections_before_ok"] = before_fail["rejections"]
-with write_connection() as conn:
+with write_connection(str(db)) as conn:
     row = conn.execute(
         "SELECT refusal_count FROM tasks WHERE id=?", (1,)
     ).fetchone()
@@ -237,13 +240,13 @@ out["replace_bad_chain_status"] = r.status_code
 
 # ---- 9. 事务原子性：服务层的 record_* 共享同一连接 ------------------------
 # 用一个 **全新的** task（从未抽过牌）来验证，避免被前序换牌的副作用污染。
-with write_connection() as conn:
+with write_connection(str(db)) as conn:
     cursor = conn.execute(
         "INSERT INTO tasks (name, category, priority, estimated_time, "
         "is_unlocked, completed) VALUES ('TX_PROBE','study',5,25,1,0)"
     )
     tx_task_id = cursor.lastrowid
-with write_connection() as conn:
+with write_connection(str(db)) as conn:
     gacha_service.record_issuance(conn, tx_task_id, "fragment", 25)
     gacha_service.record_rejection(conn, tx_task_id, "no_time", "fragment", 25)
     row = conn.execute(

@@ -21,20 +21,19 @@ from flask import Flask
 
 LOG = logging.getLogger("sal")
 
-#: **最近一次**初始化的 app 的 DB 路径 —— 只作为「请求期之外」的兼容兜底。
-#:
-#: AR03-ROUTE-G03（#59-b）：权威存储是 **app 对象**
-#: （``app.extensions["sal"]["db_path"]``）；请求期一律从当前 app 上下文
-#: 解析 ⇒ 同进程内的两个 Factory 实例互不串扰。
-#:
-#: ⚠️ 命名 **必须** 是 ``_LAST_DB_PATH``（不能是 ``_DB_PATH``）：
-#: ``tests/characterize/test_db_path_isolation.py`` 有一条 **静态** 契约
-#: 断言 ``server/extensions.py`` 里不存在 ``_DB_PATH`` 形式的进程级可变
-#: 状态源。
-_LAST_DB_PATH: Optional[str] = None
+#: Process-wide fallback removed in AR04: DB path is strictly app-scoped
+#: (``app.extensions["sal"]["db_path"]`` / ``app.config["_db_path"]``) or
+#: explicitly provided by the caller.
 
 # Match the project-wide constant in `server.app.extensions`.
 SQLITE_BUSY_TIMEOUT_MS = 30_000
+
+
+def _validate_nonblank_path(db_path: object, label: str = "db_path") -> str:
+    """Validate an explicit DB path is a non-empty, NUL-free string."""
+    if not isinstance(db_path, str) or not db_path.strip() or "\0" in db_path:
+        raise ValueError(f"{label} must be a non-empty string")
+    return db_path
 
 
 def init_extensions(app: Flask, db_path: str) -> None:
@@ -45,39 +44,36 @@ def init_extensions(app: Flask, db_path: str) -> None:
     imported ``server.extensions`` (e.g. via tasks_bp / gacha_bp). CORS is now
     configured once per app by :func:`server.app.cors_policy.configure_cors`.
     """
-    global _LAST_DB_PATH
-    _LAST_DB_PATH = db_path
+    validated = _validate_nonblank_path(db_path)
     app.extensions.setdefault("sal", {})
-    app.extensions["sal"]["db_path"] = db_path
-    LOG.info("extensions initialised: db_path=%s", db_path)
+    app.extensions["sal"]["db_path"] = validated
+    LOG.info("extensions initialised: db_path=%s", validated)
 
 
 def get_db_path() -> str:
-    """解析「本次操作」应当使用的 DB 绝对路径。
+    """解析「本次操作」应当使用的 DB 绝对路径（严格按当前 Flask app 上下文）。
 
-    优先级：
-
-    1. **当前 Flask app 上下文** 的 ``extensions["sal"]["db_path"]`` /
-       ``config["_db_path"]``；
-    2. 最近一次初始化的 app（**请求期之外** 的兜底）；
-    3. 都没有 ⇒ ``RuntimeError``（**fail closed**，绝不静默猜路径）。
-
-    ⚠️ 绝不回落到项目相对路径 —— 那会在 CWD 不正确时静默连到 **别的**
-    数据库。
+    无激活上下文、未绑定有效 DB 路径、或绑定值为空串/空白时一律抛
+    ``RuntimeError``（**fail closed**，绝不回落进程全局或 CWD 相对路径）。
     """
-    try:
-        from flask import current_app, has_app_context
+    from flask import current_app, has_app_context
 
-        if has_app_context():
-            ext = current_app.extensions.get("sal") or {}
-            resolved = ext.get("db_path") or current_app.config.get("_db_path")
-            if resolved:
-                return str(resolved)
-    except Exception:  # pragma: no cover - 上下文解析失败时走兜底
-        pass
-    if _LAST_DB_PATH is not None:
-        return _LAST_DB_PATH
-    raise RuntimeError("extensions.init_extensions() must be called first")
+    if not has_app_context():
+        raise RuntimeError(
+            "No active Flask app context; DB path cannot be resolved"
+        )
+    ext = current_app.extensions.get("sal")
+    if isinstance(ext, dict) and "db_path" in ext:
+        resolved = ext.get("db_path")
+        if isinstance(resolved, str) and resolved.strip() and "\0" not in resolved:
+            return resolved
+        raise RuntimeError("Current Flask app has an invalid sal.db_path")
+    cfg_path = current_app.config.get("_db_path")
+    if isinstance(cfg_path, str) and cfg_path.strip() and "\0" not in cfg_path:
+        return cfg_path
+    raise RuntimeError(
+        "Current Flask app has no DB path configured; call init_extensions() first"
+    )
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -99,23 +95,20 @@ def make_request_conn(db_path: Optional[str] = None) -> sqlite3.Connection:
     """Open a per-request sqlite3 connection with **all** PRAGMA set.
 
     Fixes bug 1+2 (Phase 1 P0 cleanup 2026-08-16):
-    - `PRAGMA foreign_keys=ON` — was missing in tasks_bp / tags_bp / gacha_bp
-      per-request connections → SQLite default ignores FK constraints,
-      allowing orphan references in `task_dependencies` / `timer_sessions`.
-    - `PRAGMA journal_mode=WAL` — matches `configure_sqlite()` so concurrent
-      connections don't trip over each other.
-    - `PRAGMA busy_timeout=30000` — matches the project-wide constant.
-    - `conn.row_factory = sqlite3.Row` — row-dict access for blueprints.
+    - `PRAGMA foreign_keys=ON`
+    - `PRAGMA journal_mode=WAL`
+    - `PRAGMA busy_timeout=30000`
+    - `conn.row_factory = sqlite3.Row`
 
-    `db_path` argument is the resolved absolute DB path; if None, defaults
-    to the project-relative `data/task_publisher.db` (fallback for BP code
-    paths that don't yet pass an explicit path).
-
-    Caller is responsible for closing the connection.
+    When ``db_path`` is None, resolves from the current Flask app context via
+    :func:`get_db_path` (failing closed if absent/unbound). Explicit paths must
+    be non-empty strings. Caller is responsible for closing the connection.
     """
     if db_path is None:
-        db_path = "data/task_publisher.db"
-    conn = sqlite3.connect(db_path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
+        resolved = get_db_path()
+    else:
+        resolved = _validate_nonblank_path(db_path)
+    conn = sqlite3.connect(resolved, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
     conn.row_factory = sqlite3.Row
     # Order matters: enable foreign_keys BEFORE any DDL/DML on the connection.
     conn.execute("PRAGMA foreign_keys=ON")

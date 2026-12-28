@@ -33,7 +33,23 @@ _configure_cors(app, CONFIG)
 del _configure_cors
 
 DATA_DIR = "data"
-DB_PATH = CONFIG['database']['task_db_path']
+_raw_db_path = CONFIG.get("_db_path")
+if isinstance(_raw_db_path, str) and _raw_db_path.strip():
+    DB_PATH = (
+        _raw_db_path
+        if os.path.isabs(_raw_db_path)
+        else os.path.abspath(os.path.join(_PROJECT_ROOT, _raw_db_path))
+    )
+else:
+    _rel_db_path = (CONFIG.get("database") or {}).get("task_db_path")
+    if not isinstance(_rel_db_path, str) or not _rel_db_path.strip():
+        raise ValueError("Invalid database path in CONFIG")
+    DB_PATH = (
+        _rel_db_path
+        if os.path.isabs(_rel_db_path)
+        else os.path.abspath(os.path.join(_PROJECT_ROOT, _rel_db_path))
+    )
+del _raw_db_path
 # #142：知识根及派生路径均由 ``server.app.config`` 唯一解析，
 # 与 Factory 使用同一结果（不再读 ``CONFIG['obsidian']['notes_directory']`` 裸字符串）。
 NOTES_DIR = CONFIG['_notes_dir']
@@ -123,8 +139,8 @@ from server.services.state import (  # noqa: E402,F401
 # 导入会 **污染** Factory 的兜底路径。权威存储是 app 对象，legacy 只写
 # 自己的那一份。
 app.extensions.setdefault("sal", {})
-app.extensions["sal"]["db_path"] = os.path.abspath(DB_PATH)
-app.config["_db_path"] = app.extensions["sal"]["db_path"]
+app.extensions["sal"]["db_path"] = DB_PATH
+app.config["_db_path"] = DB_PATH
 
 # BE-6（#117）：模型与枚举的唯一 owner 是 ``server.domain.models``（此前本文件
 # 另持一份逐字副本）。再导出同一批对象，历史导入路径仍然可用。
