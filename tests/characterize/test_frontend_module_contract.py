@@ -369,18 +369,39 @@ class FreeCardBehaviorTests(unittest.TestCase):
         )
 
     def test_interrupted_outcome_is_never_recorded_as_completed(self):
-        """中断 **绝不** 记为已完成（不调 complete 端点）。"""
+        """中断由 timer.complete 原子写唯一 abandon_task，绝不记为已完成或重复写反馈。"""
         p = self.PROBE
-        self.assertTrue(p["end_interrupted_feedback_written"], p)
-        self.assertEqual(p["end_interrupted_event_type"], "abandon_task", p)
-        self.assertEqual(
-            p["end_interrupted_completion_status"], "abandoned", p
-        )
+        # 不再由前端发第二条 /api/task-feedback，由 timer.complete 原子写唯一 abandon_task
+        self.assertEqual(p["end_interrupted_feedback_api_calls"], 0, p)
+        self.assertEqual(p["end_interrupted_timer_abandon_count"], 1, p)
+        abandon_ev = p["end_interrupted_timer_abandon_event"]
+        self.assertIsNotNone(abandon_ev, p)
+        self.assertEqual(abandon_ev["event_type"], "abandon_task", abandon_ev)
+        self.assertEqual(abandon_ev["completion_status"], "abandoned", abandon_ev)
+        self.assertEqual(abandon_ev["task_id"], 7, abandon_ev)
+        note = json.loads(abandon_ev["note"])
+        self.assertEqual(note["schema_version"], 1, note)
+        self.assertEqual(note["source"], "timer_outcome", note)
+        self.assertEqual(note["session_id"], 999, note)
+        self.assertEqual(note["event_id"], "timer-abandon-999", note)
+
+        # 绝不调 task complete / move-to-discard
         self.assertEqual(p["end_interrupted_task_complete_calls"], 0, p)
-        self.assertEqual(
-            p["end_interrupted_stop_result"], "abandoned", p
-        )
-        self.assertEqual(p["end_interrupted_stop_reason"], "early_finish", p)
+        self.assertEqual(p["end_interrupted_stop_result"], "abandoned", p)
+        self.assertEqual(p["end_interrupted_stop_session_id"], 999, p)
+
+        # stop reason 必须是版本化 JSON，含显式 outcome/source/activity/reason/category/session_id/task_id
+        stop_reason = p["end_interrupted_stop_reason_parsed"]
+        self.assertIsInstance(stop_reason, dict, p["end_interrupted_stop_reason_raw"])
+        self.assertEqual(stop_reason["schema_version"], 1, stop_reason)
+        self.assertEqual(stop_reason["source"], "free_card_end", stop_reason)
+        self.assertEqual(stop_reason["outcome"], "interrupted", stop_reason)
+        self.assertIs(stop_reason["interrupted"], True, stop_reason)
+        self.assertEqual(stop_reason["session_id"], 999, stop_reason)
+        self.assertEqual(stop_reason["task_id"], 7, stop_reason)
+        self.assertEqual(stop_reason["activity"], "被手机打断了", stop_reason)
+        self.assertEqual(stop_reason["reason"], "接了电话", stop_reason)
+        self.assertIsNone(stop_reason["category"], stop_reason)
 
     def test_smooth_outcome_completes_task(self):
         """顺利 → 复用既有"任务完成"端点。"""
@@ -554,6 +575,7 @@ var toasts = [];
 function toast(msg, kind) { toasts.push({ msg: msg, kind: kind }); }
 
 var timerOps = [];
+var timerAbandonEvents = [];
 var timerState = { session: null, paused: false, pausedElapsedMs: 0 };
 
 function makeTimerOwner(opts) {
@@ -582,9 +604,36 @@ function makeTimerOwner(opts) {
       return Promise.resolve({ ok: true, sessionId: session.id, session: session });
     },
     completeSession: function (params) {
-      timerOps.push({ op: 'complete', result: params.result, reason: params.reason });
+      var activeSession = timerState.session ? Object.assign({}, timerState.session) : null;
+      timerOps.push({
+        op: 'complete',
+        sessionId: params.sessionId,
+        taskId: activeSession ? activeSession.task_id : null,
+        actualMinutes: params.actualMinutes,
+        result: params.result,
+        reason: params.reason
+      });
       callOrder.push('timer.complete');
       if (o.failComplete) return Promise.reject(new Error('停止计时失败'));
+      if (params.result === 'abandoned' && activeSession) {
+        // 模拟 server/services/timer.py：complete(result='abandoned') 原子写唯一 abandon_task
+        timerAbandonEvents.push({
+          task_id: activeSession.task_id,
+          event_type: 'abandon_task',
+          planned_minutes: activeSession.planned_minutes,
+          actual_minutes: params.actualMinutes,
+          completion_status: 'abandoned',
+          reason_category: 'other',
+          reason_detail: '用户选择放弃 / 中断',
+          note: JSON.stringify({
+            schema_version: 1,
+            event_id: 'timer-abandon-' + params.sessionId,
+            session_id: params.sessionId,
+            source: 'timer_outcome'
+          })
+        });
+        callOrder.push('timer.abandon_task');
+      }
       timerState.session = null;
       return Promise.resolve({ ok: true });
     },
@@ -825,7 +874,7 @@ out.end_smooth_stop_result = stopSmooth ? stopSmooth.result : null;
 
 // ---- 提交结束（中断）-----------------------------------------------------
 rebuildCard(7);
-apiCalls = []; callOrder = []; timerOps = [];
+apiCalls = []; callOrder = []; timerOps = []; timerAbandonEvents = [];
 timerState = { session: { id: 999, task_id: 7, started_at: new Date().toISOString(), planned_minutes: 25 }, paused: false, pausedElapsedMs: 0 };
 var ownerInt = mod.createFreeCardOwner({
   documentRef: documentRef,
@@ -853,16 +902,20 @@ ownerInt.openFreeCardEndForm(7);
 var iBox = rightPanel.children[1];
 findById(rightPanel, 'freeCardEndForm_7_interrupted').checked = true;
 findById(rightPanel, 'freeCardEndForm_7_activity').value = '被手机打断了';
+findById(rightPanel, 'freeCardEndForm_7_reason').value = '接了电话';
 await ownerInt.submitFreeCardEnd(7);
-var intBody = apiCalls.find(function (c) { return c.url === '/api/task-feedback'; });
-var parsedInt = intBody ? JSON.parse(intBody.body) : {};
-out.end_interrupted_feedback_written = callOrder.indexOf('feedback.end') >= 0;
-out.end_interrupted_event_type = parsedInt.event_type;
-out.end_interrupted_completion_status = parsedInt.completion_status;
-out.end_interrupted_task_complete_calls = callOrder.filter(function (c) { return c === 'task.complete' || c === 'task.discard'; }).length;
+var intFeedbackCalls = apiCalls.filter(function (c) { return c.url === '/api/task-feedback'; });
 var stopInt = timerOps.find(function (t) { return t && t.op === 'complete'; });
+var parsedStopReason = null;
+try { parsedStopReason = stopInt && stopInt.reason ? JSON.parse(stopInt.reason) : null; } catch (e) { parsedStopReason = null; }
+out.end_interrupted_feedback_api_calls = intFeedbackCalls.length;
+out.end_interrupted_timer_abandon_count = timerAbandonEvents.length;
+out.end_interrupted_timer_abandon_event = timerAbandonEvents[0] || null;
+out.end_interrupted_task_complete_calls = callOrder.filter(function (c) { return c === 'task.complete' || c === 'task.discard'; }).length;
 out.end_interrupted_stop_result = stopInt ? stopInt.result : null;
-out.end_interrupted_stop_reason = stopInt ? stopInt.reason : null;
+out.end_interrupted_stop_session_id = stopInt ? stopInt.sessionId : null;
+out.end_interrupted_stop_reason_raw = stopInt ? stopInt.reason : null;
+out.end_interrupted_stop_reason_parsed = parsedStopReason;
 
 // ---- 未选结论 → 拒绝 -----------------------------------------------------
 rebuildCard(7);
