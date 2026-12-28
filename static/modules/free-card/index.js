@@ -42,6 +42,26 @@
 var FREE_CARD_MINUTES_OPTIONS = [25, 55];
 var FREE_CARD_DEFAULT_REASON = '没有什么理由，我就是想。';
 var FREE_CARD_MAX_ACTIVITY_LENGTH = 200;
+var FREE_CARD_CATEGORY_ALIASES = {
+  study: 'study',
+  learning: 'study',
+  '学习': 'study',
+  entertainment: 'entertainment',
+  fun: 'entertainment',
+  leisure: 'entertainment',
+  rest: 'entertainment',
+  '娱乐': 'entertainment',
+  '休息': 'entertainment'
+};
+
+export function normalizeExplicitFreeCategory(raw) {
+  if (typeof raw !== 'string') return null;
+  var key = raw.trim().toLowerCase();
+  if (!key) return null;
+  return Object.prototype.hasOwnProperty.call(FREE_CARD_CATEGORY_ALIASES, key)
+    ? FREE_CARD_CATEGORY_ALIASES[key]
+    : null;
+}
 
 //: 接受表单的 DOM id 前缀（同一张卡片内展开，不新建页面）。
 var FREE_CARD_FORM_ID_PREFIX = 'freeCardAcceptForm_';
@@ -138,8 +158,29 @@ export function createFreeCardOwner(deps) {
   var pendingAcceptId = null;        // 正在提交的自由卡接受（防重入）
   var pendingEndId = null;           // 正在提交的自由卡结束反馈（防重入）
   var acceptedActivities = {};       // 接受时填写的活动（结束反馈的可编辑预填）
+  var acceptedCategories = {};       // 接受时显式确认的分类（study/entertainment/null）
+  var selectedSuggestionMeta = {};   // 「帮我选」返回的候选活动与显式分类
   var endState = {};                 // 结束反馈的表单状态（按 taskId 存）
   var actionsCache = {};             // 每张已渲染卡片的操作栏 HTML 快照
+
+  function buildCategorySelect(formId, selectedCategory) {
+    var select = documentRef.createElement('select');
+    select.setAttribute('id', formId + '_category');
+    select.style.cssText = 'width:100%;margin-bottom:6px;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
+    var options = [
+      { value: '', text: '未分类（不计入学习/休息统计）' },
+      { value: 'study', text: '学习 (study)' },
+      { value: 'entertainment', text: '娱乐 / 休息 (entertainment)' }
+    ];
+    options.forEach(function (opt) {
+      var optionEl = documentRef.createElement('option');
+      optionEl.value = opt.value;
+      optionEl.textContent = opt.text;
+      select.appendChild(optionEl);
+    });
+    select.value = normalizeExplicitFreeCategory(selectedCategory) || '';
+    return select;
+  }
 
   function requireApi() {
     if (!api) throw new Error('自由卡 owner 缺少 api 依赖');
@@ -240,8 +281,12 @@ export function createFreeCardOwner(deps) {
       return;
     }
 
-    // 只写活动输入框：理由与计时流程完全不受影响。
+    // 只写活动输入框（以及候选携带的显式学习/娱乐分类，缺省则保持未分类）；计时流程不受影响。
+    var explicitCategory = normalizeExplicitFreeCategory(suggestion.category);
+    selectedSuggestionMeta[numericId] = { activity: activity, category: explicitCategory };
     if (activityEl) activityEl.value = activity;
+    var categoryEl = documentRef ? documentRef.getElementById(formId + '_category') : null;
+    if (categoryEl) categoryEl.value = explicitCategory || '';
     toast('已填入一条建议，可以直接改成你自己的做法', 'inf');
   }
 
@@ -332,12 +377,20 @@ export function createFreeCardOwner(deps) {
     reasonInput.setAttribute('type', 'text');
     reasonInput.setAttribute('id', formId + '_reason');
     reasonInput.setAttribute('maxlength', String(FREE_CARD_MAX_ACTIVITY_LENGTH));
+    reasonInput.setAttribute('placeholder', '可留空，使用默认理由');
     reasonInput.style.cssText = 'width:100%;margin-bottom:6px;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
     // 默认值精确为产品约定的缺省理由（通过 DOM 属性赋值，不是 HTML 拼接）。
     reasonInput.value = (prior && typeof prior.reason === 'string' && prior.reason)
       ? prior.reason
       : FREE_CARD_DEFAULT_REASON;
     box.appendChild(reasonInput);
+
+    var categoryLabel = documentRef.createElement('label');
+    categoryLabel.setAttribute('for', formId + '_category');
+    categoryLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);display:block;margin-bottom:3px';
+    categoryLabel.textContent = '活动分类（可选：仅明确选择才计入学习/休息统计）';
+    box.appendChild(categoryLabel);
+    box.appendChild(buildCategorySelect(formId, prior ? prior.category : null));
 
     var reminder = documentRef.createElement('div');
     reminder.style.cssText = 'font-size:.7rem;color:var(--text-muted);line-height:1.4;margin-bottom:8px';
@@ -445,6 +498,7 @@ export function createFreeCardOwner(deps) {
     var formId = FREE_CARD_FORM_ID_PREFIX + numericId;
     var activityEl = documentRef ? documentRef.getElementById(formId + '_activity') : null;
     var reasonEl = documentRef ? documentRef.getElementById(formId + '_reason') : null;
+    var categoryEl = documentRef ? documentRef.getElementById(formId + '_category') : null;
     var activityRaw = activityEl ? activityEl.value : '';
     var reasonRaw = reasonEl ? reasonEl.value : '';
 
@@ -453,6 +507,15 @@ export function createFreeCardOwner(deps) {
       pendingAcceptId = null;
       toast(normalized.error, 'err');
       return;
+    }
+    var explicitCategory = null;
+    if (categoryEl) {
+      explicitCategory = normalizeExplicitFreeCategory(categoryEl.value);
+    } else if (
+      selectedSuggestionMeta[numericId] &&
+      selectedSuggestionMeta[numericId].activity === normalized.activity
+    ) {
+      explicitCategory = selectedSuggestionMeta[numericId].category;
     }
 
     var rightPanel = findRightPanel(numericId);
@@ -490,7 +553,11 @@ export function createFreeCardOwner(deps) {
     //   - 显示明确警告，并保留活动 / 理由供用户恢复。
     if (!started || !started.ok) {
       pendingAcceptId = null;
-      openFreeCardAcceptForm(numericId, { activity: normalized.activity, reason: normalized.reason });
+      openFreeCardAcceptForm(numericId, {
+        activity: normalized.activity,
+        reason: normalized.reason,
+        category: explicitCategory
+      });
       toast('无法确认计时已停止，请检查计时状态/必要时手动处理。你的活动与理由已保留。', 'err');
       return;
     }
@@ -500,8 +567,9 @@ export function createFreeCardOwner(deps) {
     refreshTimerViews();
     startInlineTimer(numericId);
 
-    // 记住本次接受时填写的活动 → 结束反馈的 **可编辑预填**。
+    // 记住本次接受时填写的活动与显式分类 → 结束反馈的可编辑预填。
     acceptedActivities[numericId] = normalized.activity;
+    acceptedCategories[numericId] = explicitCategory;
 
     // 右侧执行状态显示用户填写的活动。
     if (rightPanel) {
@@ -536,14 +604,19 @@ export function createFreeCardOwner(deps) {
           note: JSON.stringify({
             schema_version: 1,
             session_id: sessionId,
-            activity: normalized.activity
+            activity: normalized.activity,
+            category: explicitCategory
           })
         })
       });
     } catch (e) {
       await compensateFreeCardAcceptFailure(numericId, sessionId);
-      // 保留活动 / 理由输入，便于用户重试。
-      openFreeCardAcceptForm(numericId, { activity: normalized.activity, reason: normalized.reason });
+      // 保留活动 / 理由 / 分类输入，便于用户重试。
+      openFreeCardAcceptForm(numericId, {
+        activity: normalized.activity,
+        reason: normalized.reason,
+        category: explicitCategory
+      });
       toast((e.message || '接受记录保存失败') + '；已尽力结束刚创建的计时，请重试', 'err');
       pendingAcceptId = null;
       return;
@@ -679,6 +752,46 @@ export function createFreeCardOwner(deps) {
     reasonInput.style.cssText = 'width:100%;margin-bottom:6px;padding:6px;border-radius:8px;border:1px solid var(--card-border);background:rgba(0,0,0,0.25);color:var(--text-primary)';
     box.appendChild(reasonInput);
 
+    var endCategoryLabel = documentRef.createElement('label');
+    endCategoryLabel.setAttribute('for', formId + '_category');
+    endCategoryLabel.style.cssText = 'font-size:.72rem;color:var(--text-muted);display:block;margin-bottom:3px';
+    endCategoryLabel.textContent = '活动分类（可选：仅明确选择才计入学习/休息统计）';
+    box.appendChild(endCategoryLabel);
+    var priorCategory = Object.prototype.hasOwnProperty.call(acceptedCategories, numericId)
+      ? acceptedCategories[numericId]
+      : null;
+    var endCategorySelect = buildCategorySelect(formId, priorCategory);
+    box.appendChild(endCategorySelect);
+
+    // 若页面刷新后内存预填已清空，尽力从当前会话对应的 accept_task 记录恢复预填（绝不覆盖用户已输入内容）。
+    if (typeof priorActivity !== 'string' && api) {
+      try {
+        var activeSnap = timerSnapshot();
+        var activeSid = activeSnap && activeSnap.session ? activeSnap.session.id : null;
+        Promise.resolve(api('/api/task-feedback?task_id=' + numericId, { method: 'GET' })).then(function (events) {
+          if (!Array.isArray(events)) return;
+          for (var i = 0; i < events.length; i += 1) {
+            var ev = events[i];
+            if (!ev || ev.event_type !== 'accept_task' || !ev.note) continue;
+            var parsed = null;
+            try { parsed = JSON.parse(ev.note); } catch (err) { parsed = null; }
+            if (!parsed || typeof parsed !== 'object') continue;
+            if (activeSid != null && parsed.session_id != null && Number(parsed.session_id) !== Number(activeSid)) continue;
+            if (typeof parsed.activity === 'string' && parsed.activity.trim() && !activityInput.value) {
+              activityInput.value = parsed.activity.trim();
+              acceptedActivities[numericId] = parsed.activity.trim();
+            }
+            var recoveredCat = normalizeExplicitFreeCategory(parsed.category);
+            if (recoveredCat && !endCategorySelect.value) {
+              endCategorySelect.value = recoveredCat;
+              acceptedCategories[numericId] = recoveredCat;
+            }
+            break;
+          }
+        }).catch(function () {});
+      } catch (e) { /* ignore */ }
+    }
+
     var saveBtn = documentRef.createElement('button');
     saveBtn.className = 'btn pri';
     saveBtn.setAttribute('id', formId + '_save');
@@ -738,6 +851,7 @@ export function createFreeCardOwner(deps) {
     var interruptedEl = documentRef ? documentRef.getElementById(formId + '_interrupted') : null;
     var activityEl = documentRef ? documentRef.getElementById(formId + '_activity') : null;
     var reasonEl = documentRef ? documentRef.getElementById(formId + '_reason') : null;
+    var categoryEl = documentRef ? documentRef.getElementById(formId + '_category') : null;
 
     // 是否顺利 / 是否被中断：必须由用户 **明确选择**（默认两者都不选中）。
     var outcome = '';
@@ -768,8 +882,20 @@ export function createFreeCardOwner(deps) {
       toast('原因最多 200 字', 'err');
       return;
     }
+    if (/[\x00-\x1f\x7f]/.test(reason)) {
+      toast('原因包含非法字符', 'err');
+      return;
+    }
 
     var state = endState[numericId] || {};
+    var explicitCategory = null;
+    if (state.timerStopped && state.category !== undefined) {
+      explicitCategory = state.category;
+    } else if (categoryEl) {
+      explicitCategory = normalizeExplicitFreeCategory(categoryEl.value);
+    } else if (Object.prototype.hasOwnProperty.call(acceptedCategories, numericId)) {
+      explicitCategory = acceptedCategories[numericId];
+    }
     var planned = state.planned != null ? state.planned : null;
     var actual = state.actual != null ? state.actual : null;
 
@@ -795,9 +921,23 @@ export function createFreeCardOwner(deps) {
           // 运行时用 now-started + paused_seconds*1000，下限 1）。
           actual = owner.getActualMinutes();
           planned = session.planned_minutes != null ? session.planned_minutes : null;
+          state.sessionId = session.id;
           var stopResult = (outcome === 'smooth') ? 'completed' : 'abandoned';
-          // 中断：绝不记为已完成（沿用既有"提前结束"的 abandoned 语义）。
-          var stopReason = (outcome === 'smooth') ? null : 'early_finish';
+          // 中断：绝不记为已完成；把实际活动/原因/显式分类写入版本化 JSON reason，
+          // 交由 timer.complete 原子落库（timer.complete 已写唯一一条 abandon_task）。
+          var stopReason = (outcome === 'smooth')
+            ? null
+            : JSON.stringify({
+                schema_version: 1,
+                source: 'free_card_end',
+                outcome: 'interrupted',
+                interrupted: true,
+                session_id: session.id,
+                task_id: numericId,
+                activity: activity,
+                reason: reason || '被中断',
+                category: explicitCategory
+              });
           try {
             await owner.completeSession({
               sessionId: session.id,
@@ -811,25 +951,30 @@ export function createFreeCardOwner(deps) {
             return;
           }
           state.timerStopped = true;
+          state.timerAbandonRecorded = (outcome === 'interrupted');
           state.outcome = outcome;
+          state.category = explicitCategory;
           state.planned = planned;
           state.actual = actual;
           endState[numericId] = state;
-          // 计时已停 → 锁定结论（重试时结论不会与计时状态相矛盾）。
+          // 计时已停 → 锁定结论与分类（重试时不会与计时状态相矛盾）。
           if (smoothEl) smoothEl.disabled = true;
           if (interruptedEl) interruptedEl.disabled = true;
+          if (categoryEl) categoryEl.disabled = true;
           owner.stopInlineTimer();
           refreshTimerViews();
         } else {
-          // 没有进行中的计时（例如计时早已被停掉）：不重复停止，
-          // 直接进入"写反馈"阶段。
+          // 没有进行中的计时（例如计时早已被停掉）：无活动 session 兜底，
+          // 后续由单次 /api/task-feedback 记录结果。
           state.timerStopped = true;
+          state.timerAbandonRecorded = false;
           state.outcome = outcome;
+          state.category = explicitCategory;
           endState[numericId] = state;
         }
       }
 
-      // === 写既有反馈事件（复用既有 /api/task-feedback 与合法字段）======
+      // === 写既有反馈事件（中断且 timer.complete 已原子写 abandon_task 时绝不重复写）===
       var eventType;
       var completionStatus;
       var reasonCategory;
@@ -848,17 +993,27 @@ export function createFreeCardOwner(deps) {
         reasonCategory = 'external_interrupt';
         reasonDetail = reason || '被中断';
       }
-      // note：既有允许的 note 字段（自由事件的 note 语义保持自由），
-      // 用与 accept_task 一致的 schema_version 约定 + 一句可读摘要。
-      var note = JSON.stringify({
+      var notePayload = {
         schema_version: 1,
+        source: 'free_card_end',
         outcome: outcome === 'smooth' ? 'smooth' : 'interrupted',
         interrupted: outcome !== 'smooth',
+        session_id: state.sessionId != null ? state.sessionId : null,
         activity: activity,
+        category: explicitCategory,
         summary: outcomeLabel + '｜实际活动：' + activity
-      });
+      };
+      if (outcome !== 'smooth') {
+        notePayload.reason = reason || '被中断';
+      }
+      var note = JSON.stringify(notePayload);
 
-      if (!state.feedbackSaved) {
+      if (outcome === 'interrupted' && state.timerAbandonRecorded) {
+        // timer.complete(result='abandoned') 已原子写入唯一一条 abandon_task，
+        // 且已把活动/原因/显式分类持久化到 timer_sessions.reason，不再发第二条 abandon_task。
+        state.feedbackSaved = true;
+        endState[numericId] = state;
+      } else if (!state.feedbackSaved) {
         try {
           await requireApi()('/api/task-feedback', {
             method: 'POST',
@@ -900,7 +1055,14 @@ export function createFreeCardOwner(deps) {
 
       delete endState[numericId];
       delete acceptedActivities[numericId];
-      toast('已记录这次自由卡的反馈', 'suc');
+      delete acceptedCategories[numericId];
+      delete selectedSuggestionMeta[numericId];
+      toast(
+        (outcome === 'interrupted' && state.timerAbandonRecorded)
+          ? '已记录本次中断及实际活动与原因（未完成任务）'
+          : '已记录这次自由卡的反馈',
+        'suc'
+      );
       onReturnToGacha();
     } finally {
       pendingEndId = null;

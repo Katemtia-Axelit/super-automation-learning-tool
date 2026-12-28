@@ -152,34 +152,44 @@ function withDb(fn) {
  */
 function resetTasks(tasks) {
   withDb((db) => {
+    const existingTables = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all()
+        .map((row) => row.name),
+    );
     // Every table with a FK to tasks must be cleared first (behaviour events
     // from earlier scenarios reference the tasks we are replacing). Discover
     // them from the live schema instead of hard-coding a list.
-    const referencing = db.prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name<>'tasks'",
-    ).all().map((row) => row.name).filter((name) => {
+    const referencing = Array.from(existingTables).filter((name) => name !== 'tasks').filter((name) => {
       const info = db.prepare(`PRAGMA foreign_key_list("${name}")`).all();
       return info.some((fk) => fk.table === 'tasks');
     });
     for (const table of referencing) {
       db.exec(`DELETE FROM "${table}"`);
     }
+    for (const extraTable of ['gacha_records', 'task_rejection_log', 'timer_sessions', 'task_feedback_events']) {
+      if (existingTables.has(extraTable)) {
+        db.exec(`DELETE FROM "${extraTable}"`);
+      }
+    }
     db.exec('DELETE FROM tasks');
     const insert = db.prepare(
-      'INSERT INTO tasks (id,name,estimated_time,category,priority,is_unlocked,'
-      + 'completed,in_discard_pile,draw_count_today,refusal_count,'
+      'INSERT INTO tasks (id,name,estimated_time,category,task_type,priority,is_unlocked,'
+      + 'completed,completed_count,in_discard_pile,draw_count_today,refusal_count,'
       + 'next_available_at,prerequisite_ids) '
-      + 'VALUES (?,?,?,?,?,?,?,?,0,0,?,?)',
+      + 'VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?)',
     );
     for (const t of tasks) {
       insert.run(
         t.id,
         t.name,
         t.minutes === null ? null : (t.minutes === undefined ? 25 : t.minutes),
-        'daily',
-        5,
+        t.category === undefined ? 'daily' : t.category,
+        t.task_type === undefined ? 'standard' : t.task_type,
+        t.priority === undefined ? 5 : t.priority,
         t.is_unlocked === undefined ? 1 : t.is_unlocked,
         t.completed === undefined ? 0 : t.completed,
+        t.completed_count === undefined ? 0 : t.completed_count,
         t.in_discard_pile === undefined ? 0 : t.in_discard_pile,
         t.next_available_at === undefined ? null : t.next_available_at,
         '[]',
@@ -200,9 +210,25 @@ function ledgerSnapshot() {
 
 function taskRow(id) {
   return withDb((db) => db.prepare(
-    'SELECT draw_count_today, refusal_count, in_discard_pile, next_available_at '
+    'SELECT draw_count_today, refusal_count, completed, completed_count, in_discard_pile, next_available_at '
     + 'FROM tasks WHERE id=?',
   ).get(id));
+}
+
+function writeSyntheticPolicy(overrides) {
+  const policyDir = path.join(factoryHandle.tmpdir, 'root', 'data', 'agent-policy');
+  fs.mkdirSync(policyDir, { recursive: true });
+  const doc = Object.assign({
+    schema_version: 1,
+    version: '2026-10-21.1',
+    approved_by_user: true,
+    approved_at: '2026-10-21T12:00:00Z',
+    free_task_time_strategy: { options: [25, 55] },
+    free_task_activity_candidates: [
+      { activity: '策略学习阅读', category: 'study', minutes: 25 },
+    ],
+  }, overrides || {});
+  fs.writeFileSync(path.join(policyDir, 'latest.json'), JSON.stringify(doc, null, 2), 'utf8');
 }
 
 // ---------------------------------------------------------------------------
@@ -211,19 +237,7 @@ function taskRow(id) {
 
 test.beforeAll(async () => {
   factoryHandle = await startFactory();
-  // Same synthetic approved-policy unlock as factory-realpage-safe.spec.js.
-  const policyDir = path.join(factoryHandle.tmpdir, 'root', 'data', 'agent-policy');
-  fs.mkdirSync(policyDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(policyDir, 'latest.json'),
-    JSON.stringify({
-      schema_version: 1,
-      version: '2026-10-21.1',
-      approved_by_user: true,
-      approved_at: '2026-10-21T12:00:00Z',
-    }, null, 2),
-    'utf8',
-  );
+  writeSyntheticPolicy();
 });
 
 test.afterAll(async () => {
@@ -300,10 +314,12 @@ test('A) actual draw through the real button issues one card and one draw counte
 
   expect([1, 2, 3]).toContain(id);
   const after = ledgerSnapshot();
-  // The draw itself only bumps the drawn card's counter (no ledger rows).
+  // The draw records one issuance row and bumps the drawn card's counter (no rejection/feedback/refusal writes).
   expect(after.drawCounters).toBe(before.drawCounters + 1);
+  expect(after.gachaRows).toBe(before.gachaRows + 1);
   expect(after.rejectionRows).toBe(before.rejectionRows);
-  expect(after.gachaRows).toBe(before.gachaRows);
+  expect(after.feedbackRows).toBe(before.feedbackRows);
+  expect(after.refusalCounters).toBe(before.refusalCounters);
   expect(taskRow(id).draw_count_today).toBe(1);
 });
 
@@ -408,4 +424,196 @@ test('D) due discarded task is restored through the modal and can then be drawn'
   // Task 4 is the only drawable card after the restore.
   expect(id).toBe(4);
   expect(taskRow(4).draw_count_today).toBe(1);
+});
+
+test('E) visible/drawn 15/45 pool boundaries, future exclusion, and empty-pool fallback', async ({ page, context }) => {
+  const future = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
+  resetTasks([
+    { id: 1, name: 'bound-14', minutes: 14 },
+    { id: 2, name: 'bound-15', minutes: 15 },
+    { id: 3, name: 'bound-44', minutes: 44 },
+    { id: 4, name: 'bound-45', minutes: 45 },
+    { id: 5, name: 'future-5', minutes: 5, next_available_at: future },
+  ]);
+  const baseUrl = await openGacha(page, context);
+
+  const detail = await page.evaluate(async () => {
+    const r = await fetch('/api/gacha/pools/detail');
+    return r.json();
+  });
+  expect(detail.fragment.tasks.map((t) => t.id)).toEqual([1]);
+  expect(detail.tomato.tasks.map((t) => t.id).sort((a, b) => a - b)).toEqual([2, 3]);
+  expect(detail.deep.tasks.map((t) => t.id)).toEqual([4]);
+
+  // Empty fragment pool falls back to eligible 60-min card, never future 5-min card.
+  resetTasks([
+    { id: 5, name: 'future-5', minutes: 5, next_available_at: future },
+    { id: 6, name: 'fallback-60', minutes: 60 },
+  ]);
+  const { id } = await drawOnce(page, baseUrl);
+  expect(id).toBe(6);
+});
+
+test('F) micro and goal card accept, timer completion, feedback, and care modal', async ({ page, context }) => {
+  resetTasks([
+    { id: 7, name: 'micro-task', minutes: 10, task_type: 'micro', category: 'study' },
+  ]);
+  const baseUrl = await openGacha(page, context);
+
+  const { id, card } = await drawOnce(page, baseUrl);
+  expect(id).toBe(7);
+  expect(await card.getAttribute('data-card-type')).toBe('micro');
+
+  const timerStart = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/timer/start' && r.request().method() === 'POST',
+  );
+  await card.locator('button[onclick^="startTask"]').click();
+  expect((await timerStart).status()).toBe(200);
+  await expect(card.locator('button[onclick^="confirmComplete"]')).toBeVisible();
+
+  const completeReq = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/tasks/7/complete' && r.request().method() === 'POST',
+  );
+  await card.locator('button[onclick^="confirmComplete"]').click();
+  expect((await completeReq).status()).toBe(200);
+  await expect(page.locator('#feedbackModal')).toBeVisible({ timeout: 10000 });
+  await page.click('#feedbackSubmitBtn');
+  await expect(page.locator('#careModal')).toBeVisible({ timeout: 10000 });
+  await page.click('#careRestBtn');
+
+  const row = taskRow(7);
+  expect(row.completed).toBe(1);
+  expect(row.in_discard_pile).toBe(1);
+
+  // Verify goal card type renders cleanly too.
+  resetTasks([
+    { id: 8, name: 'goal-task', minutes: 12, task_type: 'goal', category: 'work' },
+  ]);
+  const goalDraw = await drawOnce(page, baseUrl);
+  expect(goalDraw.id).toBe(8);
+  expect(await goalDraw.card.getAttribute('data-card-type')).toBe('goal');
+});
+
+test('G) free card explicit study/entertainment categories, interruption persistence across reload, no duplicate abandon_task, and separate stats', async ({ page, context }) => {
+  writeSyntheticPolicy();
+  resetTasks([
+    { id: 9, name: 'free-main-loop', minutes: 10, task_type: 'free', category: 'other' },
+  ]);
+  const baseUrl = await openGacha(page, context);
+
+  // 1. Draw free card: verify policy dispatchability & updated copy
+  const drawRespPromise = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/gacha/draw' && r.request().method() === 'POST',
+  );
+  await page.click('#gachaBtn');
+  const drawResp = await drawRespPromise;
+  expect(drawResp.status()).toBe(200);
+  const drawnJson = await drawResp.json();
+  expect(drawnJson.task.free_card_dispatchable).toBe(true);
+  expect([25, 55]).toContain(drawnJson.task.effective_minutes);
+
+  const card = page.locator('#gachaResult .drawn-card');
+  await expect(card).toHaveCount(1);
+  expect(await card.getAttribute('data-card-type')).toBe('free');
+  expect(await card.textContent()).not.toContain('即将上线');
+
+  // 2. Open accept form -> "帮我选" -> explicit category populated without auto-starting
+  await card.locator('button[onclick^="startTask"]').click();
+  await expect(page.locator('#freeCardAcceptForm_9_activity')).toBeVisible();
+  const suggestResp = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/gacha/free-card/suggestion' && r.request().method() === 'GET',
+  );
+  await page.click('#freeCardAcceptForm_9_suggest');
+  expect((await suggestResp).status()).toBe(200);
+  await expect(page.locator('#freeCardAcceptForm_9_activity')).toHaveValue('策略学习阅读');
+  await expect(page.locator('#freeCardAcceptForm_9_category')).toHaveValue('study');
+
+  // Switch to explicit entertainment + custom activity and start timer
+  await page.fill('#freeCardAcceptForm_9_activity', '看一集纪录片');
+  await page.selectOption('#freeCardAcceptForm_9_category', 'entertainment');
+  const acceptStart = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/timer/start' && r.request().method() === 'POST',
+  );
+  const acceptEvt = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/task-feedback' && r.request().method() === 'POST',
+  );
+  await card.locator('.free-card-accept-form button.pri').click();
+  expect((await acceptStart).status()).toBe(200);
+  expect((await acceptEvt).status()).toBe(201);
+
+  // 3. Reload while running -> recover dock -> open end form -> interrupt with reason -> verify NO duplicate abandon_task & NO completion
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#gachaBtn')).toBeEnabled({ timeout: 15000 });
+  await expect(page.locator('#timerDockActive')).toBeVisible({ timeout: 15000 });
+  await page.click('#timerDockStopBtn');
+  await expect(page.locator('#freeCardEndForm_9_interrupted')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('#freeCardEndForm_9_activity')).toHaveValue('看一集纪录片');
+  await expect(page.locator('#freeCardEndForm_9_category')).toHaveValue('entertainment');
+  await page.fill('#freeCardEndForm_9_reason', '临时快递');
+  await page.locator('label[for="freeCardEndForm_9_interrupted"]').click();
+
+  let extraFeedbackPosts = 0;
+  const onReq = (req) => {
+    if (req.url() === baseUrl + '/api/task-feedback' && req.method() === 'POST') {
+      extraFeedbackPosts += 1;
+    }
+  };
+  page.on('request', onReq);
+  const timerComplete = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/timer/complete' && r.request().method() === 'POST',
+  );
+  await page.click('#freeCardEndForm_9_save');
+  expect((await timerComplete).status()).toBe(200);
+  await page.waitForTimeout(500);
+  page.off('request', onReq);
+  expect(extraFeedbackPosts).toBe(0);
+
+  // Reload again and verify persisted DB state + separated stats display
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#gachaBtn')).toBeEnabled({ timeout: 15000 });
+  await expect(page.locator('#statOutcomeEntertainment')).toContainText('0完成/1中断', { timeout: 10000 });
+  await expect(page.locator('#statOutcomeStudy')).toContainText('0完成/0中断');
+
+  const afterInterruptDb = withDb((db) => ({
+    abandonCount: db.prepare("SELECT COUNT(*) AS n FROM task_feedback_events WHERE task_id=9 AND event_type='abandon_task'").get().n,
+    sessionRow: db.prepare('SELECT status, result, reason FROM timer_sessions ORDER BY id DESC LIMIT 1').get(),
+  }));
+  expect(afterInterruptDb.abandonCount).toBe(1);
+  expect(afterInterruptDb.sessionRow.status).toBe('ended');
+  expect(afterInterruptDb.sessionRow.result).toBe('abandoned');
+  const parsedReason = JSON.parse(afterInterruptDb.sessionRow.reason);
+  expect(parsedReason.activity).toBe('看一集纪录片');
+  expect(parsedReason.reason).toBe('临时快递');
+  expect(parsedReason.category).toBe('entertainment');
+  const rowAfterInterrupt = taskRow(9);
+  expect(rowAfterInterrupt.completed).toBe(0);
+  expect(rowAfterInterrupt.in_discard_pile).toBe(0);
+  expect(rowAfterInterrupt.completed_count).toBe(0);
+
+  // 4. Redraw same free card (not discarded/completed), accept & finish smoothly with explicit study category
+  const redraw = await drawOnce(page, baseUrl);
+  expect(redraw.id).toBe(9);
+  await redraw.card.locator('button[onclick^="startTask"]').click();
+  await page.fill('#freeCardAcceptForm_9_activity', '高数习题');
+  await page.selectOption('#freeCardAcceptForm_9_category', 'study');
+  const start2 = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/timer/start' && r.request().method() === 'POST',
+  );
+  await redraw.card.locator('.free-card-accept-form button.pri').click();
+  expect((await start2).status()).toBe(200);
+
+  await redraw.card.locator('button[onclick^="openFreeCardEndForm"]').click();
+  await page.locator('label[for="freeCardEndForm_9_smooth"]').click();
+  const smoothComplete = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/tasks/9/complete' && r.request().method() === 'POST',
+  );
+  await page.click('#freeCardEndForm_9_save');
+  expect((await smoothComplete).status()).toBe(200);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#statOutcomeStudy')).toContainText('1完成/0中断', { timeout: 10000 });
+  await expect(page.locator('#statOutcomeEntertainment')).toContainText('0完成/1中断');
+  const rowAfterSmooth = taskRow(9);
+  expect(rowAfterSmooth.completed).toBe(1);
+  expect(rowAfterSmooth.in_discard_pile).toBe(1);
 });

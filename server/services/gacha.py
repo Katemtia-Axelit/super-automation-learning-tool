@@ -431,12 +431,13 @@ def care_draw_task(
 
 
 def get_statistics(conn) -> Dict[str, Any]:
-    """统计抽卡与拒绝数据：发行行与拒绝日志严格分离。"""
+    """统计抽卡与拒绝数据：发行行与拒绝日志严格分离，并附加显式分类结果统计。"""
     total = gacha_repo.count_issuance_draws(conn)
     accepted = gacha_repo.count_accepted_issuance(conn)
     by_pool = gacha_repo.count_issuance_by_pool(conn)
     rejections = gacha_repo.count_rejections(conn)
     reasons = gacha_repo.count_rejection_reasons_recent(conn, days=30)
+    outcome_stats = gacha_repo.aggregate_outcome_categories(conn)
     return {
         "total_draws": total,
         "accepted": accepted,
@@ -444,6 +445,7 @@ def get_statistics(conn) -> Dict[str, Any]:
         "acceptance_rate": round(accepted / total * 100, 1) if total else 0,
         "by_pool": by_pool,
         "reject_reasons": reasons,
+        "outcome_stats": outcome_stats,
     }
 
 
@@ -470,9 +472,17 @@ def replace_task(
         ):
             return None, "Invalid replaced_task_ids", 400
 
+    if "hide_today" in data and type(data["hide_today"]) is not bool:
+        return None, "Invalid hide_today", 400
+    if (
+        "allow_repeat_replaced" in data
+        and type(data["allow_repeat_replaced"]) is not bool
+    ):
+        return None, "Invalid allow_repeat_replaced", 400
+
     energy = data.get("energy", "medium")
-    hide_today = data.get("hide_today") is True
-    allow_repeat = bool(data.get("allow_repeat_replaced", False))
+    hide_today = data.get("hide_today", False)
+    allow_repeat = data.get("allow_repeat_replaced", False)
 
     tasks = _available_tasks(conn)
     excluded_ids = {task_id}

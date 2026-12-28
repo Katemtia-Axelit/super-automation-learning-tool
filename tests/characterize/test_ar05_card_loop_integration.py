@@ -609,6 +609,305 @@ class Ar05IsolationAndTransactionTests(_CardLoopIntegrationBase):
                 conn_a.close()
                 conn_b.close()
 
+    def test_replace_strict_bool_and_timer_abandon_rollback_fail_closed(self):
+        root, port, db = self._new_sandbox()
+        with sandbox_env.server(root, "factory", port) as base:
+            _, t1 = self._req(
+                base,
+                "POST",
+                "/api/tasks",
+                {"name": "Rollback-T1", "category": "study", "task_type": "standard", "estimated_time": 10},
+            )
+            _, t2 = self._req(
+                base,
+                "POST",
+                "/api/tasks",
+                {"name": "Rollback-T2", "category": "study", "task_type": "standard", "estimated_time": 10},
+            )
+            for bad_field in (
+                {"hide_today": 0},
+                {"hide_today": "true"},
+                {"hide_today": None},
+                {"allow_repeat_replaced": 1},
+                {"allow_repeat_replaced": "false"},
+                {"allow_repeat_replaced": None},
+            ):
+                payload = {"task_id": t1["id"], "pool": "fragment", "reason": "other"}
+                payload.update(bad_field)
+                status, err = self._req(base, "POST", "/api/gacha/replace", payload)
+                self.assertEqual(400, status, (bad_field, err))
+
+            ab_status, _ = self._req(
+                base,
+                "POST",
+                "/api/timer/complete",
+                {"session_id": 999999, "actual_minutes": 1, "result": "abandoned", "reason": "bad"},
+            )
+            self.assertEqual(404, ab_status)
+
+            conn = sqlite3.connect(str(db))
+            try:
+                self.assertEqual(0, conn.execute("SELECT COUNT(*) FROM task_rejection_log").fetchone()[0])
+                self.assertEqual(0, conn.execute("SELECT COUNT(*) FROM gacha_records").fetchone()[0])
+                self.assertEqual(0, conn.execute("SELECT COUNT(*) FROM task_feedback_events").fetchone()[0])
+                self.assertEqual(0, conn.execute("SELECT in_discard_pile FROM tasks WHERE id=?", (t1["id"],)).fetchone()[0])
+                self.assertEqual(0, conn.execute("SELECT draw_count_today FROM tasks WHERE id=?", (t2["id"],)).fetchone()[0])
+            finally:
+                conn.close()
+
+
+class _FreePolicyAndStatsMixin:
+    """Shared Factory/Legacy verification of policy enrichment, interruption persistence, and explicit stats."""
+
+    def _run_free_policy_outcomes_and_stats(self, mode: str) -> None:
+        # 1. Fail-closed on draw / care-draw / replace when policy is absent
+        root_np, port_np, _ = self._new_sandbox(with_policy=False)
+        with sandbox_env.server(root_np, mode, port_np) as base_np:
+            _, f_np = self._req(
+                base_np,
+                "POST",
+                "/api/tasks",
+                {"name": "NP-Free", "category": "other", "task_type": "free", "estimated_time": 10},
+            )
+            _, s_np = self._req(
+                base_np,
+                "POST",
+                "/api/tasks",
+                {"name": "NP-Std", "category": "study", "task_type": "standard", "estimated_time": 10, "tags": ["np-free-src"]},
+            )
+            # Filter to free card via tag
+            free_id_np = f_np["id"]
+            self._req(base_np, "PUT", f"/api/tasks/{free_id_np}", {"tags": ["np-free-only"]})
+
+            st, d_res = self._req(base_np, "POST", "/api/gacha/draw", {"pool": "fragment", "preferred_tag": "np-free-only"})
+            self.assertEqual(200, st, d_res)
+            self.assertFalse(d_res["task"]["free_card_dispatchable"])
+            self.assertIsNone(d_res["task"]["effective_minutes"])
+
+            st, c_res = self._req(base_np, "POST", "/api/gacha/care-draw", {"pool": "fragment", "preferred_tag": "np-free-only"})
+            self.assertEqual(200, st, c_res)
+            self.assertFalse(c_res["task"]["free_card_dispatchable"])
+            self.assertIsNone(c_res["task"]["effective_minutes"])
+
+            st, r_res = self._req(
+                base_np,
+                "POST",
+                "/api/gacha/replace",
+                {"task_id": s_np["id"], "reason": "other", "pool": "fragment", "preferred_tag": "np-free-only"},
+            )
+            self.assertEqual(200, st, r_res)
+            self.assertFalse(r_res["task"]["free_card_dispatchable"])
+            self.assertIsNone(r_res["task"]["effective_minutes"])
+
+        # 2. Approved policy + explicit study vs entertainment + interrupted persistence + retries + legacy malformed isolation
+        root, port, db = self._new_sandbox(with_policy=True)
+        with sandbox_env.server(root, mode, port) as base:
+            _, f1_res = self._req(
+                base,
+                "POST",
+                "/api/tasks",
+                {"name": "P-Free-1", "category": "other", "task_type": "free", "estimated_time": 10, "tags": ["p-free"]},
+            )
+            _, f2_res = self._req(
+                base,
+                "POST",
+                "/api/tasks",
+                {"name": "P-Free-2", "category": "other", "task_type": "free", "estimated_time": 10, "tags": ["p-free-2"]},
+            )
+            _, std_work = self._req(
+                base,
+                "POST",
+                "/api/tasks",
+                {"name": "Std-Work", "category": "work", "task_type": "standard", "estimated_time": 10},
+            )
+            f1_id, f2_id, work_id = f1_res["id"], f2_res["id"], std_work["id"]
+
+            # draw / care-draw / replace all resolve free_card_dispatchable=True & effective_minutes in (25, 55)
+            st, d_ok = self._req(base, "POST", "/api/gacha/draw", {"pool": "fragment", "preferred_tag": "p-free"})
+            self.assertEqual(200, st, d_ok)
+            self.assertTrue(d_ok["task"]["free_card_dispatchable"])
+            self.assertIn(d_ok["task"]["effective_minutes"], (25, 55))
+
+            st, c_ok = self._req(base, "POST", "/api/gacha/care-draw", {"pool": "fragment", "preferred_tag": "p-free"})
+            self.assertEqual(200, st, c_ok)
+            self.assertTrue(c_ok["task"]["free_card_dispatchable"])
+            self.assertIn(c_ok["task"]["effective_minutes"], (25, 55))
+
+            st, r_ok = self._req(
+                base,
+                "POST",
+                "/api/gacha/replace",
+                {"task_id": work_id, "reason": "low_energy", "pool": "fragment", "preferred_tag": "p-free"},
+            )
+            self.assertEqual(200, st, r_ok)
+            self.assertTrue(r_ok["task"]["free_card_dispatchable"])
+            self.assertIn(r_ok["task"]["effective_minutes"], (25, 55))
+
+            # Interrupted entertainment free card: versioned JSON in timer complete reason, retry idempotent
+            st, s1 = self._req(base, "POST", "/api/timer/start", {"task_id": f1_id, "planned_minutes": 25})
+            self.assertEqual(200, st, s1)
+            sid1 = s1["session_id"]
+            self._req(
+                base,
+                "POST",
+                "/api/task-feedback",
+                {
+                    "task_id": f1_id,
+                    "event_type": "accept_task",
+                    "planned_minutes": 25,
+                    "completion_status": "accepted",
+                    "reason_category": "other",
+                    "note": json.dumps({"schema_version": 1, "session_id": sid1, "activity": "看纪录片", "category": "entertainment"}),
+                },
+            )
+            interrupted_reason = json.dumps(
+                {
+                    "schema_version": 1,
+                    "source": "free_card_end",
+                    "outcome": "interrupted",
+                    "interrupted": True,
+                    "session_id": sid1,
+                    "task_id": f1_id,
+                    "activity": "看纪录片",
+                    "reason": "快递敲门",
+                    "category": "entertainment",
+                },
+                ensure_ascii=False,
+            )
+            st, ab1 = self._req(
+                base,
+                "POST",
+                "/api/timer/complete",
+                {"session_id": sid1, "actual_minutes": 4, "result": "abandoned", "reason": interrupted_reason},
+            )
+            self.assertEqual(200, st, ab1)
+            # Retry complete on ended session -> 404, no duplicate abandon_task
+            st_retry, _ = self._req(
+                base,
+                "POST",
+                "/api/timer/complete",
+                {"session_id": sid1, "actual_minutes": 4, "result": "abandoned", "reason": interrupted_reason},
+            )
+            self.assertEqual(404, st_retry)
+
+            # Free card must NOT be completed or discarded
+            _, f1_view = self._req(base, "GET", f"/api/tasks/{f1_id}")
+            self.assertEqual(0, f1_view["completed"])
+            self.assertEqual(0, f1_view["in_discard_pile"])
+
+            # Smooth study free card
+            st, s2 = self._req(base, "POST", "/api/timer/start", {"task_id": f2_id, "planned_minutes": 55})
+            self.assertEqual(200, st, s2)
+            sid2 = s2["session_id"]
+            self.assertEqual(
+                200,
+                self._req(
+                    base,
+                    "POST",
+                    "/api/timer/complete",
+                    {"session_id": sid2, "actual_minutes": 40, "result": "completed"},
+                )[0],
+            )
+            self.assertEqual(
+                201,
+                self._req(
+                    base,
+                    "POST",
+                    "/api/task-feedback",
+                    {
+                        "task_id": f2_id,
+                        "event_type": "finish_early",
+                        "planned_minutes": 55,
+                        "actual_minutes": 40,
+                        "completion_status": "completed",
+                        "reason_category": "other",
+                        "note": json.dumps(
+                            {
+                                "schema_version": 1,
+                                "source": "free_card_end",
+                                "outcome": "smooth",
+                                "interrupted": False,
+                                "session_id": sid2,
+                                "activity": "精读论文",
+                                "category": "study",
+                            },
+                            ensure_ascii=False,
+                        ),
+                    },
+                )[0],
+            )
+            self.assertEqual(200, self._req(base, "POST", f"/api/tasks/{f2_id}/complete", {})[0])
+            self.assertEqual(200, self._req(base, "POST", f"/api/tasks/{f2_id}/move-to-discard", {})[0])
+
+            # Non-study standard card completion + malformed/untrusted legacy feedback rows
+            conn = sqlite3.connect(str(db))
+            try:
+                conn.execute(
+                    "INSERT INTO task_feedback_events "
+                    "(task_id, event_type, completion_status, reason_category, note) VALUES (?, ?, ?, ?, ?)",
+                    (work_id, "finish_on_time", "completed", "other", None),
+                )
+                conn.execute(
+                    "INSERT INTO task_feedback_events "
+                    "(task_id, event_type, completion_status, reason_category, note) VALUES (?, ?, ?, ?, ?)",
+                    (work_id, "finish_on_time", "completed", "other", "{malformed-json"),
+                )
+                conn.execute(
+                    "INSERT INTO task_feedback_events "
+                    "(task_id, event_type, completion_status, reason_category, note) VALUES (?, ?, ?, ?, ?)",
+                    (work_id, "finish_early", "completed", "other", json.dumps({"schema_version": 1, "source": "forged", "category": "study"})),
+                )
+                conn.execute(
+                    "INSERT INTO task_feedback_events "
+                    "(task_id, event_type, completion_status, reason_category, note) VALUES (?, ?, ?, ?, ?)",
+                    (work_id, "abandon_task", "abandoned", "other", json.dumps({"schema_version": 1, "source": "free_card_end", "category": "gaming"})),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            st, stats = self._req(base, "GET", "/api/gacha/statistics")
+            self.assertEqual(200, st, stats)
+            # Existing issuance/rejection keys remain intact (2 issuances from draw+care-draw, 1 rejection from replace)
+            self.assertEqual(2, stats["total_draws"], stats)
+            self.assertEqual(2, stats["accepted"], stats)
+            self.assertEqual(1, stats["rejections"], stats)
+            self.assertEqual(100.0, stats["acceptance_rate"], stats)
+
+            outcomes = stats["outcome_stats"]
+            self.assertEqual({"completed": 1, "interrupted": 0, "total": 1}, outcomes["study"], stats)
+            self.assertEqual({"completed": 0, "interrupted": 1, "total": 1}, outcomes["entertainment"], stats)
+            self.assertEqual({"completed": 3, "interrupted": 1, "total": 4}, outcomes["unclassified"], stats)
+
+            conn = sqlite3.connect(str(db))
+            try:
+                abandon_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM task_feedback_events WHERE task_id=? AND event_type='abandon_task'",
+                    (f1_id,),
+                ).fetchone()[0]
+                self.assertEqual(1, abandon_cnt)
+                stored_reason = conn.execute(
+                    "SELECT result, reason FROM timer_sessions WHERE id=?",
+                    (sid1,),
+                ).fetchone()
+                self.assertEqual("abandoned", stored_reason[0])
+                parsed_reason = json.loads(stored_reason[1])
+                self.assertEqual("看纪录片", parsed_reason["activity"])
+                self.assertEqual("快递敲门", parsed_reason["reason"])
+                self.assertEqual("entertainment", parsed_reason["category"])
+            finally:
+                conn.close()
+
+
+class Ar05FactoryPolicyAndStatsTests(_FreePolicyAndStatsMixin, _CardLoopIntegrationBase):
+    def test_factory_free_policy_outcomes_and_stats(self):
+        self._run_free_policy_outcomes_and_stats("factory")
+
+
+class Ar05LegacyPolicyAndStatsTests(_FreePolicyAndStatsMixin, _CardLoopIntegrationBase):
+    def test_legacy_free_policy_outcomes_and_stats(self):
+        self._run_free_policy_outcomes_and_stats("legacy")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,44 @@ gacha_bp = Blueprint("gacha", __name__, url_prefix="/api")
 _filter_pool = gacha_service.filter_pool
 
 
+def _enrich_free_card_payload(payload):
+    """为自由卡响应注入来自已批准策略的 ``free_card_dispatchable`` 与 ``effective_minutes``。
+
+    策略缺失、未批准或非法时一律 fail closed（``False`` / ``None``），绝不回落默认值。
+    """
+    if not isinstance(payload, dict):
+        return payload
+    task = payload.get("task")
+    if not isinstance(task, dict) or task.get("task_type") != "free":
+        return payload
+
+    from server.services import free_card_policy, free_card_suggest
+
+    dispatchable = False
+    effective_minutes = None
+    try:
+        policy_dir = free_card_suggest.resolve_policy_dir(
+            project_root=current_app.config.get("_project_root"),
+            override=current_app.config.get("_agent_policy_dir"),
+        )
+        policy = free_card_policy.read_free_card_policy(policy_dir)
+        if policy.get("ok"):
+            selected_minutes = free_card_policy.select_free_card_minutes(policy)
+            if (
+                type(selected_minutes) is int
+                and selected_minutes in free_card_policy.FREE_CARD_MINUTES_OPTIONS
+            ):
+                dispatchable = True
+                effective_minutes = selected_minutes
+    except Exception:
+        dispatchable = False
+        effective_minutes = None
+
+    task["free_card_dispatchable"] = dispatchable
+    task["effective_minutes"] = effective_minutes
+    return payload
+
+
 @gacha_bp.route("/gacha/pools", methods=["GET"])
 def list_pools():
     return jsonify(gacha_service.list_pools())
@@ -41,7 +79,7 @@ def draw():
     payload, error, status = gacha_service.draw_task_action(request.json or {})
     if error is not None:
         return jsonify({"error": error}), status
-    return jsonify(payload)
+    return jsonify(_enrich_free_card_payload(payload))
 
 
 @gacha_bp.route("/gacha/care-draw", methods=["POST"])
@@ -51,7 +89,7 @@ def care_draw():
     )
     if error is not None:
         return jsonify({"error": error}), status
-    return jsonify(payload)
+    return jsonify(_enrich_free_card_payload(payload))
 
 
 @gacha_bp.route("/gacha/statistics", methods=["GET"])
@@ -66,7 +104,7 @@ def gacha_replace():
     )
     if error is not None:
         return jsonify({"error": error}), status
-    return jsonify(payload)
+    return jsonify(_enrich_free_card_payload(payload))
 
 
 @gacha_bp.route("/gacha/free-card/suggestion", methods=["GET"])

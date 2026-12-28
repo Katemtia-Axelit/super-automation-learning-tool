@@ -2952,17 +2952,45 @@ class FreeCardChainContractTests(unittest.TestCase):
         )
 
     def test_b6_interrupted_outcome_is_never_recorded_as_completed(self):
-        """B-6③：中断 → ``abandoned``（绝不记为 ``completed``）。"""
+        """B-6③：中断 → ``abandoned`` + 版本化 JSON reason（绝不记为 ``completed`` 或重复写反馈）。"""
         body = self._body("submitFreeCardEnd")
         self.assertIn(
             "(outcome === 'smooth') ? 'completed' : 'abandoned'",
             body,
             "结束结果必须跟随用户选择：顺利 → completed，其余 → abandoned",
         )
+        # 中断理由必须是版本化 JSON（交由 timer.complete 原子落库），含全部必需字段。
+        for expected in (
+            "schema_version: 1",
+            "source: 'free_card_end'",
+            "outcome: 'interrupted'",
+            "interrupted: true",
+            "session_id: session.id",
+            "task_id: numericId",
+            "activity: activity",
+            "reason: reason || '被中断'",
+            "category: explicitCategory",
+        ):
+            self.assertIn(
+                expected,
+                body,
+                f"中断的 structured stopReason 必须包含：{expected}",
+            )
+        # timer.complete(result='abandoned') 已原子写唯一 abandon_task，不得再发第二条。
         self.assertIn(
-            "(outcome === 'smooth') ? null : 'early_finish'",
+            "state.timerAbandonRecorded = (outcome === 'interrupted');",
             body,
-            "中断必须带 early_finish 理由",
+            "必须标记 timer.complete 已原子记录 abandon_task",
+        )
+        self.assertIn(
+            "if (outcome === 'interrupted' && state.timerAbandonRecorded)",
+            body,
+            "timer 已写入 abandon_task 时必须跳过重复的 /api/task-feedback 调用",
+        )
+        self.assertNotIn(
+            "'early_finish'",
+            body,
+            "自由卡中断已改用版本化 JSON reason，不得退回裸 early_finish 字符串",
         )
 
     def test_b6_timer_lifecycle_requests_stay_inside_the_owner(self):
