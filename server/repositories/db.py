@@ -67,19 +67,20 @@ __all__ = [
 
 
 def resolve_db_path(db_path: Optional[str] = None) -> str:
-    """解析本次操作应当使用的 DB 绝对路径。
+    """解析本次操作应当使用的 DB 路径。
 
     优先级：
 
-    1. 显式传入的 ``db_path``；
+    1. 显式传入的非空 ``db_path``（空串、纯空白、非字符串或含 NUL 一律抛 ``ValueError``）；
     2. 当前 Flask app 上下文的 ``extensions["sal"]["db_path"]`` /
-       ``config["_db_path"]``；
-    3. 最近一次初始化的 app（请求期之外的兼容兜底）。
+       ``config["_db_path"]``（缺失或未绑定时 fail closed 抛 ``RuntimeError``）。
 
-    绝不回落到项目相对路径 —— 那会在 CWD 不正确时静默连到 **别的** 数据库。
+    绝不回落到进程全局或 CWD 相对路径。
     """
-    if db_path:
-        return str(db_path)
+    if db_path is not None:
+        if not isinstance(db_path, str) or not db_path.strip() or "\0" in db_path:
+            raise ValueError("db_path must be a non-empty string")
+        return db_path
     return get_db_path()
 
 

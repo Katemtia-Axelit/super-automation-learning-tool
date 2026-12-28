@@ -11,6 +11,7 @@
 - Phase 1 不引入 ORM / connection pool
 """
 
+import os
 import sqlite3
 
 from server.extensions import (
@@ -24,20 +25,44 @@ __all__ = [
 ]
 
 
+def _resolve_startup_db_path(config) -> str:
+    """Resolve startup DB path from config; fail closed on missing or relative-without-root."""
+    if not isinstance(config, dict):
+        raise ValueError("config must be a mapping")
+    if "_db_path" in config:
+        raw = config.get("_db_path")
+        if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
+            raise ValueError("config['_db_path'] must be a non-empty string")
+        if os.path.isabs(raw):
+            return raw
+        project_root = config.get("_project_root")
+        if not isinstance(project_root, str) or not project_root.strip():
+            raise ValueError("Relative _db_path requires _project_root")
+        return os.path.abspath(os.path.join(project_root, raw))
+
+    db_cfg = config.get("database")
+    raw = db_cfg.get("task_db_path") if isinstance(db_cfg, dict) else None
+    if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
+        raise ValueError("Missing or invalid database.task_db_path")
+    if os.path.isabs(raw):
+        return raw
+    project_root = config.get("_project_root")
+    if not isinstance(project_root, str) or not project_root.strip():
+        raise ValueError("Relative database.task_db_path requires _project_root")
+    return os.path.abspath(os.path.join(project_root, raw))
+
+
 def get_db_connection(config):
     """Open a new sqlite3 connection with row dict factory + busy timeout.
 
     `config` is the dict returned by `load_config()`.
     Caller is responsible for closing the connection.
 
-    Note: this is used by `create_app()` for one-shot schema bootstrapping
-    (configure_sqlite + ensure_all). For per-request connections inside
-    blueprints, use `make_request_conn()` instead — it adds foreign_keys=ON
-    and centralizes WAL/busy_timeout settings.
+    Note: this is used by `create_app()` and startup migrations for one-shot
+    schema bootstrapping (configure_sqlite + ensure_all). For per-request
+    connections inside services/repositories, use `make_request_conn()` instead.
     """
-    db_path = config.get("_db_path") or config.get("database", {}).get(
-        "task_db_path", "data/task_publisher.db"
-    )
+    db_path = _resolve_startup_db_path(config)
     conn = sqlite3.connect(db_path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
     conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
     conn.row_factory = sqlite3.Row

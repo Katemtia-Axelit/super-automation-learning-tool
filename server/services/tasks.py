@@ -153,23 +153,46 @@ def validate_task_type(value: Any) -> Tuple[bool, str]:
 # 读取
 # ---------------------------------------------------------------------------
 
+def _normalize_task_row(task: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize ``prerequisite_ids`` JSON string to a Python list."""
+    prereq = task.get("prerequisite_ids")
+    if isinstance(prereq, str):
+        try:
+            parsed = json.loads(prereq)
+            task["prerequisite_ids"] = parsed if isinstance(parsed, list) else []
+        except (TypeError, ValueError):
+            task["prerequisite_ids"] = []
+    elif prereq is None:
+        task["prerequisite_ids"] = []
+    return task
+
+
 def list_tasks(
     conn,
     *,
     include_completed: bool = False,
     unlocked_only: bool = False,
 ) -> List[Dict[str, Any]]:
-    """列出任务（HTTP 层已把 query 参数解析成 bool）。"""
-    return task_repo.list_tasks(
-        conn,
-        include_completed=include_completed,
-        unlocked_only=unlocked_only,
-    )
+    """列出任务（HTTP 层已把 query 参数解析成 bool；非 HTTP 调用默认 False）。"""
+    tasks = [
+        _normalize_task_row(row)
+        for row in task_repo.list_tasks(
+            conn,
+            include_completed=include_completed,
+            unlocked_only=unlocked_only,
+        )
+    ]
+    return list(tags_service.attach_task_tags(conn, tasks))
 
 
 def get_task(conn, task_id: int) -> Optional[Dict[str, Any]]:
     """按 id 取单个任务；不存在返回 ``None``。"""
-    return task_repo.get_task(conn, task_id)
+    task = task_repo.get_task(conn, task_id)
+    if task is None:
+        return None
+    _normalize_task_row(task)
+    tags_service.attach_task_tags(conn, [task])
+    return task
 
 
 def get_dependents(conn, task_id: int) -> Optional[List[Dict[str, Any]]]:
@@ -239,6 +262,9 @@ def create_task(conn, data: Dict[str, Any]) -> Tuple[Optional[int], Optional[str
         linked_note_path=data.get("linked_note_path"),
         now=now,
     )
+    task_repo.sync_dependency_edges(conn, task_id, prereq_ids)
+    if "tags" in data:
+        tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
     return task_id, None
 
 
@@ -303,19 +329,27 @@ def update_task(
     fields: Dict[str, Any] = {}
     for column in UPDATABLE_FIELDS:
         if column in data:
-            fields[column] = data[column]
+            fields[column] = (
+                int(bool(data[column])) if column == "is_daily" else data[column]
+            )
     if new_task_type is not None:
         fields["task_type"] = new_task_type
     if new_prereqs is not None:
         fields["prerequisite_ids"] = json.dumps(new_prereqs)
         fields["is_unlocked"] = is_unlocked
 
-    if not fields:
+    has_tags = "tags" in data
+    if not fields and not has_tags:
         return "no_fields", None
 
-    task_repo.update_task_fields(conn, task_id, fields)
+    if fields:
+        task_repo.update_task_fields(conn, task_id, fields)
+    else:
+        task_repo.touch_updated_at(conn, task_id)
     if new_prereqs is not None:
         task_repo.sync_dependency_edges(conn, task_id, new_prereqs)
+    if has_tags:
+        tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
     return "updated", None
 
 
@@ -418,13 +452,10 @@ def build_dependency_graph(conn) -> Dict[str, Any]:
     与 legacy 的 ``api_get_dependencies`` 逐条等价：单行解析失败时 **跳过**
     该行的边（不中断整体）。
     """
-    rows = conn.execute(
-        "SELECT id, name, prerequisite_ids, is_unlocked, completed FROM tasks"
-    ).fetchall()
+    rows = task_repo.list_dependency_graph_rows(conn)
     nodes: List[Dict[str, Any]] = []
     edges: List[Dict[str, Any]] = []
-    for row in rows:
-        task = dict(row)
+    for task in rows:
         nodes.append(
             {
                 "id": task["id"],
@@ -490,23 +521,17 @@ def get_dependents_action(task_id: int) -> Optional[List[Dict[str, Any]]]:
 def create_task_action(
     data: Dict[str, Any],
 ) -> Tuple[Optional[int], Optional[str]]:
-    """创建任务（自持事务，标签与任务同一事务写入）。"""
+    """创建任务（自持事务，任务/依赖边/标签同一事务写入）。"""
     with service_transaction() as conn:
-        task_id, error = create_task(conn, data)
-        if error is None and task_id is not None and "tags" in data:
-            tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
-        return task_id, error
+        return create_task(conn, data)
 
 
 def update_task_action(
     task_id: int, data: Dict[str, Any]
 ) -> Tuple[str, Optional[str]]:
-    """更新任务（自持事务，标签与任务同一事务写入）。"""
+    """更新任务（自持事务，任务/依赖边/标签同一事务写入）。"""
     with service_transaction() as conn:
-        result, error = update_task(conn, task_id, data)
-        if result == "updated" and "tags" in data:
-            tags_service.replace_task_tags(conn, task_id, data.get("tags") or [])
-        return result, error
+        return update_task(conn, task_id, data)
 
 
 def delete_task_action(task_id: int) -> bool:
