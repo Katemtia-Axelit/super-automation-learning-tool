@@ -4,7 +4,7 @@ AR03-SCHEMA-G01 / Issue #58 + #62。
 
 本模块 **不含任何 DDL**：它只做三件事 ——
 
-1. 导出 ``REQUIRED_TABLES``（14 张集中业务表的权威清单）；
+1. 导出 ``REQUIRED_TABLES``（16 张集中业务表的权威清单）；
 2. 把编排委托给各 **域模块** 的 ``ensure_schema()``；
 3. 保留历史函数名（``ensure_indexes`` / ``ensure_task_dependency_schema`` /
    ``ensure_schedule_schema`` / ``ensure_timer_schema`` /
@@ -19,6 +19,7 @@ AR03-SCHEMA-G01 / Issue #58 + #62。
 ======================  ====================================================
 ``schema/tasks.py``     ``tasks`` ``tags`` ``task_tags`` ``task_dependencies``
 ``schema/gacha.py``     ``gacha_records`` ``task_rejection_log``
+                        ``m05_anomaly_events`` ``m05_feedback_prompts``
 ``schema/timer.py``     ``timer_sessions``
 ``schema/state.py``     ``daily_user_state`` ``state_assessments``
                         ``user_schedule`` ``daily_schedules`` ``activities``
@@ -41,7 +42,7 @@ from . import state as _state
 from . import tasks as _tasks
 from . import timer as _timer
 
-#: 集中 Schema 管理的 **14** 张业务表（与门禁
+#: 集中 Schema 管理的 **16** 张业务表（与门禁
 #: ``scripts/check_schema_consistency.py`` 的 ``CENTRAL_TABLES`` 逐字一致）。
 #:
 #: 类型为 ``frozenset``：调用方既需要 **集合语义**（差集/包含判断），
@@ -57,6 +58,8 @@ REQUIRED_TABLES: FrozenSet[str] = frozenset(
         # 抽卡域
         "gacha_records",
         "task_rejection_log",
+        "m05_anomaly_events",
+        "m05_feedback_prompts",
         # 计时器域
         "timer_sessions",
         # 状态域
@@ -80,6 +83,8 @@ REQUIRED_TABLES_ORDERED: Tuple[str, ...] = (
     "task_dependencies",
     "gacha_records",
     "task_rejection_log",
+    "m05_anomaly_events",
+    "m05_feedback_prompts",
     "timer_sessions",
     "daily_user_state",
     "state_assessments",

@@ -43,7 +43,8 @@ EXPECTED_ROUTE_COUNTS = {
     # AR03-ROUTE-G02（Issue #59-a）：抽卡域补齐 ``free-card/suggestion``
     # （只读的「帮我选」端点）。``multi-draw`` **不实现**（产品语义未定，
     # 见 PLAN_AR03_GAP_ISSUES.md §3 B-b-4 / 开放问题 Q2）⇒ 7 而非 8。
-    "gacha": 7,
+    # + GET /api/gacha/anomalies, POST /api/gacha/m05-feedback
+    "gacha": 9,
     "tags": 4,         # GET / POST / DELETE-id / batch
     "discard": 3,      # GET pile / POST restore / POST move-to-discard
     "config": 3,       # GET config / POST config-save / GET export（Stage 5）
@@ -53,7 +54,8 @@ EXPECTED_ROUTE_COUNTS = {
     "schedule": 8,
     "knowledge": 9,
     "feedback": 3,
-    "agent_policy": 1,
+    # + GET /api/agent-policy/context, POST /api/agent-policy/preview, GET /api/agent-policy/rollback-info
+    "agent_policy": 4,
     "prompts": 5,      # Stage 6
     "agent": 9,        # Stage 6
 }

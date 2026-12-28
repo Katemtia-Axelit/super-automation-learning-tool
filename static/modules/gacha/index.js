@@ -256,6 +256,30 @@ export function createGachaOwner(deps) {
     };
   }
 
+  // M05：展示由 skip/refuse 触发的 /api/task-feedback 响应中的 anomaly_hint，
+  // 由装配根（app.entry.js）在真实响应返回后显式调用（零全局 fetch 劫持）。
+  function showFeedbackAnomalyHint(hint) {
+    if (!hint || !hint.message) return null;
+    _pendingFeedbackHint = hint;
+    var resultHost = documentRef.getElementById('gachaResult');
+    var targetHost = resultHost;
+    if (resultHost) {
+      renderAnomalyHint(hint, resultHost);
+    }
+    var tasksGrid = documentRef.getElementById('taskGrid');
+    if (tasksGrid && tasksGrid.parentNode && (!resultHost || resultHost.offsetParent === null)) {
+      var tasksHintHost = documentRef.getElementById('m05TasksAnomalyHost');
+      if (!tasksHintHost) {
+        tasksHintHost = documentRef.createElement('div');
+        tasksHintHost.id = 'm05TasksAnomalyHost';
+        tasksGrid.parentNode.insertBefore(tasksHintHost, tasksGrid);
+      }
+      renderAnomalyHint(hint, tasksHintHost);
+      targetHost = tasksHintHost;
+    }
+    return targetHost;
+  }
+
   // ------------------------------------------------------------------
   // 换卡链
   // ------------------------------------------------------------------
@@ -505,30 +529,7 @@ export function createGachaOwner(deps) {
       }, true);
     }
 
-    // M05：监听 skip/refuse 触发的 /api/task-feedback 响应中的 anomaly_hint，
-    // 在不修改 tasks/presentation.js 或 tasks/lifecycle.js 的前提下展示低打扰中性提示。
-    function showFeedbackAnomalyHint(hint) {
-      if (!hint || !hint.message) return;
-      _pendingFeedbackHint = hint;
-      var resultHost = documentRef.getElementById('gachaResult');
-      var targetHost = resultHost;
-      if (resultHost) {
-        renderAnomalyHint(hint, resultHost);
-      }
-      var tasksGrid = documentRef.getElementById('taskGrid');
-      if (tasksGrid && tasksGrid.parentNode && (!resultHost || resultHost.offsetParent === null)) {
-        var tasksHintHost = documentRef.getElementById('m05TasksAnomalyHost');
-        if (!tasksHintHost) {
-          tasksHintHost = documentRef.createElement('div');
-          tasksHintHost.id = 'm05TasksAnomalyHost';
-          tasksGrid.parentNode.insertBefore(tasksHintHost, tasksGrid);
-        }
-        renderAnomalyHint(hint, tasksHintHost);
-        targetHost = tasksHintHost;
-      }
-      return targetHost;
-    }
-
+    // M05：在 #gachaResult 重绘后保留未关闭的中性提示，并监听显式关闭按钮。
     var gachaResultEl = documentRef.getElementById('gachaResult');
     if (gachaResultEl && typeof MutationObserver === 'function') {
       var hintObs = new MutationObserver(function () {
@@ -547,30 +548,6 @@ export function createGachaOwner(deps) {
           _pendingFeedbackHint = null;
         }
       }, true);
-    }
-
-    if (typeof window !== 'undefined' && typeof window.fetch === 'function' && !window.__m05FeedbackFetchBound) {
-      window.__m05FeedbackFetchBound = true;
-      var origFetch = window.fetch;
-      window.fetch = function (input, init) {
-        var urlStr = (typeof input === 'string') ? input : (input && input.url ? String(input.url) : '');
-        var method = (init && init.method) ? String(init.method).toUpperCase() : 'GET';
-        var isTaskFeedbackPost = method === 'POST' && /(?:^|\/)api\/task-feedback(?:\?|$)/.test(urlStr);
-        var promise = origFetch.apply(this, arguments);
-        if (!isTaskFeedbackPost) return promise;
-        return promise.then(function (resp) {
-          try {
-            if (resp && resp.ok && typeof resp.clone === 'function') {
-              resp.clone().json().then(function (body) {
-                if (body && body.anomaly_hint) {
-                  showFeedbackAnomalyHint(body.anomaly_hint);
-                }
-              }).catch(function () {});
-            }
-          } catch (e) { /* ignore */ }
-          return resp;
-        });
-      };
     }
   }
 
@@ -817,6 +794,7 @@ export function createGachaOwner(deps) {
     sendUnifiedGachaEvent: sendUnifiedGachaEvent,
     reportUnifiedGachaCardShown: reportUnifiedGachaCardShown,
     getDeliverySnapshot: getDeliverySnapshot,
+    showFeedbackAnomalyHint: showFeedbackAnomalyHint,
     // 抽卡
     getGachaAvailableMinutes: getGachaAvailableMinutes,
     drawGacha: drawGacha,

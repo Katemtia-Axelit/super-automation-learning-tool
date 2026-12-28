@@ -657,6 +657,18 @@ const lifecycleCtx = {
     return window.api('/api/task-feedback', {
       method: 'POST',
       body: JSON.stringify(payload)
+    }).then(function (res) {
+      if (
+        res &&
+        res.anomaly_hint &&
+        gachaOwner &&
+        typeof gachaOwner.showFeedbackAnomalyHint === 'function'
+      ) {
+        try {
+          gachaOwner.showFeedbackAnomalyHint(res.anomaly_hint);
+        } catch (e) { /* ignore hint render failure */ }
+      }
+      return res;
     }).catch(function (e) {
       window.toast((e && e.message) || '反馈保存失败', 'err');
     });
