@@ -90,11 +90,15 @@ const records = {
   posts: [],
   taskWrites: [],
   sleepWrites: [],
+  taskFeedbackCompletions: [],
+  restores: [],
+  discardPileGets: 0,
+  legacyDiscardPileGets: 0,
   missing: [],
 };
 
 // 合成开关：`/__mode?free=1` 让下一次抽卡返回一张可派发的自由卡。
-const FLAGS = { free: false, tagged: false, variant: null, delayTasksOnce: false };
+const FLAGS = { free: false, tagged: false, variant: null, delayTasksOnce: false, discarded: false, includeDrawn: false };
 // PUT /api/tasks/<id> 的名称覆盖（模拟服务端已保存编辑）。
 const TASK_NAME_OVERRIDES = {};
 let releaseDelayedTasks = null;
@@ -109,6 +113,10 @@ function resetRecords() {
   records.posts.length = 0;
   records.taskWrites.length = 0;
   records.sleepWrites.length = 0;
+  records.taskFeedbackCompletions.length = 0;
+  records.restores.length = 0;
+  records.discardPileGets = 0;
+  records.legacyDiscardPileGets = 0;
   records.missing.length = 0;
 }
 
@@ -145,10 +153,14 @@ function mockApi(urlPath, method, body) {
         syntheticTask(2, { name: '合成任务 2' }),
       ];
     }
-    return [
+    const baseTasks = [
       syntheticTask(1, { name: TASK_NAME_OVERRIDES[1] || '合成任务 1' }),
       syntheticTask(2, { name: '合成任务 2' }),
     ];
+    if (FLAGS.includeDrawn) {
+      baseTasks.push(syntheticTask(101, { name: '合成抽出的卡', category: 'study' }));
+    }
+    return baseTasks;
   }
   if (/^\/api\/tasks\/\d+$/.test(urlPath) && isWrite) {
     records.taskWrites.push({ method: method, body: body, path: urlPath });
@@ -157,8 +169,14 @@ function mockApi(urlPath, method, body) {
     }
     return { ok: true };
   }
-  if (/^\/api\/tasks\/\d+\/(complete|move-to-discard)$/.test(urlPath)) {
-    return { ok: true };
+  if (/^\/api\/tasks\/\d+\/(complete|move-to-discard|skip|refuse)$/.test(urlPath)) {
+    return { ok: true, unlocked_tasks: [] };
+  }
+  if (/^\/api\/tasks\/\d+\/feedback$/.test(urlPath)) {
+    if (method === 'POST') {
+      records.taskFeedbackCompletions.push({ path: urlPath, body: body || {} });
+    }
+    return { feedback_recorded: true };
   }
   if (urlPath === '/api/state/sleep') {
     if (method === 'POST') {
@@ -243,14 +261,28 @@ function mockApi(urlPath, method, body) {
   if (urlPath === '/api/agent-policy/status') {
     return { initialized: false, reason: 'latest_json_absent', status: 'missing', version: null };
   }
-  if (urlPath === '/api/discard/pile') { return []; }
+  if (urlPath === '/api/discard/pile') {
+    records.legacyDiscardPileGets += 1;
+    return [];
+  }
+  if (urlPath === '/api/discard-pile') {
+    records.discardPileGets += 1;
+    if (FLAGS.discarded) {
+      return [syntheticTask(301, { name: '合成弃牌任务', in_discard_pile: 1, repeat_type: 'daily' })];
+    }
+    return [];
+  }
+  if (/^\/api\/discard-pile\/\d+\/restore$/.test(urlPath) && method === 'POST') {
+    records.restores.push(urlPath);
+    FLAGS.discarded = false;
+    return { restored: true, task_id: parseInt(urlPath.split('/')[3], 10) };
+  }
   if (urlPath === '/api/schedule/slots') { return []; }
   if (urlPath === '/api/gacha/pools/detail') { return { fragment: { name: '碎片卡池', tasks: [] } }; }
   if (urlPath === '/api/task-feedback') {
     if (method === 'POST') { records.feedback.push(body || {}); }
     return { saved: true, id: 1 };
   }
-  if (urlPath === '/api/tasks/1/feedback') { return { feedback_recorded: true }; }
   return {};
 }
 
@@ -278,6 +310,10 @@ function startStaticServer() {
       if (q.get('tagged') === '0') FLAGS.tagged = false;
       if (q.get('tasks')) FLAGS.variant = q.get('tasks');
       if (q.get('delayTasks') === '1') FLAGS.delayTasksOnce = true;
+      if (q.get('discard') === '1') FLAGS.discarded = true;
+      if (q.get('discard') === '0') FLAGS.discarded = false;
+      if (q.get('includeDrawn') === '1') FLAGS.includeDrawn = true;
+      if (q.get('includeDrawn') === '0') FLAGS.includeDrawn = false;
       json(res, { ok: true, flags: FLAGS }, 200);
       return;
     }
@@ -1202,6 +1238,179 @@ async function main() {
     check('P2-8 旧可写全局回写无效',
       oldWrite.before === 1 && oldWrite.after === 1,
       JSON.stringify(oldWrite));
+
+    // =====================================================================
+    // AR05：抽卡→开始→完成/反馈→关怀、计时完成、跳过反馈、弃牌恢复、单发弹窗
+    // =====================================================================
+    // 1. 标准卡 startTask（renderTaskRightPanel 返回 RENDERED 且不把 HTML 写进计划分钟）
+    await page.click('.nav-btn[data-page="gacha"]');
+    await page.evaluate(() => fetch('/__mode?includeDrawn=1'));
+    await page.evaluate(() => window.loadTasks());
+    await page.waitForTimeout(400);
+    await page.click('#gachaBtn');
+    await page.waitForSelector('.drawn-card[data-task-id="101"]', { timeout: 5000 });
+    await page.waitForTimeout(400);
+
+    resetRecords();
+    await page.click('.drawn-card[data-task-id="101"] button[onclick^="startTask"]');
+    await page.waitForTimeout(800);
+    const stdStartState = await page.evaluate(() => {
+      const panel = document.querySelector('.drawn-card[data-task-id="101"] .drawn-card-right-panel');
+      const txt = panel ? (panel.textContent || '') : '';
+      const html = panel ? (panel.innerHTML || '') : '';
+      return {
+        txt: txt,
+        hasRunning: txt.indexOf('执行中') !== -1,
+        hasPlanned: txt.indexOf('计划 25 分') !== -1,
+        corruptedPlanned: html.indexOf('计划 <') !== -1,
+        hasCompleteBtn: !!(panel && panel.querySelector('button[onclick^="confirmComplete"]')),
+      };
+    });
+    check('AR05-1 标准卡 startTask：启计时且右侧面板渲染执行中与计划分钟',
+      records.timerStarts === 1 && stdStartState.hasRunning &&
+      stdStartState.hasPlanned && !stdStartState.corruptedPlanned && stdStartState.hasCompleteBtn,
+      'timerStarts=' + records.timerStarts + ' ' + JSON.stringify(stdStartState));
+
+    // 2. 标准卡 confirmComplete → flyDrawnCardToDiscard → move-to-discard → feedbackModal → careModal
+    resetRecords();
+    await page.click('.drawn-card[data-task-id="101"] button[onclick^="confirmComplete"]');
+    await page.waitForSelector('#feedbackModal:not(.hidden)', { timeout: 6000 });
+    await page.waitForTimeout(200);
+    const completePaths = records.posts.map((p) => p.path);
+    const fbModalId = await page.evaluate(() => (document.getElementById('fbTaskId') || {}).value || '');
+
+    await page.click('#feedbackSubmitBtn');
+    await page.waitForSelector('#careModal:not(.hidden)', { timeout: 5000 });
+    await page.waitForTimeout(200);
+    const careState = await page.evaluate(() => ({
+      encourage: ((document.getElementById('careEncourage') || {}).textContent || '').trim(),
+      taskInfo: ((document.getElementById('careTaskInfo') || {}).textContent || '').trim(),
+    }));
+    check('AR05-2 标准卡完成+飞牌+弃牌+反馈→关怀弹窗',
+      records.timerCompletes === 1 &&
+      completePaths.indexOf('/api/tasks/101/complete') !== -1 &&
+      completePaths.indexOf('/api/tasks/101/move-to-discard') !== -1 &&
+      fbModalId === '101' &&
+      records.taskFeedbackCompletions.length === 1 &&
+      records.taskFeedbackCompletions[0].path === '/api/tasks/101/feedback' &&
+      careState.encourage.length > 0 && careState.taskInfo.indexOf('学习') !== -1,
+      'timerCompletes=' + records.timerCompletes +
+      ' paths=' + JSON.stringify(completePaths) +
+      ' fbId=' + fbModalId +
+      ' fbWrites=' + records.taskFeedbackCompletions.length +
+      ' care=' + JSON.stringify(careState));
+    await page.click('#careRestBtn');
+    await page.waitForTimeout(300);
+
+    // 3. 计时面板完成：必须 POST /complete + /move-to-discard + JSON 反馈事件
+    await page.click('.nav-btn[data-page="tasks"]');
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.loadTasks());
+    await page.waitForTimeout(500);
+    await page.selectOption('#timerTaskSelect', '1');
+    await page.click('#timerStartBtn');
+    await page.waitForSelector('#timerStopBtn:not(.hidden)', { timeout: 5000 });
+
+    resetRecords();
+    await page.click('#timerStopBtn');
+    await page.waitForSelector('#timerOutcomeModal:not(.hidden)', { timeout: 5000 });
+    await page.click('#timerOutcomeModal [data-timer-outcome="completed"]');
+    await page.waitForTimeout(1000);
+    const timerPaths = records.posts.map((p) => p.path);
+    check('AR05-3 计时面板完成：POST /complete + /move-to-discard + finish_on_time 负载',
+      records.timerCompletes === 1 &&
+      timerPaths.indexOf('/api/tasks/1/complete') !== -1 &&
+      timerPaths.indexOf('/api/tasks/1/move-to-discard') !== -1 &&
+      records.feedback.length === 1 &&
+      typeof records.feedback[0] === 'object' &&
+      records.feedback[0].task_id === 1 &&
+      records.feedback[0].event_type === 'finish_on_time' &&
+      records.feedback[0].completion_status === 'completed',
+      'timerCompletes=' + records.timerCompletes +
+      ' paths=' + JSON.stringify(timerPaths) +
+      ' feedback=' + JSON.stringify(records.feedback));
+
+    // 4. 跳过流程：先弹反馈再 POST /skip，反馈事件写入且结果区显示文案
+    await page.click('.nav-btn[data-page="gacha"]');
+    await page.waitForTimeout(400);
+    await page.click('#gachaBtn');
+    await page.waitForSelector('.drawn-card[data-task-id="101"]', { timeout: 5000 });
+    await page.waitForTimeout(300);
+
+    resetRecords();
+    await page.click('.drawn-card[data-task-id="101"] button[onclick^="handleSkip"]');
+    await page.waitForSelector('#taskFeedbackModal:not(.hidden)', { timeout: 5000 });
+    const skipBeforeConfirm = records.posts.filter((p) => p.path === '/api/tasks/101/skip').length;
+    await page.click('#taskFeedbackOptions input[name="taskFbOpt"]');
+    await page.click('#taskFeedbackConfirmBtn');
+    await page.waitForTimeout(1200);
+    const skipResult = await page.evaluate(() => {
+      const r = document.getElementById('gachaResult');
+      return {
+        html: r ? (r.innerHTML || '') : '',
+        text: r ? (r.textContent || '').trim() : '',
+      };
+    });
+    check('AR05-4 跳过流程：先反馈再 /skip，写入 skip_task 且渲染结果文案',
+      skipBeforeConfirm === 0 &&
+      records.feedback.some((f) => f && f.event_type === 'skip_task' && f.task_id === 101) &&
+      records.posts.some((p) => p.path === '/api/tasks/101/skip') &&
+      skipResult.html.indexOf('fa-forward') !== -1 &&
+      skipResult.text.indexOf('好的，这张牌先收起来') !== -1 &&
+      skipResult.text.indexOf('undefined') === -1,
+      'beforeConfirm=' + skipBeforeConfirm +
+      ' feedback=' + JSON.stringify(records.feedback) +
+      ' resultText="' + skipResult.text + '"');
+
+    // 5. 弃牌堆读取走 /api/discard-pile（不走 /api/discard/pile），恢复按钮触发 /restore
+    await page.evaluate(() => fetch('/__mode?includeDrawn=0'));
+    await page.click('.nav-btn[data-page="tasks"]');
+    await page.waitForTimeout(400);
+    await page.evaluate(() => fetch('/__mode?discard=1'));
+    resetRecords();
+    await page.click('#discardPileOpenBtn');
+    await page.waitForSelector('#discardPileModal:not(.hidden)', { timeout: 5000 });
+    await page.waitForSelector('.discard-restore-btn[data-id="301"]', { timeout: 5000 });
+    page.once('dialog', (d) => d.accept());
+    await page.click('.discard-restore-btn[data-id="301"]');
+    await page.waitForTimeout(700);
+    check('AR05-5 弃牌堆走 /api/discard-pile 且恢复按钮触发 POST /restore',
+      records.discardPileGets >= 1 &&
+      records.legacyDiscardPileGets === 0 &&
+      records.restores.indexOf('/api/discard-pile/301/restore') !== -1,
+      'discardGets=' + records.discardPileGets +
+      ' legacyGets=' + records.legacyDiscardPileGets +
+      ' restores=' + JSON.stringify(records.restores));
+    await page.click('#discardPileCloseBtn');
+    await page.waitForTimeout(200);
+    await page.evaluate(() => fetch('/__mode?discard=0'));
+
+    // 6. 任务模态框单发绑定：连续打开两次均只触发 1 次 POST /api/tasks
+    resetRecords();
+    await page.click('#newTaskBtn');
+    await page.waitForSelector('#taskModal:not(.hidden)', { timeout: 5000 });
+    await page.fill('#tfName', '单次监听测试1');
+    await page.click('#tfSave');
+    await page.waitForTimeout(700);
+    const firstModalPosts = records.taskWrites.filter((w) => w.method === 'POST').length;
+
+    resetRecords();
+    await page.click('#newTaskBtn');
+    await page.waitForSelector('#taskModal:not(.hidden)', { timeout: 5000 });
+    await page.fill('#tfName', '单次监听测试2');
+    await page.click('#tfSave');
+    await page.waitForTimeout(700);
+    const secondModalPosts = records.taskWrites.filter((w) => w.method === 'POST').length;
+    check('AR05-6 任务模态框单发绑定：每次保存仅发 1 次 POST /api/tasks',
+      firstModalPosts === 1 && secondModalPosts === 1,
+      'first=' + firstModalPosts + ' second=' + secondModalPosts);
+
+    // 7. 扩展交互全程无未捕获异常 / console.error / 静态 404
+    const finalMissing = Array.from(new Set(records.missing));
+    check('AR05-7 扩展交互全程 pageerror=0 / console.error=0 / 静态404=0',
+      pageErrors.length === 0 && consoleErrors.length === 0 && finalMissing.length === 0,
+      'pageerror=' + pageErrors.length + ' console.error=' + consoleErrors.length +
+      ' 静态404=' + JSON.stringify(finalMissing));
   } finally {
     await context.close();
     await browser.close();

@@ -596,6 +596,9 @@ export function createTimerPanelController(deps) {
   var loadTasks = typeof d.loadTasks === 'function' ? d.loadTasks : function () {};
   var refreshGachaStats = typeof d.refreshGachaStats === 'function' ? d.refreshGachaStats : function () {};
   var loadTimerPanel = typeof d.loadTimerPanel === 'function' ? d.loadTimerPanel : function () {};
+  var api = typeof d.api === 'function' ? d.api : function () {
+    return Promise.reject(new Error('api 未注入'));
+  };
   var submitTaskFeedbackEvent = typeof d.submitTaskFeedbackEvent === 'function' ? d.submitTaskFeedbackEvent : function () {};
   var WARM_MESSAGES = d.WARM_MESSAGES || {};
   var byId = function (id) { return doc ? doc.getElementById(id) : null; };
@@ -676,8 +679,8 @@ export function createTimerPanelController(deps) {
           toast(WARM_MESSAGES.completedEarly, 'inf');
         }
         try {
-          await submitTaskFeedbackEvent('/api/tasks/' + session.task_id + '/complete', { method: 'POST' });
-          await submitTaskFeedbackEvent('/api/tasks/' + session.task_id + '/move-to-discard', { method: 'POST' });
+          await api('/api/tasks/' + session.task_id + '/complete', { method: 'POST' });
+          await api('/api/tasks/' + session.task_id + '/move-to-discard', { method: 'POST' });
         } catch (taskErr) {
           toast((taskErr && taskErr.message) || '任务状态更新失败，反馈未记录', 'err');
           loadTasks();

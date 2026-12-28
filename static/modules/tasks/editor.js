@@ -69,6 +69,7 @@ export function createTaskEditorOwner(deps) {
   var loadTasks = typeof d.loadTasks === 'function' ? d.loadTasks : function () {};
   var loadTags = typeof d.loadTags === 'function' ? d.loadTags : function () {};
   var deleteTask = typeof d.deleteTask === 'function' ? d.deleteTask : function () {};
+  var skipModalAutoBind = !!d.skipModalAutoBind;
 
   // ---- owner 闭包私有状态（classic 层不再持有副本）----
   var originalCardType = null; // 原始卡类型（显示侧归一后的值）
@@ -224,7 +225,7 @@ export function createTaskEditorOwner(deps) {
   var modalListenersBound = false;
 
   function bindTaskModalListeners() {
-    if (modalListenersBound || !documentRef) return;
+    if (skipModalAutoBind || modalListenersBound || !documentRef) return;
     var tfTagInput = byId('tfTagInput');
     var tfDepsInput = byId('tfDepSearch');
     var tfSave = byId('tfSave');

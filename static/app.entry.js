@@ -85,13 +85,14 @@ const { startHealthCheck, createPageDispatcher } =
 //   * `MODULE_CONTRACTS` = **页面级**模块（`page:change` 时 mount/unmount）。
 //     当前唯一页面级模块是 `tasks`（唯一实现页面级生命周期语义的 owner）。
 //   * `APP_SCOPED_MODULES` = **应用级**模块（应用启动即创建，页面切换
-//     **永不** unmount）。`timer`（切页不得停表）与 `gacha`（换卡链跨页
-//     连续）属此类 ⇒ 页面切换绝不让它们停摆。
+//     **永不** unmount）。`timer`（切页不得停表）、`gacha`（换卡链跨页
+//     连续）与 `schedule`（单例 `scheduleOwner`，由页面 loader 调
+//     `renderSchedule`）属此类 ⇒ 页面切换绝不让它们停摆。
 const MODULE_CONTRACTS = [
   { name: 'tasks' }
 ];
 
-const APP_SCOPED_MODULES = ['timer', 'gacha'];
+const APP_SCOPED_MODULES = ['timer', 'gacha', 'schedule'];
 
 const bus = (window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
 const router = (window.SAL && window.SAL.core && window.SAL.core.router) || null;
@@ -208,7 +209,8 @@ function createEditorOwnerFromClassic() {
     getTags: function () { return window.__tasksOwner ? window.__tasksOwner.getTagViews() : []; },
     loadTasks: function () { return window.loadTasks.apply(window, arguments); },
     loadTags: function () { return window.loadTags.apply(window, arguments); },
-    deleteTask: function () { return window.deleteTask.apply(window, arguments); }
+    deleteTask: function () { return window.deleteTask.apply(window, arguments); },
+    skipModalAutoBind: true
   });
 }
 
@@ -628,7 +630,10 @@ const stateAssessmentOwner = createStateAssessmentOwner({
 });
 
 const feedbackPrompt = createTaskFeedbackPrompt({
-  documentRef: document, api: function () { return window.api.apply(window, arguments); }, toast: function () { return window.toast.apply(window, arguments); },
+  documentRef: document,
+  submitTaskFeedbackEvent: function (payload) {
+    return lifecycleCtx.submitTaskFeedbackEvent(payload);
+  },
   showModal: function () { return window.showModal.apply(window, arguments); }, closeModal: function () { return window.closeModal.apply(window, arguments); }
 });
 const deleteTask = createTaskDeleteOwner({
@@ -659,7 +664,7 @@ const lifecycleCtx = {
   openFeedbackModalForTask: function (taskId, category, finishEarly) {
     renderFeedbackModal(taskId, category, finishEarly);
   },
-  showCareModal: function (taskId, category) {
+  showCareModal: function (taskId, category, encText, catLabel) {
     var CARE_ENCOURAGES = [
       '太棒了！又完成了一项挑战！',
       '坚持就是胜利，你真棒！',
@@ -668,9 +673,13 @@ const lifecycleCtx = {
       '完成就是进步，继续加油！'
     ];
     var CARE_CATEGORY_LABELS = { study: '学习', exercise: '运动', work: '工作', life: '生活', other: '其他' };
-    var encText = CARE_ENCOURAGES[Math.floor(Math.random() * CARE_ENCOURAGES.length)];
-    var catLabel = category ? (CARE_CATEGORY_LABELS[category] || category) : '当前';
-    renderCareModal(encText, catLabel);
+    var resolvedEncText = (typeof encText === 'string' && encText)
+      ? encText
+      : CARE_ENCOURAGES[Math.floor(Math.random() * CARE_ENCOURAGES.length)];
+    var resolvedCatLabel = (typeof catLabel === 'string' && catLabel)
+      ? catLabel
+      : (category ? (CARE_CATEGORY_LABELS[category] || category) : '当前');
+    renderCareModal(resolvedEncText, resolvedCatLabel);
     return { taskId: taskId, category: category };
   },
   confirmDiscardRestore: function (id, name) {
@@ -688,7 +697,7 @@ const lifecycleCtx = {
       if (!card) return;
       var rightPanel = card.querySelector('.drawn-card-right-panel');
       if (!rightPanel) return;
-      var pauseBtn = rightPanel.querySelector('button[data-inline-pause]');
+      var pauseBtn = rightPanel.querySelector('button[data-inline-pause], button[onclick^="pauseInlineTimer("]');
       if (pauseBtn) {
         pauseBtn.innerHTML = timerOwner.getSnapshot().paused
           ? '<i class="fa-solid fa-play"></i> 继续'
@@ -696,26 +705,13 @@ const lifecycleCtx = {
       }
     });
   },
-  renderTaskRightPanel: function (taskId, planned) {
+  renderTaskRightPanel: function (taskId, html) {
     var card = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"]');
     if (!card) return 'CARD_MISSING';
     var rightPanel = card.querySelector('.drawn-card-right-panel');
     if (!rightPanel) return 'PANEL_MISSING';
-    rightPanel.innerHTML =
-      '<div style="text-align:center;margin-bottom:8px">' +
-      '<div style="font-size:.78rem;color:var(--text-secondary);margin-bottom:4px">执行中...</div>' +
-      '<div class="card-timer-display" style="font-family:var(--font-heading);font-size:1.3rem;color:var(--gold);margin-bottom:6px">00:00</div>' +
-      '<div style="font-size:.68rem;color:var(--text-muted)">计划 ' + planned + ' 分</div>' +
-      '</div>' +
-      '<button class="btn" data-inline-pause style="width:100%;margin-bottom:6px"><i class="fa-solid fa-pause"></i> 暂停</button>' +
-      '<button class="btn pri" data-inline-complete style="width:100%"><i class="fa-solid fa-check"></i> 确认完成任务</button>';
-    rightPanel.querySelector('[data-inline-pause]').addEventListener('click', function () {
-      lifecycleCtx.pauseInlineTimer(taskId);
-    });
-    rightPanel.querySelector('[data-inline-complete]').addEventListener('click', function () {
-      taskLifecycleOwner.confirmComplete(taskId);
-    });
-    return 'OK';
+    rightPanel.innerHTML = typeof html === 'string' ? html : '';
+    return 'RENDERED';
   },
   renderStartFailurePanel: function (taskId) {
     var rightPanel = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"] .drawn-card-right-panel');
@@ -725,7 +721,18 @@ const lifecycleCtx = {
       taskLifecycleOwner.startTask(taskId);
     });
   },
-  renderDrawnCardResult: function (kind, message) { return renderDrawnCardResult(kind, message); }
+  renderDrawnCardResult: function (kind, message) {
+    if (message !== undefined && message !== null) {
+      return renderDrawnCardResult(kind, message);
+    }
+    if (kind === 'skipped') {
+      return renderDrawnCardResult('forward', WARM_MESSAGES.skipped);
+    }
+    if (kind === 'refused') {
+      return renderDrawnCardResult('xmark', WARM_MESSAGES.refused);
+    }
+    return renderDrawnCardResult(kind || 'circle-info', WARM_MESSAGES[kind] || '');
+  }
 };
 
 function refreshTimerViews() {
@@ -764,7 +771,12 @@ const taskLifecycleOwner = createTaskLifecycleOwner({
   openFreeCardAcceptForm: function (id) { return freeCardOwner.openFreeCardAcceptForm(id); },
   renderTaskRightPanel: lifecycleCtx.renderTaskRightPanel,
   renderStartFailurePanel: lifecycleCtx.renderStartFailurePanel,
-  flyDrawnCardToDiscard: cardRenderer.flyCardToDiscard,
+  flyDrawnCardToDiscard: function (taskId) {
+    if (typeof document === 'undefined' || !document || taskId == null) return Promise.resolve();
+    var cardEl = document.querySelector('.task-card.drawn-card[data-task-id="' + taskId + '"]');
+    if (!cardEl || typeof cardRenderer.flyCardToDiscard !== 'function') return Promise.resolve();
+    return cardRenderer.flyCardToDiscard(cardEl);
+  },
   loadTasks: function () { return tasksOwner.loadTasks(); },
   refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
   updateDiscardPileVisual: function () { return ownerUpdateDiscardPileVisual(window.api); },
@@ -787,7 +799,11 @@ const taskLifecycleOwner = createTaskLifecycleOwner({
   getDiscardPileMessage: function () { return WARM_MESSAGES.discarded; },
   renderDiscardPileLoading: renderDiscardPileLoading,
   renderDiscardPileEmpty: renderDiscardPileEmpty,
-  renderDiscardPileItems: renderDiscardPileItems,
+  renderDiscardPileItems: function (items) {
+    return renderDiscardPileItems(items, function (id, name) {
+      return taskLifecycleOwner.restoreFromDiscard(id, name);
+    });
+  },
   renderDiscardPileError: renderDiscardPileError,
   confirmDiscardRestore: lifecycleCtx.confirmDiscardRestore
 });
@@ -809,6 +825,7 @@ const timerPanelController = createTimerPanelController({
   loadTasks: function () { return tasksOwner.loadTasks(); },
   refreshGachaStats: function () { return ownerRefreshGachaStats(window.api); },
   loadTimerPanel: loadTimerPanel,
+  api: function () { return window.api.apply(window, arguments); },
   submitTaskFeedbackEvent: lifecycleCtx.submitTaskFeedbackEvent,
   WARM_MESSAGES: WARM_MESSAGES
 });
