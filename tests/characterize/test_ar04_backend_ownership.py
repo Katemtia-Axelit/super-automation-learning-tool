@@ -138,6 +138,55 @@ class AR04LayeringAndStandaloneTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("STANDALONE_OK", proc.stdout)
 
+    def test_draw_from_tasks_normalizes_missing_and_none_refusal_count(self):
+        from server.services.gacha import DefaultGachaAlgo, draw_from_tasks
+
+        base = {
+            "id": 1,
+            "name": "syn-task",
+            "estimated_time": 10,
+            "priority": 5,
+            "energy_required": "medium",
+            "resistance": "low",
+            "success_rate": 0.5,
+            "deadline": None,
+            "task_profile": None,
+            "tags": ["a"],
+            "category": "study",
+        }
+        task_missing = dict(base)
+        task_none = dict(base, refusal_count=None)
+        task_zero = dict(base, refusal_count=0)
+        task_nonzero = dict(base, refusal_count=3)
+
+        captured_weights = []
+
+        class _RecordingAlgo(DefaultGachaAlgo):
+            def pick(self, n, weights, rng):
+                captured_weights.append(list(weights))
+                return 0
+
+        algo = _RecordingAlgo()
+        picked_missing = draw_from_tasks([task_missing], "fragment", algo=algo)
+        picked_none = draw_from_tasks([task_none], "fragment", algo=algo)
+        picked_zero = draw_from_tasks([task_zero], "fragment", algo=algo)
+        picked_nonzero = draw_from_tasks([task_nonzero], "fragment", algo=algo)
+
+        w_missing, w_none, w_zero, w_nonzero = (w[0] for w in captured_weights)
+        self.assertAlmostEqual(w_missing, w_zero)
+        self.assertAlmostEqual(w_none, w_zero)
+        self.assertAlmostEqual(w_nonzero, w_zero * 0.7)
+
+        # 原任务对象及其字段保持不变（仅用于权重输入规范化）
+        self.assertIs(picked_missing, task_missing)
+        self.assertNotIn("refusal_count", picked_missing)
+        self.assertIs(picked_none, task_none)
+        self.assertIsNone(picked_none["refusal_count"])
+        self.assertIs(picked_zero, task_zero)
+        self.assertEqual(picked_zero["refusal_count"], 0)
+        self.assertIs(picked_nonzero, task_nonzero)
+        self.assertEqual(picked_nonzero["refusal_count"], 3)
+
 
 _MATRIX_RUNNER = r'''
 import inspect, json, os, sqlite3, sys

@@ -2,16 +2,10 @@
 
 AR03-ROUTE-G03 / Issue #59-b
 -----------------------------
-本模块此前是 **转发壳**（每个函数 ``from server.backend_api import ...``），
-而 :mod:`server.services.tasks` 早已按「Service 不写 SQL」的约定调用
-``task_repo.list_tasks`` / ``get_task`` / ``insert_task`` /
-``all_prereqs_completed`` 等 **本模块并不存在** 的函数 ——
-只要有任何一条真 Blueprint 走到任务域，就会 ``AttributeError`` → HTTP 500
-（例：``POST /api/agent/import-tasks`` → ``task_service.create_task``）。
+本模块是任务域的 **显式 ``conn`` SQL 层**，供 :mod:`server.services.tasks`
+与 :mod:`server.services.discard` 调用：
 
-现在本模块是 **真的 SQL 层**：
-
-* 所有函数 **接收显式 ``conn``**（调用方管理生命周期）；
+* 所有函数 **接收显式 ``conn``**（调用方管理连接与事务生命周期）；
 * **不** import Flask、**不** import legacy 单体、**不** 开连接；
 * 业务规则（解锁判定、循环依赖检测、周期语义）在
   :mod:`server.services.tasks` 与 :mod:`server.services.discard`。

@@ -282,7 +282,16 @@ def draw_from_tasks(
     weights = [
         chooser.compute_weight(
             WeightInputs(
-                task=SimpleNamespace(**task),
+                task=SimpleNamespace(
+                    **{
+                        **task,
+                        "refusal_count": (
+                            0
+                            if task.get("refusal_count") is None
+                            else task.get("refusal_count")
+                        ),
+                    }
+                ),
                 current_energy=energy,
                 session_context=session,
                 draw_count_today=task.get("draw_count_today") or 0,
