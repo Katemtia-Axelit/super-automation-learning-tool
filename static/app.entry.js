@@ -86,13 +86,14 @@ const { startHealthCheck, createPageDispatcher } =
 //     当前唯一页面级模块是 `tasks`（唯一实现页面级生命周期语义的 owner）。
 //   * `APP_SCOPED_MODULES` = **应用级**模块（应用启动即创建，页面切换
 //     **永不** unmount）。`timer`（切页不得停表）、`gacha`（换卡链跨页
-//     连续）与 `schedule`（单例 `scheduleOwner`，由页面 loader 调
-//     `renderSchedule`）属此类 ⇒ 页面切换绝不让它们停摆。
+//     连续）、`schedule`（单例 `scheduleOwner`，由页面 loader 调
+//     `renderSchedule`）与 `config`（单例 `configOwner`，由页面 loader 调
+//     `loadConfigForm`）属此类 ⇒ 页面切换绝不让它们停摆。
 const MODULE_CONTRACTS = [
   { name: 'tasks' }
 ];
 
-const APP_SCOPED_MODULES = ['timer', 'gacha', 'schedule'];
+const APP_SCOPED_MODULES = ['timer', 'gacha', 'schedule', 'config'];
 
 const bus = (window.SAL && window.SAL.core && window.SAL.core.eventBus) || null;
 const router = (window.SAL && window.SAL.core && window.SAL.core.router) || null;
