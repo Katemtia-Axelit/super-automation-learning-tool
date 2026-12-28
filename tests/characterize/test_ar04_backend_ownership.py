@@ -583,9 +583,20 @@ class AR04BehavioralMatrixTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            expected = os.path.abspath(root / "data" / "synthetic.sqlite3")
-            self.assertIn(f"LEGACY_DB={expected}", proc.stdout)
-            self.assertIn(f"LEGACY_CFG={expected}", proc.stdout)
+            lines = proc.stdout.splitlines()
+            db_lines = [ln for ln in lines if ln.startswith("LEGACY_DB=")]
+            cfg_lines = [ln for ln in lines if ln.startswith("LEGACY_CFG=")]
+            self.assertEqual(len(db_lines), 1, proc.stdout)
+            self.assertEqual(len(cfg_lines), 1, proc.stdout)
+            reported_db = db_lines[0][len("LEGACY_DB=") :]
+            reported_cfg = cfg_lines[0][len("LEGACY_CFG=") :]
+
+            def _norm_path(value: str) -> str:
+                return os.path.normcase(os.path.normpath(value))
+
+            expected = _norm_path(os.path.abspath(root / "data" / "synthetic.sqlite3"))
+            self.assertEqual(_norm_path(reported_db), expected, reported_db)
+            self.assertEqual(_norm_path(reported_cfg), expected, reported_cfg)
             self.assertIn("synthetic-parent", proc.stdout)
 
     def test_schema_consistency_preserves_columns_without_new_fk(self):
