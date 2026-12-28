@@ -18,11 +18,13 @@ AR03-P2 / Stage 2 起的定位：**纯 SQL 数据访问层**。
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import json
+from typing import Any, Dict, List, Optional, Tuple
 
 from server.repositories import tags_repo
 
 __all__ = [
+    "aggregate_outcome_categories",
     "count_accepted_issuance",
     "count_issuance_by_pool",
     "count_issuance_draws",
@@ -175,3 +177,165 @@ def count_rejection_reasons_recent(conn, days: int = 30) -> List[Dict[str, Any]]
         (f"-{int(days)} days",),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+_OUTCOME_COMPLETED_TYPES = frozenset({"finish_on_time", "finish_early"})
+_OUTCOME_INTERRUPTED_TYPES = frozenset({"abandon_task", "timer_timeout_unfinished"})
+_EXPLICIT_OUTCOME_CATEGORIES = frozenset({"study", "entertainment"})
+_TRUSTED_OUTCOME_SOURCES = frozenset({"free_card_end"})
+
+
+def _parse_json_object(raw: Any) -> Optional[Dict[str, Any]]:
+    """Parse a JSON object string safely; return None for missing/malformed/non-dict."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _parse_positive_int(value: Any) -> Optional[int]:
+    """Return strictly positive int (reject bool/float/non-positive)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.isdigit():
+        parsed = int(value)
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _extract_trusted_source(payload: Any) -> Optional[str]:
+    """Validate versioned outcome payload source."""
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("schema_version")
+    if isinstance(version, bool) or version != 1:
+        return None
+    source = payload.get("source")
+    if isinstance(source, str) and source in _TRUSTED_OUTCOME_SOURCES:
+        return source
+    return None
+
+
+def _extract_explicit_outcome_category(payload: Any) -> Optional[str]:
+    """Extract validated explicit 'study' or 'entertainment' category."""
+    if _extract_trusted_source(payload) is None:
+        return None
+    category = payload.get("category")
+    if isinstance(category, str) and category in _EXPLICIT_OUTCOME_CATEGORIES:
+        return category
+    return None
+
+
+def _extract_session_id(note_obj: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Extract session_id from note JSON or deterministic timer-abandon event_id."""
+    if not isinstance(note_obj, dict):
+        return None
+    sid = _parse_positive_int(note_obj.get("session_id"))
+    if sid is not None:
+        return sid
+    event_id = note_obj.get("event_id")
+    if isinstance(event_id, str) and event_id.startswith("timer-abandon-"):
+        return _parse_positive_int(event_id[len("timer-abandon-"):])
+    return None
+
+
+def aggregate_outcome_categories(conn) -> Dict[str, Dict[str, int]]:
+    """Aggregate actual completed/interrupted outcomes by explicit category.
+
+    Reads only ``task_feedback_events`` and ``timer_sessions`` (no schema
+    mutations). Validates ``schema_version == 1``, ``source``, and explicit
+    ``category`` (``study`` | ``entertainment``); deduplicates by
+    session/event identity; ignores issuance/acceptance/skip events and
+    malformed payloads; never infers entertainment from non-study categories.
+    """
+    counts: Dict[str, Dict[str, int]] = {
+        "study": {"completed": 0, "interrupted": 0, "total": 0},
+        "entertainment": {"completed": 0, "interrupted": 0, "total": 0},
+        "unclassified": {"completed": 0, "interrupted": 0, "total": 0},
+    }
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('task_feedback_events', 'timer_sessions')"
+        ).fetchall()
+    }
+
+    session_categories: Dict[int, Optional[str]] = {}
+    session_valid_sources = set()
+    if "timer_sessions" in tables:
+        timer_rows = conn.execute(
+            "SELECT id, reason FROM timer_sessions "
+            "WHERE status = 'ended' AND result = 'abandoned' ORDER BY id ASC"
+        ).fetchall()
+        for row in timer_rows:
+            sid = _parse_positive_int(row["id"])
+            if sid is None:
+                continue
+            reason_obj = _parse_json_object(row["reason"])
+            if _extract_trusted_source(reason_obj) is not None:
+                session_valid_sources.add(sid)
+            session_categories[sid] = _extract_explicit_outcome_category(reason_obj)
+
+    seen_keys = set()
+
+    def _record(bucket: str, kind: str, dedup_key: Tuple[Any, ...]) -> None:
+        if dedup_key in seen_keys:
+            return
+        seen_keys.add(dedup_key)
+        counts[bucket][kind] += 1
+        counts[bucket]["total"] += 1
+
+    if "task_feedback_events" in tables:
+        fb_rows = conn.execute(
+            "SELECT id, event_type, note FROM task_feedback_events ORDER BY id ASC"
+        ).fetchall()
+        for row in fb_rows:
+            event_type = row["event_type"]
+            if event_type in _OUTCOME_COMPLETED_TYPES:
+                kind = "completed"
+            elif event_type in _OUTCOME_INTERRUPTED_TYPES:
+                kind = "interrupted"
+            else:
+                continue
+
+            note_obj = _parse_json_object(row["note"])
+            sid = _extract_session_id(note_obj)
+            event_id = (
+                note_obj.get("event_id").strip()
+                if isinstance(note_obj, dict)
+                and isinstance(note_obj.get("event_id"), str)
+                and note_obj.get("event_id").strip()
+                else None
+            )
+
+            category = _extract_explicit_outcome_category(note_obj)
+            if category is None and kind == "interrupted" and sid is not None:
+                note_source = (
+                    note_obj.get("source") if isinstance(note_obj, dict) else None
+                )
+                if note_source in (None, "timer_outcome") and sid in session_categories:
+                    category = session_categories[sid]
+
+            bucket = (
+                category if category in _EXPLICIT_OUTCOME_CATEGORIES else "unclassified"
+            )
+            if sid is not None:
+                dedup_key: Tuple[Any, ...] = ("session", kind, sid)
+            elif event_id is not None:
+                dedup_key = ("event_id", kind, event_id)
+            else:
+                dedup_key = ("feedback_row", kind, int(row["id"]))
+            _record(bucket, kind, dedup_key)
+
+    for sid in sorted(session_valid_sources):
+        cat = session_categories.get(sid)
+        bucket = cat if cat in _EXPLICIT_OUTCOME_CATEGORIES else "unclassified"
+        _record(bucket, "interrupted", ("session", "interrupted", sid))
+
+    return counts

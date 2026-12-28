@@ -6,6 +6,26 @@
 // 语义与旧 static/app.js 实现逐行一致（地址/格式/舍入/静默/上限5/class/CSS var/zIndex/empty）。
 // 旧 app.js 仅保留最薄 classic facade，经 dynamic import 注入 api 后委托到此。
 
+function renderOutcomeBucket(statsBar, spanId, label, bucket) {
+  var span = document.getElementById(spanId);
+  if (!span) {
+    span = document.createElement('span');
+    span.id = spanId;
+    statsBar.appendChild(span);
+  }
+  while (span.firstChild) span.removeChild(span.firstChild);
+  span.appendChild(document.createTextNode(label + ' '));
+  var strong = document.createElement('strong');
+  if (bucket && typeof bucket === 'object') {
+    var comp = Number(bucket.completed) || 0;
+    var intr = Number(bucket.interrupted) || 0;
+    strong.textContent = comp + '完成/' + intr + '中断';
+  } else {
+    strong.textContent = '--';
+  }
+  span.appendChild(strong);
+}
+
 export async function refreshGachaStats(api) {
   try {
     var r = await api('/api/gacha/statistics');
@@ -15,6 +35,29 @@ export async function refreshGachaStats(api) {
     if (se) se.textContent = r.total_draws || 0;
     if (sr) sr.textContent = r.acceptance_rate != null ? (Math.round(r.acceptance_rate) + '%') : '--';
     if (srej) srej.textContent = r.rejections || 0;
+
+    var statsBar = document.getElementById('gachaStats');
+    if (statsBar) {
+      var outcomes = r && r.outcome_stats ? r.outcome_stats : null;
+      renderOutcomeBucket(
+        statsBar,
+        'statOutcomeStudy',
+        '学习',
+        outcomes ? outcomes.study : null
+      );
+      renderOutcomeBucket(
+        statsBar,
+        'statOutcomeEntertainment',
+        '娱乐/休息',
+        outcomes ? outcomes.entertainment : null
+      );
+      renderOutcomeBucket(
+        statsBar,
+        'statOutcomeUnclassified',
+        '未分类结果',
+        outcomes ? outcomes.unclassified : null
+      );
+    }
   } catch (e) { /* 统计失败不阻塞 */ }
 }
 

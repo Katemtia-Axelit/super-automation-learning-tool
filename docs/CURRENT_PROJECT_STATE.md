@@ -1,5 +1,30 @@
 # Current Project State
 
+## 2026-12-28 — M02 主循环 ScopeFix（#7 / #96 / #67）实施：**待 Controller 独立验证**
+
+> 任务：`DOT-LEARN-7-M02-MAIN-LOOP-SCOPEFIX-20261228-1921` · 计划令牌：`DOT_LEARN_7_M02_MAIN_LOOP_SCOPEFIX_PLAN_20261228_1921`
+> 执行模式：无头只读/编辑授权文件（未调用任何命令行工具，所有测试与 E2E 由 Controller 独立执行；仅追加本节，不改写下方历史章节）。
+
+### 本批交付（按已审阅计划 + Controller Review Supplement）
+
+| 模块 | 变更摘要 |
+|---|---|
+| `server/services/gacha.py` | ① `replace_task` 在读取候选与任何写入前严格校验 `hide_today` 与 `allow_repeat_replaced` 必须为 `bool`（拒绝 `0`/`1`/`"true"`/`None` → 400 零副作用）；② `get_statistics` 保留既有字段同时附加 `outcome_stats`。 |
+| `server/repositories/gacha_repo.py` | 新增只读 `aggregate_outcome_categories(conn)`：从 `task_feedback_events.note` 与关联 `timer_sessions.reason`（按 `session_id` 链接）聚合显式 `study` vs `entertainment`（含 `completed`/`interrupted`/`total`），严格校验 `schema_version == 1`、`source == "free_card_end"` 与显式分类，按会话/事件身份去重，忽略畸形/非法来源记录，将未分类历史记录单独暴露在 `unclassified`；绝不从非学习类别推断娱乐，绝不将发卡/接受计入完成。 |
+| `server/blueprints/gacha_bp.py` | 在 `/api/gacha/draw`、`/api/gacha/care-draw`、`/api/gacha/replace` 的 HTTP 边界通过 `_enrich_free_card_payload` 解析已批准策略并注入 `free_card_dispatchable` 与 `effective_minutes`（缺失/未批准/异常一律 fail closed 为 `False` / `None`）。 |
+| `static/modules/free-card/index.js` | ① 接受/结束表单支持显式分类选择（`study` / `entertainment` / 未分类）并从已批准「帮我选」建议带入显式分类（缺省保留未分类，绝不从自由文本推断）；② 中断路径在 `completeSession(result='abandoned')` 时将版本化 JSON（含实际活动、原因、显式分类、`session_id`）写入 `reason`，由 `timer.complete` 原子落库并写唯一一条 `abandon_task`，不再重复发送 `POST /api/task-feedback`（保留无活动 session 兜底与重试安全，支持刷新后从 `accept_task` 恢复预填）。 |
+| `static/modules/gacha/card-renderer.js` | 移除过期文案「结束时的顺利/中断反馈即将上线。」，改为「结束时请如实选择顺利或中断。」。 |
+| `static/modules/gacha/presentation.js` | `refreshGachaStats` 在 `#gachaStats` 中独立渲染 `学习`、`娱乐/休息`、`未分类结果` 完成/中断计数，绝不将娱乐标为学习。 |
+| `scripts/verify_frontend_boot.js`、`tests/characterize/test_gacha_replace_no_repeat.py`、`tests/characterize/test_ar05_card_loop_integration.py`、`tests/e2e/gacha-96-realpage.spec.js` | 对齐真实后端响应形状与合成 mock，补全严格 bool 拒绝、Factory/Legacy 双入口策略字段与回滚/幂等/显式分类统计测试，以及隔离 Chromium 真实页面主循环与中断持久化/去重端到端用例。 |
+
+### 如实登记的限制与待验证项
+
+1. **无头模式未运行测试**：本会话按 `HEADLESS EXECUTION CONSTRAINT` 未执行任何 shell 命令；以下验证需由 Controller 独立运行并裁决 PASS/FAIL/SKIP：
+   - `pytest tests/characterize/test_gacha_pool_membership.py tests/characterize/test_gacha_replace_no_repeat.py tests/characterize/test_ar05_card_loop_integration.py tests/characterize/test_task_lifecycle_owner.py tests/characterize/test_timer_single_source_contract.py`
+   - `node scripts/verify_frontend_boot.js`
+   - `npx playwright test tests/e2e/gacha-96-realpage.spec.js --config tests/e2e/playwright.config.js`
+2. **既有非自由卡历史口径**：非自由卡与历史无 `free_card_end` 元数据的完成/中断事件归入 `outcome_stats.unclassified`，未改动既有 `tasks.category` 与历史统计键语义。
+
 ## 2026-12-28 — AR05 抽卡主链路集成缺陷修复与合成闭环刻画（#17 / #66）：**待 Controller 独立验证**
 
 > 任务：`DOT-LEARN-17-66-AR05-INHERITED-20261228-1410` · 基线：`8fbce9f5c28a3ff0ae22967be2091a9978f6716c`

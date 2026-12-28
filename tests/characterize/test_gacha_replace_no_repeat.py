@@ -380,10 +380,16 @@ class FactoryReplacementNoRepeat(unittest.TestCase):
             {"replaced_task_ids": ["10"]},
             {"replaced_task_ids": [None]},
             {"allow_repeat_replaced": "true"},
+            {"allow_repeat_replaced": "false"},
             {"allow_repeat_replaced": 1},
+            {"allow_repeat_replaced": 0},
             {"allow_repeat_replaced": None},
             {"hide_today": "yes"},
+            {"hide_today": "true"},
+            {"hide_today": "false"},
+            {"hide_today": 1},
             {"hide_today": 0},
+            {"hide_today": None},
         ]
         with TemporaryDirectory(prefix="lt_chain_badfields_") as temp:
             port = available_port()

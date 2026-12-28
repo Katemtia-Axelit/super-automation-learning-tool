@@ -248,7 +248,7 @@ function createCardRenderer(deps) {
       (isFreeCard
         ? (freeMinutes === null
           ? '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;line-height:1.4">自由卡：本次没有可用的已批准时长（25/55 分钟），暂不能开始。</div>'
-          : '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;line-height:1.4">自由卡：本次时长 ' + freeMinutes + ' 分钟（来自策略本次发行）；结束时的顺利/中断反馈即将上线。</div>')
+          : '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;line-height:1.4">自由卡：本次时长 ' + freeMinutes + ' 分钟（来自策略本次发行）；结束时请如实选择顺利或中断。</div>')
         : '') +
       '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
       '<span style="font-size:.75rem;color:var(--text-muted);display:flex;align-items:center;gap:3px"><i class="fa-solid fa-clock" style="color:var(--gold);font-size:.7rem"></i>' +
