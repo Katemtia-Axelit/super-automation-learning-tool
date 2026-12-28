@@ -666,7 +666,9 @@ const lifecycleCtx = {
       ) {
         try {
           gachaOwner.showFeedbackAnomalyHint(res.anomaly_hint);
-        } catch (e) { /* ignore hint render failure */ }
+        } catch (e) {
+          // ignore hint render failure
+        }
       }
       return res;
     }).catch(function (e) {
