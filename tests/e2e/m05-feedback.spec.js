@@ -440,3 +440,122 @@ test('5) three real skip_task feedbacks persist same_day_refusal_spike without r
   await hint.locator('[data-m05-dismiss-hint="1"]').click();
   await expect(hint).toHaveCount(0);
 });
+
+test('6) workbench full prompt and clipboard fallback export policy history, task feedback breakdown/events, and handle empty input', async ({ page, context }) => {
+  const histDir = path.join(path.dirname(policyFilePath()), 'history');
+  const histEntryPath = path.join(histDir, '000001-2026-10-21.1-abcdef123456.json');
+
+  try {
+    fs.mkdirSync(histDir, { recursive: true });
+    fs.writeFileSync(
+      histEntryPath,
+      JSON.stringify({
+        sequence: 1,
+        new_version: '2026-10-21.1',
+        previous_version: '2026-10-20.1',
+        published_at: '2026-10-21T12:00:00Z',
+        effect_summary: '初始化合成策略：维持自由卡中性并略降工作类比例',
+      }, null, 2),
+      'utf8',
+    );
+
+    const baseUrl = await openApp(page, context);
+    resetTasks([
+      { id: 1, name: 'ctx-study', minutes: 25, category: 'study' },
+      { id: 2, name: 'ctx-work', minutes: 25, category: 'work' },
+    ]);
+
+    const fbPost = await page.evaluate(async () => {
+      const r1 = await fetch('/api/task-feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task_id: 1,
+          event_type: 'skip_task',
+          reason_category: 'state_issue',
+          reason_detail: 'tired_today',
+          completion_status: 'skipped',
+        }),
+      });
+      const r2 = await fetch('/api/task-feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task_id: 2,
+          event_type: 'finish_on_time',
+          reason_category: 'other',
+        }),
+      });
+      return { s1: r1.status, s2: r2.status };
+    });
+    expect(fbPost).toEqual({ s1: 201, s2: 201 });
+
+    // Force clipboard rejection to verify fallback receives identical full prompt.
+    await page.evaluate(() => {
+      try {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: () => Promise.reject(new Error('clipboard denied')),
+          },
+        });
+      } catch (_e) {}
+    });
+
+    await page.click('.nav-btn[data-page="config"]');
+    await expect(page.locator('#agentWorkbenchOpenBtn')).toBeVisible();
+    const ctxResp = page.waitForResponse(
+      (r) => r.url().startsWith(baseUrl + '/api/agent-policy/context') && r.request().method() === 'GET',
+    );
+    await page.click('#agentWorkbenchOpenBtn');
+    expect((await ctxResp).status()).toBe(200);
+    await expect(page.locator('#agentWorkbenchModal')).toBeVisible();
+
+    const fullPrompt = await page.locator('#agentWorkbenchContextView').inputValue();
+    expect(fullPrompt).toContain('## 策略历史版本');
+    expect(fullPrompt).toContain('版本 2026-10-21.1（前序：2026-10-20.1）');
+    expect(fullPrompt).toContain('初始化合成策略：维持自由卡中性并略降工作类比例');
+    expect(fullPrompt).toContain('2026-10-21T12:00:00Z');
+    expect(fullPrompt).toContain('任务反馈事件总计：2（分类分布：finish_on_time=1，skip_task=1）');
+    expect(fullPrompt).toContain('### 近期任务反馈事件');
+    expect(fullPrompt).toContain('task#1 [study] 事件=skip_task 状态=skipped 原因=state_issue / tired_today @ ');
+    expect(fullPrompt).toContain('task#2 [work] 事件=finish_on_time 状态=- 原因=other @ ');
+    expect(fullPrompt).toContain('schema_version=1');
+    expect(fullPrompt).toContain('effect_summary');
+    expect(fullPrompt).toContain('[0, 1]');
+    expect(fullPrompt).toContain('policy');
+    expect(fullPrompt).toContain('受控发布器');
+    expect(fullPrompt).toContain('禁止自动发布');
+
+    await page.click('#agentWorkbenchCopyFullBtn');
+    await expect(page.locator('#agentWorkbenchCopyFallback')).toBeVisible();
+    expect(await page.locator('#agentWorkbenchCopyFallbackText').inputValue()).toBe(fullPrompt);
+
+    // Empty input / empty history safe rendering
+    fs.rmSync(histDir, { recursive: true, force: true });
+    resetTasks([]);
+    const emptyCtxResp = page.waitForResponse(
+      (r) => r.url().startsWith(baseUrl + '/api/agent-policy/context') && r.request().method() === 'GET',
+    );
+    await page.click('#agentWorkbenchRefreshCtxBtn');
+    expect((await emptyCtxResp).status()).toBe(200);
+
+    const emptyPrompt = await page.locator('#agentWorkbenchContextView').inputValue();
+    expect(emptyPrompt).toContain('## 策略历史版本');
+    expect(emptyPrompt).toContain('暂无历史版本');
+    expect(emptyPrompt).toContain('任务反馈事件总计：0（分类分布：暂无）');
+    expect(emptyPrompt).toContain('不得虚构');
+    expect(emptyPrompt).toContain('schema_version=1');
+    expect(emptyPrompt).toContain('受控发布器');
+    expect(emptyPrompt).toContain('禁止自动发布');
+    expect(emptyPrompt).not.toContain('undefined');
+    expect(emptyPrompt).not.toContain('null');
+    expect(emptyPrompt).not.toContain('NaN');
+
+    await page.click('#agentWorkbenchCopyFullBtn');
+    await expect(page.locator('#agentWorkbenchCopyFallback')).toBeVisible();
+    expect(await page.locator('#agentWorkbenchCopyFallbackText').inputValue()).toBe(emptyPrompt);
+  } finally {
+    fs.rmSync(histDir, { recursive: true, force: true });
+  }
+});
