@@ -39,7 +39,9 @@ import sqlite3
 # 因此这里把期望值更新为当前真实值，并 **扩大** 覆盖面到全部 14 个 BP ——
 # 断言强度只增不减（原先只查 3 个 BP，现在查 14 个）。
 EXPECTED_ROUTE_COUNTS = {
-    "tasks": 10,       # + GET /api/dependencies（Stage 2 归入 tasks 域）
+    # + GET /api/dependencies（Stage 2 归入 tasks 域）
+    # + GET /api/tasks/archived, POST /api/tasks/<int:task_id>/archive（M03）
+    "tasks": 12,
     # AR03-ROUTE-G02（Issue #59-a）：抽卡域补齐 ``free-card/suggestion``
     # （只读的「帮我选」端点）。``multi-draw`` **不实现**（产品语义未定，
     # 见 PLAN_AR03_GAP_ISSUES.md §3 B-b-4 / 开放问题 Q2）⇒ 7 而非 8。
@@ -57,7 +59,9 @@ EXPECTED_ROUTE_COUNTS = {
     # + GET /api/agent-policy/context, POST /api/agent-policy/preview, GET /api/agent-policy/rollback-info
     "agent_policy": 4,
     "prompts": 5,      # Stage 6
-    "agent": 9,        # Stage 6
+    # Stage 6 (9) + M03: GET /api/agent/context, GET /api/agent/litorbit/read,
+    # POST /api/agent/litorbit/command
+    "agent": 12,
 }
 
 #: **仍是 stub** 的 BP 模块（没有 Blueprint 实例，属性访问会惰性触发
