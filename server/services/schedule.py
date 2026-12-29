@@ -89,6 +89,37 @@ def get_daily(conn, date_str: Optional[str]) -> List[Dict[str, Any]]:
     return schedule_repo.get_daily_schedule(conn, date_str or _today())
 
 
+def get_daily_schedule_read(conn, date_str: str) -> Dict[str, Any]:
+    """M03 命名只读：返回某日日程与对应星期模板（含课程/固定日程，纯读）。"""
+    from server.repositories import schedule_repo
+
+    weekday = datetime.strptime(date_str, "%Y-%m-%d").weekday()
+    daily_entries = schedule_repo.get_daily_schedule(conn, date_str)
+    weekly_template = schedule_repo.list_weekly_by_day(conn, weekday)
+    return {
+        "date": date_str,
+        "weekday": weekday,
+        "daily_entries": daily_entries,
+        "weekly_template": weekly_template,
+    }
+
+
+def get_cross_day_schedule_read(
+    conn, start_date: str, end_date: str
+) -> Dict[str, Any]:
+    """M03 命名只读：返回跨日日程与每周模板（纯读）。"""
+    from server.repositories import schedule_repo
+
+    entries = schedule_repo.list_daily_schedules_range(conn, start_date, end_date)
+    weekly_template = schedule_repo.get_weekly_schedule(conn)
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "entries": entries,
+        "weekly_template": weekly_template,
+    }
+
+
 def save_daily_action(
     date_str: Optional[str], slot_id: Any, activity: Any, notes: Any
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -166,7 +197,9 @@ __all__ = [
     "SCHEDULE_SLOTS",
     "add_activity_action",
     "delete_activity_action",
+    "get_cross_day_schedule_read",
     "get_daily",
+    "get_daily_schedule_read",
     "get_weekly",
     "list_activities",
     "save_daily_action",

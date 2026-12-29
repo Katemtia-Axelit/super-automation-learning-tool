@@ -12,7 +12,7 @@ Conventions:
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 # =============================================================================
@@ -39,6 +39,34 @@ def get_active_session(conn) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+def list_sessions_by_date(conn, date_str: str) -> List[Dict[str, Any]]:
+    """Return all timer sessions started on `date_str` ('YYYY-MM-DD') joined with task metadata."""
+    return list_sessions_range(conn, date_str, date_str)
+
+
+def list_sessions_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return all timer sessions whose started_at date falls in [start_date, end_date]."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT ts.id, ts.task_id, ts.started_at, ts.ended_at,
+               ts.planned_minutes, ts.actual_minutes, ts.paused_seconds,
+               ts.status, ts.result, ts.reason, ts.notes, ts.created_at,
+               t.name AS task_name, t.category AS task_category,
+               t.task_type AS task_type
+        FROM timer_sessions ts
+        LEFT JOIN tasks t ON ts.task_id = t.id
+        WHERE substr(ts.started_at, 1, 10) >= ?
+          AND substr(ts.started_at, 1, 10) <= ?
+        ORDER BY ts.started_at ASC, ts.id ASC
+        """,
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
 def find_running_session(conn) -> Optional[Dict[str, Any]]:
     """Return the latest strictly-running session, or None.
 
@@ -55,6 +83,34 @@ def find_running_session(conn) -> Optional[Dict[str, Any]]:
     )
     row = cur.fetchone()
     return dict(row) if row else None
+
+
+def list_sessions_by_date(conn, date_str: str) -> List[Dict[str, Any]]:
+    """Return all timer sessions started on `date_str` ('YYYY-MM-DD') joined with task metadata."""
+    return list_sessions_range(conn, date_str, date_str)
+
+
+def list_sessions_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return all timer sessions whose started_at date falls in [start_date, end_date]."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT ts.id, ts.task_id, ts.started_at, ts.ended_at,
+               ts.planned_minutes, ts.actual_minutes, ts.paused_seconds,
+               ts.status, ts.result, ts.reason, ts.notes, ts.created_at,
+               t.name AS task_name, t.category AS task_category,
+               t.task_type AS task_type
+        FROM timer_sessions ts
+        LEFT JOIN tasks t ON ts.task_id = t.id
+        WHERE substr(ts.started_at, 1, 10) >= ?
+          AND substr(ts.started_at, 1, 10) <= ?
+        ORDER BY ts.started_at ASC, ts.id ASC
+        """,
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
 
 
 def find_paused_session(conn) -> Optional[Dict[str, Any]]:
@@ -75,6 +131,34 @@ def find_paused_session(conn) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+def list_sessions_by_date(conn, date_str: str) -> List[Dict[str, Any]]:
+    """Return all timer sessions started on `date_str` ('YYYY-MM-DD') joined with task metadata."""
+    return list_sessions_range(conn, date_str, date_str)
+
+
+def list_sessions_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return all timer sessions whose started_at date falls in [start_date, end_date]."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT ts.id, ts.task_id, ts.started_at, ts.ended_at,
+               ts.planned_minutes, ts.actual_minutes, ts.paused_seconds,
+               ts.status, ts.result, ts.reason, ts.notes, ts.created_at,
+               t.name AS task_name, t.category AS task_category,
+               t.task_type AS task_type
+        FROM timer_sessions ts
+        LEFT JOIN tasks t ON ts.task_id = t.id
+        WHERE substr(ts.started_at, 1, 10) >= ?
+          AND substr(ts.started_at, 1, 10) <= ?
+        ORDER BY ts.started_at ASC, ts.id ASC
+        """,
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
 def find_active_for_task(conn, task_id: int) -> Optional[Dict[str, Any]]:
     """Return running session for a specific task (re-entry guard), or None.
 
@@ -87,6 +171,34 @@ def find_active_for_task(conn, task_id: int) -> Optional[Dict[str, Any]]:
     )
     row = cur.fetchone()
     return dict(row) if row else None
+
+
+def list_sessions_by_date(conn, date_str: str) -> List[Dict[str, Any]]:
+    """Return all timer sessions started on `date_str` ('YYYY-MM-DD') joined with task metadata."""
+    return list_sessions_range(conn, date_str, date_str)
+
+
+def list_sessions_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return all timer sessions whose started_at date falls in [start_date, end_date]."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT ts.id, ts.task_id, ts.started_at, ts.ended_at,
+               ts.planned_minutes, ts.actual_minutes, ts.paused_seconds,
+               ts.status, ts.result, ts.reason, ts.notes, ts.created_at,
+               t.name AS task_name, t.category AS task_category,
+               t.task_type AS task_type
+        FROM timer_sessions ts
+        LEFT JOIN tasks t ON ts.task_id = t.id
+        WHERE substr(ts.started_at, 1, 10) >= ?
+          AND substr(ts.started_at, 1, 10) <= ?
+        ORDER BY ts.started_at ASC, ts.id ASC
+        """,
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
 
 
 # =============================================================================
@@ -181,6 +293,8 @@ __all__ = [
     "find_running_session",
     "find_paused_session",
     "find_active_for_task",
+    "list_sessions_by_date",
+    "list_sessions_range",
     "create_session",
     "mark_completed",
     "accumulate_pause",

@@ -4,7 +4,7 @@ AR03-SCHEMA-G01 / Issue #58 + #62。
 
 本模块 **不含任何 DDL**：它只做三件事 ——
 
-1. 导出 ``REQUIRED_TABLES``（16 张集中业务表的权威清单）；
+1. 导出 ``REQUIRED_TABLES``（17 张集中业务表的权威清单）；
 2. 把编排委托给各 **域模块** 的 ``ensure_schema()``；
 3. 保留历史函数名（``ensure_indexes`` / ``ensure_task_dependency_schema`` /
    ``ensure_schedule_schema`` / ``ensure_timer_schema`` /
@@ -24,6 +24,7 @@ AR03-SCHEMA-G01 / Issue #58 + #62。
 ``schema/state.py``     ``daily_user_state`` ``state_assessments``
                         ``user_schedule`` ``daily_schedules`` ``activities``
 ``schema/feedback.py``  ``task_feedback_events`` ``task_completion_feedback``
+``schema/records.py``   ``records``
 ======================  ====================================================
 
 另有两张表由 **专用 Store** 自主管理，**不在** 集中 Schema 内：
@@ -38,11 +39,12 @@ from typing import FrozenSet, Tuple
 
 from . import feedback as _feedback
 from . import gacha as _gacha
+from . import records as _records
 from . import state as _state
 from . import tasks as _tasks
 from . import timer as _timer
 
-#: 集中 Schema 管理的 **16** 张业务表（与门禁
+#: 集中 Schema 管理的 **17** 张业务表（与门禁
 #: ``scripts/check_schema_consistency.py`` 的 ``CENTRAL_TABLES`` 逐字一致）。
 #:
 #: 类型为 ``frozenset``：调用方既需要 **集合语义**（差集/包含判断），
@@ -71,6 +73,8 @@ REQUIRED_TABLES: FrozenSet[str] = frozenset(
         # 反馈域
         "task_feedback_events",
         "task_completion_feedback",
+        # 记录域（M03）
+        "records",
     )
 )
 
@@ -93,6 +97,7 @@ REQUIRED_TABLES_ORDERED: Tuple[str, ...] = (
     "activities",
     "task_feedback_events",
     "task_completion_feedback",
+    "records",
 )
 
 
@@ -103,7 +108,7 @@ REQUIRED_TABLES_ORDERED: Tuple[str, ...] = (
 def ensure_all(conn) -> None:
     """按依赖顺序运行全部域模块的幂等迁移（空库可成功）。
 
-    顺序：任务域 → 抽卡域 → 计时器域 → 状态域 → 反馈域 → 索引。
+    顺序：任务域 → 抽卡域 → 计时器域 → 状态域 → 反馈域 → 记录域 → 索引。
     任务域最先，因为其余域的表都对 ``tasks`` 有外键引用。
     """
     _tasks.ensure_schema(conn)
@@ -111,6 +116,7 @@ def ensure_all(conn) -> None:
     _timer.ensure_schema(conn)
     _state.ensure_schema(conn)
     _feedback.ensure_schema(conn)
+    _records.ensure_schema(conn)
     _tasks.ensure_indexes(conn)
 
 
@@ -158,6 +164,11 @@ def migrate_legacy_schedule_tables(conn) -> None:
     _state._migrate_legacy_schedule_tables(conn)
 
 
+def ensure_records_schema(conn) -> None:
+    """转发到 ``server.schema.records.ensure_schema``。"""
+    _records.ensure_schema(conn)
+
+
 __all__ = [
     "REQUIRED_TABLES",
     "REQUIRED_TABLES_ORDERED",
@@ -165,6 +176,7 @@ __all__ = [
     "ensure_assessment_schema",
     "ensure_daily_state_schema",
     "ensure_indexes",
+    "ensure_records_schema",
     "ensure_schedule_schema",
     "ensure_task_dependency_schema",
     "ensure_task_feedback_events_schema",

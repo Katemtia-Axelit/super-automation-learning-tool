@@ -92,6 +92,48 @@ def get_daily_schedule(conn, date: str) -> List[Dict[str, Any]]:
     ]
 
 
+def list_daily_schedules_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return daily schedule rows across [start_date, end_date] inclusive (pure read)."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, date, time_slot, activity, notes FROM daily_schedules "
+        "WHERE date >= ? AND date <= ? ORDER BY date ASC, time_slot ASC",
+        (start_date, end_date),
+    )
+    return [
+        {
+            "id": r["id"],
+            "date": r["date"],
+            "slot_id": r["time_slot"],
+            "activity": r["activity"] or "",
+            "notes": r["notes"] or "",
+        }
+        for r in cur.fetchall()
+    ]
+
+
+def list_weekly_by_day(conn, day_of_week: int) -> List[Dict[str, Any]]:
+    """Return weekly schedule/course template entries for `day_of_week` (0=Mon..6=Sun)."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, day_of_week, time_slot, activity, is_regular FROM user_schedule "
+        "WHERE day_of_week = ? ORDER BY time_slot ASC",
+        (int(day_of_week),),
+    )
+    return [
+        {
+            "id": r["id"],
+            "day_of_week": r["day_of_week"],
+            "slot_id": r["time_slot"],
+            "activity": r["activity"] or "",
+            "is_regular": bool(r["is_regular"]),
+        }
+        for r in cur.fetchall()
+    ]
+
+
 def save_daily_schedule(conn, date_str, slot_id, activity, notes) -> None:
     """UPSERT a daily_schedules row for (date, slot_id).
 
@@ -163,6 +205,8 @@ __all__ = [
     "get_weekly_schedule",
     "save_weekly_entry",
     "get_daily_schedule",
+    "list_daily_schedules_range",
+    "list_weekly_by_day",
     "save_daily_schedule",
     "list_activities",
     "find_activity_by_name",

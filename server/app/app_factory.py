@@ -42,6 +42,7 @@ from server.blueprints.discard_bp import discard_bp
 # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）：agent_bp —— Agent 域（9 条路由）。
 # 含 **内建** 的「AI 不得写 Obsidian」403 禁令（不再依赖兼容桥注入）。
 from server.blueprints.agent_bp import agent_bp
+from server.blueprints.records_bp import records_bp
 
 
 #: 本工厂注册的 **全部** Blueprint（顺序即注册顺序）。
@@ -63,6 +64,7 @@ REGISTERED_BLUEPRINTS = (
     prompts_bp,
     discard_bp,
     agent_bp,
+    records_bp,
     health_bp,
 )
 
@@ -161,6 +163,7 @@ def create_app(config=None):
     # AR03-ROUTE-G03 / Issue #59-b（批次 B-b-3）：Agent 域 9 条路由。
     # ⚠️ ``/api/agent/save-note`` 的 403 禁令 **内建** 在 agent_bp 里。
     app.register_blueprint(agent_bp)              # agents / prompt / raw / vault / process / save-note / import-tasks
+    app.register_blueprint(records_bp)            # M03 records / named reads / litorbit
 
     # AR03-ROUTE-G03（#59-b）B-b-4：兼容桥 **已退役**（墓碑文件，
     # ``server/app/legacy_compat.py``）。装配流程 **不再** import 它。

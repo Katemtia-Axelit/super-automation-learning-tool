@@ -155,9 +155,59 @@ def validate_period(period: str) -> Optional[str]:
     return None
 
 
+def get_daily_sleep_read(conn, date_str: str) -> Dict[str, Any]:
+    """M03 named read: single-day sleep & daily state snapshot."""
+    from server.repositories import state_repo
+
+    row = state_repo.get_daily_state_by_date(conn, date_str)
+    if not row:
+        return {
+            "date": date_str,
+            "has_record": False,
+            "bed_time": None,
+            "sleep_early_streak": 0,
+            "daily_tone": "normal",
+            "energy": {"morning": None, "afternoon": None, "evening": None},
+        }
+    return {
+        "date": date_str,
+        "has_record": row.get("bed_time") is not None,
+        "bed_time": row.get("bed_time"),
+        "sleep_early_streak": row.get("sleep_early_streak") or 0,
+        "daily_tone": row.get("daily_tone") or "normal",
+        "energy": {
+            "morning": row.get("energy_morning"),
+            "afternoon": row.get("energy_afternoon"),
+            "evening": row.get("energy_evening"),
+        },
+    }
+
+
+def get_cross_day_sleep_read(
+    conn, start_date: str, end_date: str
+) -> Dict[str, Any]:
+    """M03 named read: cross-day sleep & state range."""
+    from server.repositories import state_repo
+
+    rows = state_repo.list_sleep_range(conn, start_date, end_date)
+    assessments = state_repo.list_assessments_range(conn, start_date, end_date)
+    sleep_rows = [r for r in rows if r.get("bed_time")]
+    latest_streak = sleep_rows[-1].get("sleep_early_streak", 0) if sleep_rows else 0
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "days_with_sleep": len(sleep_rows),
+        "latest_streak": latest_streak or 0,
+        "items": rows,
+        "assessments": assessments,
+    }
+
+
 __all__ = [
     "ASSESSMENT_QUESTIONS",
     "calculate_state_scores",
+    "get_cross_day_sleep_read",
+    "get_daily_sleep_read",
     "validate_bed_time",
     "compute_sleep_streak",
     "aggregate_correlation",

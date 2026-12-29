@@ -79,6 +79,7 @@ from server.blueprints.feedback_bp import feedback_bp
 from server.blueprints.timer_bp import timer_bp
 from server.blueprints.index_bp import index_bp
 from server.blueprints.agent_policy_bp import agent_policy_bp
+from server.blueprints.records_bp import records_bp
 
 # 让 Blueprint 读到与 legacy 相同的配置子对象（否则 ``GET /api/config``
 # 会自己再去读 ``config/config.json``）。
@@ -113,6 +114,7 @@ for _bp in (
     timer_bp,
     index_bp,
     agent_policy_bp,
+    records_bp,
 ):
     app.register_blueprint(_bp)
 del _bp, _section, _value

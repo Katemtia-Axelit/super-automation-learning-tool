@@ -34,12 +34,25 @@ def list_tasks():
     unlocked_only = (
         request.args.get("unlocked_only", "true").lower() == "true"
     )
+    include_archived = (
+        request.args.get("include_archived", "false").lower() == "true"
+    )
+    archived_only = (
+        request.args.get("archived_only", "false").lower() == "true"
+    )
     return jsonify(
         tasks_service.list_tasks_action(
             include_completed=include_completed,
             unlocked_only=unlocked_only,
+            include_archived=include_archived,
+            archived_only=archived_only,
         )
     )
+
+
+@tasks_bp.route("/tasks/archived", methods=["GET"])
+def list_archived_tasks():
+    return jsonify(tasks_service.list_archived_tasks_action())
 
 
 @tasks_bp.route("/tasks/<int:task_id>", methods=["GET"])
@@ -127,6 +140,22 @@ def skip_task(task_id):
 def refuse_task(task_id):
     tasks_service.refuse_task_action(task_id)
     return jsonify({"message": "Refusal recorded"})
+
+
+@tasks_bp.route("/tasks/<int:task_id>/archive", methods=["POST"])
+def archive_task(task_id):
+    raw = request.get_json(silent=True)
+    if raw is not None and not isinstance(raw, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
+    data = raw or {}
+    outcome, payload, error = tasks_service.archive_task_action(
+        task_id, reason=data.get("reason")
+    )
+    if outcome == "not_found":
+        return jsonify({"error": "Task not found"}), 404
+    if error is not None:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
 
 
 @tasks_bp.route("/dependencies", methods=["GET"])
