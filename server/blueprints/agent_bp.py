@@ -263,4 +263,52 @@ def agent_import_tasks():
     return jsonify(payload)
 
 
+# =============================================================================
+# GET /api/agent/context —— M03 只读上下文（含活跃任务与 M03 摘要）
+# =============================================================================
+
+@agent_bp.route("/agent/context", methods=["GET"])
+def agent_context():
+    """只读返回既有 Agent 任务上下文 + M03 按日/跨日摘要。"""
+    payload, error = agent_service.build_m03_agent_context_action(
+        date_str=request.args.get("date"),
+        start_date=request.args.get("start_date"),
+        end_date=request.args.get("end_date"),
+    )
+    if error is not None:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
+
+
+# =============================================================================
+# GET /api/agent/litorbit/read & POST /api/agent/litorbit/command
+# =============================================================================
+
+@agent_bp.route("/agent/litorbit/read", methods=["GET"])
+def agent_litorbit_read():
+    """Litorbit 薄只读入口。"""
+    payload, error, status = agent_service.litorbit_read_action(
+        dict(request.args)
+    )
+    if error is not None:
+        return jsonify({"error": error}), status
+    return jsonify(payload), status
+
+
+@agent_bp.route("/agent/litorbit/command", methods=["POST"])
+def agent_litorbit_command():
+    """Litorbit 薄命令入口（拒绝 Vault 写入）。"""
+    raw = request.get_json(silent=True)
+    if raw is None:
+        data = {}
+    elif not isinstance(raw, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
+    else:
+        data = raw
+    payload, error, status = agent_service.litorbit_command_action(data)
+    if error is not None:
+        return jsonify({"error": error}), status
+    return jsonify(payload), status
+
+
 __all__ = ["agent_bp"]

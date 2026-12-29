@@ -37,6 +37,8 @@ __all__ = [
     "CARD_TYPE_MICRO",
     "CARD_TYPE_STANDARD",
     "LEGACY_TASK_TYPE_ALIASES",
+    "archive_task",
+    "archive_task_action",
     "build_dependency_graph",
     "blocked_message",
     "complete_task",
@@ -49,6 +51,9 @@ __all__ = [
     "get_dependents_action",
     "get_task",
     "get_task_action",
+    "get_task_behavior_read",
+    "list_archived_tasks",
+    "list_archived_tasks_action",
     "list_tasks",
     "list_tasks_action",
     "migrate_dependency_data",
@@ -172,16 +177,26 @@ def list_tasks(
     *,
     include_completed: bool = False,
     unlocked_only: bool = False,
+    include_archived: bool = False,
+    archived_only: bool = False,
 ) -> List[Dict[str, Any]]:
-    """列出任务（HTTP 层已把 query 参数解析成 bool；非 HTTP 调用默认 False）。"""
+    """列出任务（默认排除已归档任务；可通过 ``include_archived`` / ``archived_only`` 查询）。"""
     tasks = [
         _normalize_task_row(row)
         for row in task_repo.list_tasks(
             conn,
             include_completed=include_completed,
             unlocked_only=unlocked_only,
+            include_archived=include_archived,
+            archived_only=archived_only,
         )
     ]
+    return list(tags_service.attach_task_tags(conn, tasks))
+
+
+def list_archived_tasks(conn) -> List[Dict[str, Any]]:
+    """列出已归档任务（保留全部历史字段与标签）。"""
+    tasks = [_normalize_task_row(row) for row in task_repo.list_archived_tasks(conn)]
     return list(tags_service.attach_task_tags(conn, tasks))
 
 
@@ -305,8 +320,11 @@ def update_task(
             return "", resolved
         new_task_type = resolved
 
-    if task_repo.get_task(conn, task_id) is None:
+    existing_task = task_repo.get_task(conn, task_id)
+    if existing_task is None:
         return "not_found", None
+    if existing_task.get("is_archived"):
+        return "", "任务已归档，无法编辑"
 
     new_prereqs: Optional[List[int]] = None
     is_unlocked: Optional[int] = None
@@ -353,12 +371,60 @@ def update_task(
     return "updated", None
 
 
+def archive_task(
+    conn,
+    task_id: int,
+    *,
+    reason: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+    """#95 归档任务：保留全部历史，排除活跃/抽卡/换牌，清理下游前置依赖并重算解锁。
+
+    返回 ``(outcome, payload, error)``：
+
+    * ``("archived", {...}, None)`` —— 成功（重复归档幂等保留原归档时间）；
+    * ``("not_found", None, None)`` —— → 404；
+    * ``("invalid", None, message)`` —— → 400。
+    """
+    clean_reason: Optional[str] = None
+    if reason is not None:
+        if not isinstance(reason, str):
+            return "invalid", None, "archive reason must be a string"
+        stripped = reason.strip()
+        if len(stripped) > 256:
+            return "invalid", None, "archive reason too long"
+        clean_reason = stripped or None
+
+    task = task_repo.get_task(conn, task_id)
+    if task is None:
+        return "not_found", None, None
+
+    already_archived = bool(task.get("is_archived"))
+    now_iso = (now or datetime.now()).isoformat()
+    effective_reason = None if already_archived else clean_reason
+    meta = task_repo.archive_task(
+        conn, task_id, archived_at=now_iso, reason=effective_reason
+    )
+    updated = get_task(conn, task_id)
+    return (
+        "archived",
+        {
+            "archived": True,
+            "already_archived": already_archived,
+            "task_id": task_id,
+            "archived_at": updated.get("archived_at") if updated else now_iso,
+            "archive_reason": updated.get("archive_reason") if updated else clean_reason,
+            "detached_dependent_ids": meta["detached_dependent_ids"],
+            "task": updated,
+        },
+        None,
+    )
+
+
 def delete_task(conn, task_id: int) -> bool:
-    """删除任务；不存在返回 ``False``（→ 404）。"""
-    if task_repo.get_task(conn, task_id) is None:
-        return False
-    task_repo.delete_task(conn, task_id)
-    return True
+    """删除任务（统一收口为原子历史保留归档）；不存在返回 ``False``（→ 404）。"""
+    outcome, _payload, _error = archive_task(conn, task_id, reason="deleted")
+    return outcome == "archived"
 
 
 def complete_task(
@@ -388,6 +454,8 @@ def _finish_task(
     task = task_repo.get_task(conn, task_id)
     if task is None:
         return "not_found", None, None
+    if task.get("is_archived"):
+        return "blocked", None, "任务已归档"
     blocked = task_repo.blocked_message(conn, task)
     if blocked:
         return "blocked", None, blocked
@@ -492,10 +560,71 @@ def build_dependency_graph(conn) -> Dict[str, Any]:
 # 异常路径同样回滚（``test_stage3_gacha_domain.py::事务原子性`` 锁定）。
 
 
+def get_task_behavior_read(
+    conn,
+    *,
+    date_str: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """M03 低耦合命名只读：按日或跨日汇总任务、反馈与抽卡行为。"""
+    from server.repositories import feedback_repo, gacha_repo
+
+    s_date = start_date or date_str or datetime.now().strftime("%Y-%m-%d")
+    e_date = end_date or date_str or s_date
+
+    tasks_activity = task_repo.list_tasks_activity_range(conn, s_date, e_date)
+    feedback_events = feedback_repo.list_events_range(conn, s_date, e_date)
+    completion_feedback = feedback_repo.list_completion_feedback_range(
+        conn, s_date, e_date
+    )
+    gacha_records = gacha_repo.list_gacha_records_range(conn, s_date, e_date)
+    rejections = gacha_repo.list_rejections_range(conn, s_date, e_date)
+
+    completed_in_range = [
+        t
+        for t in tasks_activity
+        if t.get("completed")
+        and (
+            str(t.get("last_completed_at") or "")[:10] >= s_date
+            and str(t.get("last_completed_at") or "")[:10] <= e_date
+            or (
+                str(t.get("updated_at") or "")[:10] >= s_date
+                and str(t.get("updated_at") or "")[:10] <= e_date
+            )
+        )
+    ]
+    archived_in_range = [
+        t
+        for t in tasks_activity
+        if t.get("is_archived")
+        and str(t.get("archived_at") or "")[:10] >= s_date
+        and str(t.get("archived_at") or "")[:10] <= e_date
+    ]
+    return {
+        "start_date": s_date,
+        "end_date": e_date,
+        "tasks_touched": len(tasks_activity),
+        "completed_count": len(completed_in_range),
+        "archived_count": len(archived_in_range),
+        "gacha_draws": sum(1 for g in gacha_records if g.get("refusal_reason") is None),
+        "gacha_rejections": len(rejections),
+        "feedback_event_count": len(feedback_events),
+        "completion_feedback_count": len(completion_feedback),
+        "tasks": tasks_activity,
+        "feedback_events": feedback_events,
+        "completion_feedback": completion_feedback,
+        "gacha_records": gacha_records,
+        "rejections": rejections,
+    }
+
+
 def list_tasks_action(
     *,
     include_completed: bool = False,
     unlocked_only: bool = False,
+    include_archived: bool = False,
+    archived_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """只读：列出任务。"""
     with service_transaction(commit=False) as conn:
@@ -503,7 +632,25 @@ def list_tasks_action(
             conn,
             include_completed=include_completed,
             unlocked_only=unlocked_only,
+            include_archived=include_archived,
+            archived_only=archived_only,
         )
+
+
+def list_archived_tasks_action() -> List[Dict[str, Any]]:
+    """只读：列出已归档任务（保留完整历史）。"""
+    with service_transaction(commit=False) as conn:
+        return list_archived_tasks(conn)
+
+
+def archive_task_action(
+    task_id: int,
+    *,
+    reason: Optional[str] = None,
+) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+    """#95 归档任务（自持事务：状态归档、JSON 前置清理与解锁重算原子提交或回滚）。"""
+    with service_transaction() as conn:
+        return archive_task(conn, task_id, reason=reason)
 
 
 def get_task_action(task_id: int) -> Optional[Dict[str, Any]]:
@@ -535,7 +682,7 @@ def update_task_action(
 
 
 def delete_task_action(task_id: int) -> bool:
-    """删除任务（自持事务）。"""
+    """删除任务（自持事务；统一收口为原子历史保留归档）。"""
     with service_transaction() as conn:
         return delete_task(conn, task_id)
 

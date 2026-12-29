@@ -35,6 +35,7 @@ from . import health_bp
 from . import index_bp
 from . import knowledge_bp
 from . import prompts_bp
+from . import records_bp
 from . import schedule_bp
 from . import state_bp
 from . import tags_bp
@@ -58,6 +59,7 @@ __all__ = [
     "prompts_bp",
     "discard_bp",
     "agent_bp",
+    "records_bp",
 ]
 
 # PEP 562 lazy attribute resolution for stub BP modules.

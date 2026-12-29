@@ -55,6 +55,8 @@ __all__ = [
     "AGENT_CONFIG",
     "INPUT_TYPE_LABELS",
     "SUBJECT_MAP",
+    "build_m03_agent_context",
+    "build_m03_agent_context_action",
     "build_task_context",
     "build_task_context_action",
     "build_process_user_message",
@@ -63,6 +65,8 @@ __all__ = [
     "list_agents",
     "list_raw_files",
     "list_vault_files",
+    "litorbit_command_action",
+    "litorbit_read_action",
     "load_prompt",
     "load_steward_prompt",
     "parse_import_payload",
@@ -313,15 +317,26 @@ def read_agent_prompt(
 
 
 def build_task_context(conn) -> Optional[str]:
-    """构建现有任务上下文，供任务发布 Agent 参考（含依赖关系）。
+    """构建现有任务上下文，供任务发布 Agent 参考（含依赖关系，排除已归档任务）。
 
-    没有未完成任务时返回 ``None``。
+    没有未完成活跃任务时返回 ``None``。
     """
     cursor = conn.cursor()
-    cursor.execute(
-        "SELECT id, name, prerequisite_ids, is_unlocked, completed, repeat_type "
-        "FROM tasks WHERE completed=0 ORDER BY id"
-    )
+    cols = {
+        row[1]
+        for row in cursor.execute("PRAGMA table_info(tasks)").fetchall()
+    }
+    if "is_archived" in cols:
+        cursor.execute(
+            "SELECT id, name, prerequisite_ids, is_unlocked, completed, repeat_type "
+            "FROM tasks WHERE completed=0 "
+            "AND (is_archived = 0 OR is_archived IS NULL) ORDER BY id"
+        )
+    else:
+        cursor.execute(
+            "SELECT id, name, prerequisite_ids, is_unlocked, completed, repeat_type "
+            "FROM tasks WHERE completed=0 ORDER BY id"
+        )
     rows = [dict(row) for row in cursor.fetchall()]
     if not rows:
         return None
@@ -335,6 +350,74 @@ def build_task_context(conn) -> Optional[str]:
         status = "已锁定" if not row.get("is_unlocked") else "可用"
         lines.append(f'ID={row["id"]} [{status}] {row["name"]}{dep_str}')
     return "\n".join(lines)
+
+
+def build_m03_agent_context(
+    conn,
+    *,
+    date_str: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """只读组装现有 Agent 任务上下文 + M03 按日/跨日摘要（不含路径/密钥/笔记正文）。"""
+    from server.services import records as records_service
+
+    task_context = build_task_context(conn)
+    if start_date is not None or end_date is not None:
+        if not start_date or not end_date:
+            return None, "Both start_date and end_date are required"
+        m03_summary, err = records_service.get_cross_day_summary(
+            conn, start_date, end_date
+        )
+        mode = "range"
+    else:
+        m03_summary, err = records_service.get_daily_summary(conn, date_str)
+        mode = "daily"
+    if err is not None:
+        return None, err
+
+    return {
+        "mode": mode,
+        "task_context": task_context,
+        "m03": m03_summary,
+        "privacy_notice": (
+            "本上下文仅包含活跃任务清单与 M03 结构化只读摘要，不含本地路径、密钥或笔记正文。"
+        ),
+    }, None
+
+
+def build_m03_agent_context_action(
+    *,
+    date_str: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """只读：返回现有 Agent 任务上下文 + M03 摘要。"""
+    with service_transaction(commit=False) as conn:
+        return build_m03_agent_context(
+            conn,
+            date_str=date_str,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+
+def litorbit_read_action(
+    params: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+    """Litorbit 薄只读入口：委托 ``records`` 域统一读取。"""
+    from server.services import records as records_service
+
+    return records_service.execute_litorbit_read_action(params)
+
+
+def litorbit_command_action(
+    payload: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+    """Litorbit 薄命令入口：委托 ``records`` 域统一执行，禁止 Vault 写入。"""
+    from server.services import records as records_service
+
+    return records_service.execute_litorbit_command_action(payload)
 
 
 # ---------------------------------------------------------------------------

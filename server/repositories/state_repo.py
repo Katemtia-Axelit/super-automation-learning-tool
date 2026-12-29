@@ -112,6 +112,31 @@ def list_weekly_energy(conn, days: int = 14) -> List[Dict[str, Any]]:
     return [dict(r) for r in cur.fetchall()]
 
 
+def list_daily_states_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return daily_user_state rows across [start_date, end_date] inclusive ASC by date."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, date, daily_tone, energy_morning, energy_afternoon, energy_evening, "
+        "bed_time, sleep_early_streak "
+        "FROM daily_user_state WHERE date >= ? AND date <= ? ORDER BY date ASC",
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
+def list_sleep_range(conn, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+    """Return sleep fields across [start_date, end_date] inclusive ASC by date."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT date, bed_time, sleep_early_streak, daily_tone "
+        "FROM daily_user_state WHERE date >= ? AND date <= ? ORDER BY date ASC",
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
 # =============================================================================
 # state_assessments table
 # =============================================================================
@@ -174,6 +199,19 @@ def list_assessments(conn, days: int = 14) -> List[Dict[str, Any]]:
     return [dict(r) for r in cur.fetchall()]
 
 
+def list_assessments_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return assessment rows across [start_date, end_date] inclusive ASC by date."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT date, daily_tone, energy_score, focus_score, mood_score, formula_version, timestamp "
+        "FROM state_assessments WHERE date >= ? AND date <= ? ORDER BY date ASC",
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
 def list_correlation_samples(conn, limit: int = 30) -> List[Dict[str, Any]]:
     """Return last `limit` rows + per-row task completion + feedback count.
 
@@ -202,8 +240,11 @@ __all__ = [
     "list_recent_sleep",
     "upsert_sleep",
     "list_weekly_energy",
+    "list_daily_states_range",
+    "list_sleep_range",
     "get_assessment_by_date",
     "upsert_assessment",
     "list_assessments",
+    "list_assessments_range",
     "list_correlation_samples",
 ]

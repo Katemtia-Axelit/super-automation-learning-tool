@@ -40,8 +40,10 @@ __all__ = [
     "insert_m05_feedback",
     "insert_rejection_log",
     "list_eligible_tasks",
+    "list_gacha_records_range",
     "list_m05_anomalies",
     "list_m05_feedback",
+    "list_rejections_range",
     "query_recent_feedback_events",
     "query_recent_rejections",
 ]
@@ -57,20 +59,63 @@ def get_task_tags(conn, task_id: int) -> List[str]:
     return tags_repo.get_task_tags(conn, task_id)
 
 
+def _has_column(conn, table: str, column: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(row[1] == column for row in rows)
+
+
 def list_eligible_tasks(
     conn, now: str, *, ordered: bool = True
 ) -> List[Dict[str, Any]]:
-    """查询当前可抽取的任务列表。"""
+    """查询当前可抽取的任务列表（排除已完成、弃牌、未解锁及已归档任务）。"""
     order_clause = " ORDER BY priority DESC, id ASC" if ordered else ""
+    archived_clause = (
+        "AND (is_archived = 0 OR is_archived IS NULL) "
+        if _has_column(conn, "tasks", "is_archived")
+        else ""
+    )
     rows = conn.execute(
         "SELECT * FROM tasks "
         "WHERE completed = 0 "
         "AND (next_available_at IS NULL OR next_available_at <= ?) "
         "AND (in_discard_pile = 0 OR in_discard_pile IS NULL) "
+        f"{archived_clause}"
         f"AND is_unlocked = 1{order_clause}",
         (now,),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_gacha_records_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """按日期范围查询抽卡发行与拒绝台账（纯读）。"""
+    if not _table_exists(conn, "gacha_records"):
+        return []
+    rows = conn.execute(
+        "SELECT id, timestamp, pool_name, available_time, task_id, accepted, refusal_reason "
+        "FROM gacha_records "
+        "WHERE substr(timestamp, 1, 10) BETWEEN ? AND ? "
+        "ORDER BY timestamp ASC, id ASC",
+        (start_date, end_date),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_rejections_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """按日期范围查询拒绝日志（纯读）。"""
+    if not _table_exists(conn, "task_rejection_log"):
+        return []
+    rows = conn.execute(
+        "SELECT id, task_id, reason, timestamp "
+        "FROM task_rejection_log "
+        "WHERE substr(timestamp, 1, 10) BETWEEN ? AND ? "
+        "ORDER BY timestamp ASC, id ASC",
+        (start_date, end_date),
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def insert_rejection_log(

@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     draw_count_today INTEGER DEFAULT 0,
     last_drawn_at TEXT,
     min_push_time TEXT DEFAULT '20:00',
-    linked_note_path TEXT
+    linked_note_path TEXT,
+    is_archived INTEGER DEFAULT 0,
+    archived_at TEXT,
+    archive_reason TEXT
 )
 """
 
@@ -122,6 +125,9 @@ TASKS_COLUMNS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("last_drawn_at", "TEXT", None),
     ("min_push_time", "TEXT", "'20:00'"),
     ("linked_note_path", "TEXT", None),
+    ("is_archived", "INTEGER", "0"),
+    ("archived_at", "TEXT", None),
+    ("archive_reason", "TEXT", None),
 )
 
 #: ``tags`` 的权威 DDL。
@@ -238,6 +244,7 @@ def ensure_indexes(conn) -> None:
         'idx_auto_tasks_completed': 'CREATE INDEX idx_auto_tasks_completed ON tasks(completed)',
         'idx_auto_tasks_unlocked': 'CREATE INDEX idx_auto_tasks_unlocked ON tasks(is_unlocked)',
         'idx_auto_tasks_discard': 'CREATE INDEX idx_auto_tasks_discard ON tasks(in_discard_pile)',
+        'idx_auto_tasks_archived': 'CREATE INDEX idx_auto_tasks_archived ON tasks(is_archived)',
         'idx_auto_tasks_deadline': 'CREATE INDEX idx_auto_tasks_deadline ON tasks(deadline)',
         'idx_auto_td_task': 'CREATE INDEX idx_auto_td_task ON task_dependencies(task_id)',
         'idx_auto_td_depends': 'CREATE INDEX idx_auto_td_depends ON task_dependencies(depends_on_task_id)',

@@ -960,6 +960,13 @@ def replace_task(
     allow_repeat = data.get("allow_repeat_replaced", False)
 
     tasks = _available_tasks(conn)
+    row_info = conn.execute("PRAGMA table_info(tasks)").fetchall()
+    if any(r[1] == "is_archived" for r in row_info):
+        target_row = conn.execute(
+            "SELECT is_archived FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        if target_row is not None and target_row["is_archived"]:
+            return None, "Archived task cannot be replaced", 400
     excluded_ids = {task_id}
     if not allow_repeat and replaced_raw:
         excluded_ids.update(replaced_raw)

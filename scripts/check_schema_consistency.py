@@ -4,7 +4,7 @@
 
 Purpose
 -------
-数据库结构的 **唯一权威** 是 ``server/schema/``（16 张集中管理的业务表）。
+数据库结构的 **唯一权威** 是 ``server/schema/``（17 张集中管理的业务表）。
 另有两张表由 **专用 Store** 自主管理，**不在** 集中 Schema 内：
 
 ============================  ==========================================
@@ -18,21 +18,21 @@ Purpose
                               （幂等 ``ensure_schema()``）
 ============================  ==========================================
 
-因此本门禁的准确口径是 **16 + 2**，**不是** 「15 张表全部属于 ``server/schema/``」。
+因此本门禁的准确口径是 **17 + 2**，**不是** 「15 张表全部属于 ``server/schema/``」。
 
 Checks
 ------
-C1  ``REQUIRED_TABLES`` 完整性：16 张集中表 **全部** 由 ``ensure_all()`` 在空库上产出。
-C2  **16+2 归属**：
-      * 16 张集中表的 DDL **只**出现在 ``server/schema/*``；
+C1  ``REQUIRED_TABLES`` 完整性：17 张集中表 **全部** 由 ``ensure_all()`` 在空库上产出。
+C2  **17+2 归属**：
+      * 17 张集中表的 DDL **只**出现在 ``server/schema/*``；
       * ``ensure_all()`` **不得**创建两张专用表（越权断言）；
       * 两张专用表 **确实** 由各自的 Store 创建（Store 自证）。
-C3  域覆盖关系：``tasks`` / ``gacha`` / ``timer`` / ``state`` / ``feedback``
-      五域模块与 ``REQUIRED_TABLES`` 的映射无遗漏、无重复归属。
+C3  域覆盖关系：``tasks`` / ``gacha`` / ``timer`` / ``state`` / ``feedback`` / ``records``
+      六域模块与 ``REQUIRED_TABLES`` 的映射无遗漏、无重复归属。
 C4  未授权重复 DDL：AST 扫描 ``server/**``，``CREATE TABLE`` 出现位置必须
       **恰好**落在白名单内。
 C5  幂等：``ensure_all()`` 连跑两次 → 表/列/索引集合完全一致。
-C6  空库可初始化：临时 SQLite 上 ``ensure_all()`` 成功且产出全部 16 张表。
+C6  空库可初始化：临时 SQLite 上 ``ensure_all()`` 成功且产出全部 17 张表。
 C7  实际表集合 == 权威定义：空库执行后的表集合 ⊇ ``REQUIRED_TABLES``，
       且 **不含** 两张专用表。
 C8  数据保全：既有行不被删、旧列不被改。
@@ -78,7 +78,7 @@ if str(PROJECT_ROOT) not in sys.path:
 # 常量 —— 权威口径
 # ---------------------------------------------------------------------------
 
-#: 集中 Schema 管理的 **16** 张业务表（与 ``server.schema.REQUIRED_TABLES`` 对齐）。
+#: 集中 Schema 管理的 **17** 张业务表（与 ``server.schema.REQUIRED_TABLES`` 对齐）。
 CENTRAL_TABLES: Tuple[str, ...] = (
     # 任务域
     "tasks",
@@ -101,6 +101,8 @@ CENTRAL_TABLES: Tuple[str, ...] = (
     # 反馈域
     "task_feedback_events",
     "task_completion_feedback",
+    # 记录域（M03）
+    "records",
 )
 
 #: 由 **专用 Store** 自主管理的表 —— ``ensure_all()`` **不得**创建它们。
@@ -141,6 +143,7 @@ DDL_WHITELIST: Dict[str, Set[str]] = {
         "activities",
     },
     "server/schema/feedback.py": {"task_feedback_events", "task_completion_feedback"},
+    "server/schema/records.py": {"records"},
     "server/schema/notes.py": set(),  # 当前为 no-op 占位
     "server/services/free_task_events.py": {"free_task_events"},
     "server/services/free_task_session_ownership.py": {"free_task_session_ownership"},
@@ -172,6 +175,7 @@ DOMAIN_TABLE_MAP: Dict[str, Set[str]] = {
         "task_feedback_events",
         "task_completion_feedback",
     },
+    "server/schema/records.py": {"records"},
 }
 
 #: 生产数据库家族 —— 本脚本 **绝不** 触碰。
@@ -447,14 +451,14 @@ def _find_created_tables(source: str) -> List[str]:
 # ---------------------------------------------------------------------------
 
 def check_central_tables_produced(report: Report) -> Set[str]:
-    """C1 + C6 + C7：空库上 ``ensure_all()`` 产出全部 16 张集中表。"""
+    """C1 + C6 + C7：空库上 ``ensure_all()`` 产出全部 17 张集中表。"""
     from server.schema import REQUIRED_TABLES, ensure_all
 
     declared = set(REQUIRED_TABLES)
     if declared != set(CENTRAL_TABLES):
         report.fail(
             "C1",
-            "server.schema.REQUIRED_TABLES 与门禁的 16 张权威表清单不一致："
+            "server.schema.REQUIRED_TABLES 与门禁的 17 张权威表清单不一致："
             f"仅在 REQUIRED_TABLES = {sorted(declared - set(CENTRAL_TABLES))}；"
             f"仅在门禁清单 = {sorted(set(CENTRAL_TABLES) - declared)}",
         )
@@ -577,7 +581,7 @@ def check_dedicated_store_ownership(report: Report) -> None:
 # ---------------------------------------------------------------------------
 
 def check_domain_coverage(report: Report) -> None:
-    """C3：五域模块的表归属无遗漏、无重复。"""
+    """C3：六域模块的表归属无遗漏、无重复。"""
     seen: Dict[str, List[str]] = {}
     for module, tables in DOMAIN_TABLE_MAP.items():
         for table in tables:
@@ -597,7 +601,7 @@ def check_domain_coverage(report: Report) -> None:
     if covered != expected:
         report.fail(
             "C3",
-            "域模块覆盖与 16 张权威表清单不一致 —— "
+            "域模块覆盖与 17 张权威表清单不一致 —— "
             f"未覆盖 = {sorted(expected - covered)}；"
             f"多余 = {sorted(covered - expected)}",
         )
@@ -736,7 +740,7 @@ def run_all() -> Report:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="AR03-P5 Schema 一致性门禁（16 张集中表 + 2 张专用 Store 表）"
+        description="AR03-P5 Schema 一致性门禁（17 张集中表 + 2 张专用 Store 表）"
     )
     parser.add_argument(
         "--json", action="store_true", help="以 JSON 输出结果（供 CI / 其它门禁消费）"
@@ -789,7 +793,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
         else:
-            print("\nPASS —— Schema 一致性全部通过（16 集中 + 2 专用 Store）。")
+            print("\nPASS —— Schema 一致性全部通过（17 集中 + 2 专用 Store）。")
 
     return 1 if report.failed else 0
 

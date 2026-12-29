@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from server.repositories import timer_repo
 
@@ -221,6 +221,61 @@ def resume(conn) -> Dict[str, Any]:
     }
 
 
+# =============================================================================
+# M03 Named Daily / Cross-Day Timer Behavior Reads
+# =============================================================================
+
+def _summarize_timer_sessions(sessions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    completed = sum(
+        1 for s in sessions if s.get("status") == "ended" and s.get("result") != "abandoned"
+    )
+    abandoned = sum(
+        1 for s in sessions if s.get("status") == "ended" and s.get("result") == "abandoned"
+    )
+    active_count = sum(1 for s in sessions if s.get("status") in ("running", "paused"))
+    planned_minutes = sum(int(s.get("planned_minutes") or 0) for s in sessions)
+    actual_minutes = sum(int(s.get("actual_minutes") or 0) for s in sessions)
+    paused_seconds = sum(int(s.get("paused_seconds") or 0) for s in sessions)
+    return {
+        "session_count": len(sessions),
+        "completed_count": completed,
+        "abandoned_count": abandoned,
+        "active_count": active_count,
+        "total_planned_minutes": planned_minutes,
+        "total_actual_minutes": actual_minutes,
+        "total_paused_seconds": paused_seconds,
+    }
+
+
+def get_daily_timer_behavior(conn, date_str: str) -> Dict[str, Any]:
+    """M03 named read: timer sessions and summary for one date."""
+    sessions = timer_repo.list_sessions_by_date(conn, date_str)
+    summary = _summarize_timer_sessions(sessions)
+    summary["date"] = date_str
+    summary["sessions"] = sessions
+    return summary
+
+
+def get_cross_day_timer_behavior(
+    conn, start_date: str, end_date: str
+) -> Dict[str, Any]:
+    """M03 named read: timer sessions and per-day summary across [start_date, end_date]."""
+    sessions = timer_repo.list_sessions_range(conn, start_date, end_date)
+    by_date: Dict[str, List[Dict[str, Any]]] = {}
+    for session in sessions:
+        d = str(session.get("started_at") or "")[:10]
+        if d:
+            by_date.setdefault(d, []).append(session)
+    summary = _summarize_timer_sessions(sessions)
+    summary["start_date"] = start_date
+    summary["end_date"] = end_date
+    summary["by_date"] = {
+        d: _summarize_timer_sessions(items) for d, items in sorted(by_date.items())
+    }
+    summary["sessions"] = sessions
+    return summary
+
+
 __all__ = [
     "TimerError",
     "start",
@@ -228,4 +283,6 @@ __all__ = [
     "active",
     "pause",
     "resume",
+    "get_daily_timer_behavior",
+    "get_cross_day_timer_behavior",
 ]

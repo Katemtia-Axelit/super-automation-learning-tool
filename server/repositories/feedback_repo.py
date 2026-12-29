@@ -110,8 +110,50 @@ def list_events(conn, task_id: Optional[int] = None, limit: int = 100) -> List[D
     return [dict(r) for r in cur.fetchall()]
 
 
+def list_events_range(
+    conn,
+    start_date: str,
+    end_date: str,
+    *,
+    task_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Return task_feedback_events rows whose created_at date falls in [start_date, end_date]."""
+    cur = conn.cursor()
+    if task_id is not None:
+        cur.execute(
+            "SELECT * FROM task_feedback_events "
+            "WHERE task_id = ? AND substr(created_at, 1, 10) BETWEEN ? AND ? "
+            "ORDER BY created_at ASC, id ASC",
+            (task_id, start_date, end_date),
+        )
+    else:
+        cur.execute(
+            "SELECT * FROM task_feedback_events "
+            "WHERE substr(created_at, 1, 10) BETWEEN ? AND ? "
+            "ORDER BY created_at ASC, id ASC",
+            (start_date, end_date),
+        )
+    return [dict(r) for r in cur.fetchall()]
+
+
+def list_completion_feedback_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """Return task_completion_feedback rows whose timestamp date falls in [start_date, end_date]."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT * FROM task_completion_feedback "
+        "WHERE substr(timestamp, 1, 10) BETWEEN ? AND ? "
+        "ORDER BY timestamp ASC, id ASC",
+        (start_date, end_date),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
 __all__ = [
     "insert_completion_feedback",
     "insert_event",
     "list_events",
+    "list_events_range",
+    "list_completion_feedback_range",
 ]

@@ -27,10 +27,12 @@ SQL 与语义与迁移前 **逐条等价**：
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 __all__ = [
     "all_prereqs_completed",
+    "archive_task",
     "blocked_message",
     "count_dependency_rows",
     "count_existing_ids",
@@ -41,9 +43,11 @@ __all__ = [
     "insert_dependency_row",
     "insert_task",
     "insert_task_row",
+    "list_archived_tasks",
     "list_dependency_graph_rows",
     "list_incomplete_task_ids",
     "list_tasks",
+    "list_tasks_activity_range",
     "list_tasks_with_prerequisites",
     "mark_completed",
     "recompute_task_unlock",
@@ -58,6 +62,12 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # 内部工具
 # ---------------------------------------------------------------------------
+
+def _has_column(conn, table: str, column: str) -> bool:
+    """检查表是否包含指定列（兼容未跑全量迁移的最小合成库）。"""
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(row[1] == column for row in rows)
+
 
 def _parse_prereq_ids(raw: Any) -> List[int]:
     """把 ``prerequisite_ids`` 列（JSON 字符串 / list / None）统一成 int 列表。
@@ -99,20 +109,84 @@ def list_tasks(
     *,
     include_completed: bool = False,
     unlocked_only: bool = False,
+    include_archived: bool = False,
+    archived_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """列出任务。
 
     * ``include_completed=False`` → 过滤 ``completed = 0``；
-    * ``unlocked_only=True`` → 只留 ``is_unlocked = 1``（NULL 也算解锁）。
+    * ``unlocked_only=True`` → 只留 ``is_unlocked = 1``（NULL 也算解锁）；
+    * ``archived_only=True`` → 只列归档任务（忽略 ``include_archived``）；
+    * ``include_archived=False`` → 默认排除 ``is_archived = 1``。
     """
     conditions: List[str] = []
-    if not include_completed:
-        conditions.append("completed = 0")
-    if unlocked_only:
-        conditions.append("(is_unlocked = 1 OR is_unlocked IS NULL)")
+    has_archived = _has_column(conn, "tasks", "is_archived")
+    if archived_only:
+        if has_archived:
+            conditions.append("is_archived = 1")
+        else:
+            return []
+    else:
+        if not include_completed:
+            conditions.append("completed = 0")
+        if unlocked_only:
+            conditions.append("(is_unlocked = 1 OR is_unlocked IS NULL)")
+        if not include_archived and has_archived:
+            conditions.append("(is_archived = 0 OR is_archived IS NULL)")
     where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    order = (
+        "ORDER BY archived_at DESC, id DESC"
+        if archived_only and _has_column(conn, "tasks", "archived_at")
+        else "ORDER BY created_at DESC"
+    )
     rows = conn.execute(
-        f"SELECT * FROM tasks {where} ORDER BY created_at DESC"
+        f"SELECT * FROM tasks {where} {order}"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_archived_tasks(conn) -> List[Dict[str, Any]]:
+    """列出所有已归档任务（保留全部历史字段，按归档时间倒序）。"""
+    return list_tasks(conn, include_completed=True, archived_only=True)
+
+
+def list_tasks_activity_range(
+    conn, start_date: str, end_date: str
+) -> List[Dict[str, Any]]:
+    """按日期范围查询任务生命周期行为（创建/更新/完成/归档，纯读）。"""
+    has_archived = _has_column(conn, "tasks", "is_archived")
+    archived_cols = (
+        ", is_archived, archived_at, archive_reason"
+        if has_archived
+        else ", 0 AS is_archived, NULL AS archived_at, NULL AS archive_reason"
+    )
+    archived_filter = (
+        " OR (archived_at IS NOT NULL AND substr(archived_at, 1, 10) BETWEEN ? AND ?)"
+        if has_archived
+        else ""
+    )
+    params: List[Any] = [
+        start_date,
+        end_date,
+        start_date,
+        end_date,
+        start_date,
+        end_date,
+    ]
+    if has_archived:
+        params.extend([start_date, end_date])
+    rows = conn.execute(
+        f"SELECT id, name, category, task_type, completed, completed_count, "
+        f"refusal_count, draw_count_today, in_discard_pile, is_unlocked, "
+        f"created_at, updated_at, last_completed_at, last_drawn_at"
+        f"{archived_cols} "
+        f"FROM tasks "
+        f"WHERE (created_at IS NOT NULL AND substr(created_at, 1, 10) BETWEEN ? AND ?) "
+        f"OR (updated_at IS NOT NULL AND substr(updated_at, 1, 10) BETWEEN ? AND ?) "
+        f"OR (last_completed_at IS NOT NULL AND substr(last_completed_at, 1, 10) BETWEEN ? AND ?)"
+        f"{archived_filter} "
+        f"ORDER BY updated_at DESC, id DESC",
+        params,
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -158,19 +232,33 @@ def get_task_dependents(conn, task_id: int) -> List[Dict[str, Any]]:
     return deps
 
 
-def list_dependency_graph_rows(conn) -> List[Dict[str, Any]]:
-    """列出构建依赖图所需的任务行。"""
-    rows = conn.execute(
-        "SELECT id, name, prerequisite_ids, is_unlocked, completed FROM tasks"
-    ).fetchall()
+def list_dependency_graph_rows(
+    conn, *, include_archived: bool = False
+) -> List[Dict[str, Any]]:
+    """列出构建依赖图所需的任务行（默认排除已归档任务）。"""
+    if not include_archived and _has_column(conn, "tasks", "is_archived"):
+        rows = conn.execute(
+            "SELECT id, name, prerequisite_ids, is_unlocked, completed "
+            "FROM tasks WHERE is_archived = 0 OR is_archived IS NULL"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, name, prerequisite_ids, is_unlocked, completed FROM tasks"
+        ).fetchall()
     return [dict(row) for row in rows]
 
 
 def list_incomplete_task_ids(conn) -> List[int]:
-    """列出所有未完成任务的 id（启动期解锁同步用）。"""
-    rows = conn.execute(
-        "SELECT id FROM tasks WHERE completed = 0"
-    ).fetchall()
+    """列出所有未完成且未归档任务的 id（启动期解锁同步用）。"""
+    if _has_column(conn, "tasks", "is_archived"):
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE completed = 0 "
+            "AND (is_archived = 0 OR is_archived IS NULL)"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE completed = 0"
+        ).fetchall()
     return [row["id"] for row in rows]
 
 
@@ -454,17 +542,11 @@ def insert_dependency_row(conn, task_id: int, depends_on_task_id: int) -> None:
     )
 
 
-def delete_task(conn, task_id: int) -> None:
-    """删除任务并清理所有依赖引用。
+def _detach_all_dependents(conn, task_id: int) -> List[int]:
+    """从所有下游任务的 ``prerequisite_ids`` JSON 与 ``task_dependencies`` 中移除 ``task_id`` 并重算解锁。
 
-    与 legacy ``delete_task`` 逐条等价：
-
-    1. 清 ``task_dependencies`` 里指向该任务的 **下游** 边，
-       并把这些下游的 ``prerequisite_ids`` 里的该 id 去掉，
-       然后 **重算** 它们的解锁状态；
-    2. 扫 ``prerequisite_ids`` JSON 列补齐 **未登记** 的下游（同样处理）；
-    3. 删掉该任务自身的依赖记录与标签关联；
-    4. 删掉该任务本身。
+    由 :func:`delete_task` 与 :func:`archive_task` 共用，保证依赖清理与解锁重算语义完全一致，
+    且不在此处提交事务（由调用方统一提交或回滚）。
     """
     dependent_ids = [
         row["task_id"]
@@ -473,25 +555,77 @@ def delete_task(conn, task_id: int) -> None:
             (task_id,),
         ).fetchall()
     ]
+    detached: List[int] = []
+    seen = set()
 
     for dep_id in dependent_ids:
         _detach_prerequisite(conn, dep_id, task_id)
+        if dep_id not in seen:
+            detached.append(dep_id)
+            seen.add(dep_id)
 
     extra = conn.execute(
         "SELECT id, prerequisite_ids FROM tasks WHERE prerequisite_ids IS NOT NULL"
     ).fetchall()
     for row in extra:
-        if row["id"] in dependent_ids:
+        dep_id = row["id"]
+        if dep_id in seen:
             continue
         if task_id in _parse_prereq_ids(row["prerequisite_ids"]):
-            _detach_prerequisite(conn, row["id"], task_id)
+            _detach_prerequisite(conn, dep_id, task_id)
+            detached.append(dep_id)
+            seen.add(dep_id)
 
+    return detached
+
+
+def archive_task(
+    conn,
+    task_id: int,
+    *,
+    archived_at: str,
+    reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """#95 归档任务：保留全部历史，清理下游前置依赖并重算解锁状态。
+
+    注意：
+    - 绝不删除任务行或历史表记录；
+    - 不触碰 ``in_discard_pile``（与弃牌/恢复严格分离）；
+    - 不在本函数内 commit，由外层 ``service_transaction`` 保证原子性（失败整体回滚）。
+    """
+    detached_ids = _detach_all_dependents(conn, task_id)
     conn.execute(
-        "DELETE FROM task_dependencies WHERE task_id = ? OR depends_on_task_id = ?",
-        (task_id, task_id),
+        "DELETE FROM task_dependencies WHERE depends_on_task_id = ?",
+        (task_id,),
     )
-    conn.execute("DELETE FROM task_tags WHERE task_id = ?", (task_id,))
-    conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    conn.execute(
+        "UPDATE tasks SET is_archived = 1, "
+        "archived_at = COALESCE(archived_at, ?), "
+        "archive_reason = COALESCE(archive_reason, ?), "
+        "updated_at = CASE WHEN is_archived = 1 THEN updated_at ELSE ? END "
+        "WHERE id = ?",
+        (archived_at, reason, archived_at, task_id),
+    )
+    return {"detached_dependent_ids": detached_ids}
+
+
+def delete_task(
+    conn,
+    task_id: int,
+    *,
+    archived_at: Optional[str] = None,
+    reason: Optional[str] = "deleted",
+) -> None:
+    """删除任务已统一收口为原子保留历史归档（不再执行物理 DELETE）。
+
+    保留：
+    1. 全部历史表记录与 ``task_tags`` / 任务行本身；
+    2. 与 :func:`archive_task` 完全一致的下游 ``prerequisite_ids`` JSON 与
+       ``task_dependencies`` 清理及解锁重算语义；
+    3. 幂等性与事务原子性（由外层 ``service_transaction`` 提交或回滚）。
+    """
+    ts = archived_at or datetime.now().isoformat()
+    archive_task(conn, task_id, archived_at=ts, reason=reason)
 
 
 def _detach_prerequisite(conn, dep_id: int, removed_prereq_id: int) -> None:
