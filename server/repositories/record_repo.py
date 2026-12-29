@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 __all__ = [
     "count_superseded",
+    "find_effective_by_evidence_ref",
     "get_record",
     "get_record_by_uid",
     "get_successor",
@@ -164,6 +165,33 @@ def list_records(
         params,
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def find_effective_by_evidence_ref(
+    conn,
+    *,
+    record_type: str,
+    contribution_status: str,
+    provenance_ref: str,
+    exclude_chain_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return an effective (non-superseded) record already claiming ``provenance_ref``."""
+    conditions = [
+        "r.record_type = ?",
+        "r.contribution_status = ?",
+        "r.provenance_ref = ?",
+        "NOT EXISTS (SELECT 1 FROM records nxt WHERE nxt.supersedes_id = r.id)",
+    ]
+    params: List[Any] = [record_type, contribution_status, provenance_ref]
+    if exclude_chain_id is not None:
+        conditions.append("r.chain_id != ?")
+        params.append(exclude_chain_id)
+    where = "WHERE " + " AND ".join(conditions)
+    row = conn.execute(
+        f"SELECT r.* FROM records r {where} ORDER BY r.id ASC LIMIT 1",
+        params,
+    ).fetchone()
+    return dict(row) if row else None
 
 
 def count_superseded(

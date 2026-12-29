@@ -83,7 +83,14 @@ hit("POST", "/api/records", {
 hit("POST", "/api/records/1/correct", {
     "numeric_value": 18,
     "contribution_status": "confirmed",
-    "correction_reason": "confirmed log",
+    "correction_reason": "unbacked confirmed must fail",
+    "provenance_source": "litorbit",
+    "provenance_actor": "cli",
+})
+hit("POST", "/api/records/1/correct", {
+    "numeric_value": 18,
+    "contribution_status": "self_reported",
+    "correction_reason": "self reported log",
     "provenance_source": "litorbit",
     "provenance_actor": "cli",
 })

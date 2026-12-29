@@ -87,9 +87,26 @@ def update_task(task_id):
 
 @tasks_bp.route("/tasks/<int:task_id>", methods=["DELETE"])
 def delete_task(task_id):
-    if not tasks_service.delete_task_action(task_id):
+    outcome, payload, error = tasks_service.archive_task_action(
+        task_id, reason="deleted"
+    )
+    if outcome == "not_found":
         return jsonify({"error": "Task not found"}), 404
-    return jsonify({"message": "Task deleted successfully"})
+    if error is not None:
+        return jsonify({"error": error}), 400
+    assert payload is not None
+    return jsonify(
+        {
+            "message": "Task archived successfully",
+            "archived": True,
+            "already_archived": payload["already_archived"],
+            "task_id": task_id,
+            "archived_at": payload["archived_at"],
+            "archive_reason": payload["archive_reason"],
+            "detached_dependent_ids": payload["detached_dependent_ids"],
+            "task": payload["task"],
+        }
+    )
 
 
 @tasks_bp.route("/tasks/<int:task_id>/dependents", methods=["GET"])

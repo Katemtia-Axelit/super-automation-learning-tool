@@ -279,6 +279,165 @@ class TaskArchiveTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_delete_endpoint_archives_atomically_retains_history_and_is_idempotent(self):
+        p = self.client.post(
+            "/api/tasks",
+            json={
+                "name": "Delete Target",
+                "category": "study",
+                "estimated_time": 10,
+                "priority": 10,
+                "tags": ["history-tag"],
+            },
+        ).get_json()
+        pid = p["id"]
+        c_edge = self.client.post(
+            "/api/tasks",
+            json={"name": "Dependent Edge", "prerequisite_ids": [pid]},
+        ).get_json()["id"]
+        c_json = self.client.post(
+            "/api/tasks",
+            json={"name": "Dependent JSON Only", "prerequisite_ids": [pid]},
+        ).get_json()["id"]
+        other = self.client.post(
+            "/api/tasks",
+            json={"name": "Remaining Active", "estimated_time": 25},
+        ).get_json()["id"]
+
+        # Remove task_dependencies row for c_json to verify JSON-only detach/unlock
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DELETE FROM task_dependencies WHERE task_id = ?", (c_json,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Attach history: timer session, feedback event, gacha draw
+        sess = self.client.post(
+            "/api/timer/start", json={"task_id": pid, "planned_minutes": 10}
+        ).get_json()
+        self.client.post(
+            "/api/timer/complete",
+            json={"session_id": sess["session_id"], "actual_minutes": 10, "result": "completed"},
+        )
+        self.client.post(
+            "/api/task-feedback",
+            json={
+                "task_id": pid,
+                "event_type": "finish_on_time",
+                "reason_category": "other",
+                "planned_minutes": 10,
+                "actual_minutes": 10,
+                "completion_status": "completed",
+            },
+        )
+        self.client.post("/api/gacha/draw", json={"pool": "fragment"})
+
+        # Missing task -> 404
+        self.assertEqual(self.client.delete("/api/tasks/999999").status_code, 404)
+
+        # Rollback on mid-archive error via DELETE
+        with self.app.app_context():
+            with mock.patch.object(
+                task_repo,
+                "recompute_task_unlock",
+                side_effect=RuntimeError("simulated delete unlock failure"),
+            ):
+                fail_resp = self.client.delete(f"/api/tasks/{pid}")
+                self.assertEqual(fail_resp.status_code, 500)
+
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            p_mid = conn.execute("SELECT * FROM tasks WHERE id = ?", (pid,)).fetchone()
+            c_mid = conn.execute("SELECT * FROM tasks WHERE id = ?", (c_edge,)).fetchone()
+            self.assertEqual(p_mid["is_archived"] or 0, 0)
+            self.assertEqual(json.loads(c_mid["prerequisite_ids"]), [pid])
+            self.assertEqual(c_mid["is_unlocked"], 0)
+        finally:
+            conn.close()
+
+        # Real HTTP DELETE archives atomically
+        del_resp = self.client.delete(f"/api/tasks/{pid}")
+        self.assertEqual(del_resp.status_code, 200, del_resp.get_json())
+        del_body = del_resp.get_json()
+        self.assertTrue(del_body["archived"])
+        self.assertFalse(del_body["already_archived"])
+        first_archived_at = del_body["archived_at"]
+        first_reason = del_body["archive_reason"]
+        self.assertEqual(first_reason, "deleted")
+
+        # Dependents detached & unlocked
+        c_edge_after = self.client.get(f"/api/tasks/{c_edge}").get_json()
+        c_json_after = self.client.get(f"/api/tasks/{c_json}").get_json()
+        self.assertEqual(c_edge_after["prerequisite_ids"], [])
+        self.assertEqual(c_edge_after["is_unlocked"], 1)
+        self.assertEqual(c_json_after["prerequisite_ids"], [])
+        self.assertEqual(c_json_after["is_unlocked"], 1)
+
+        # Excluded from active list and gacha pools/draw
+        active_ids = [
+            t["id"]
+            for t in self.client.get(
+                "/api/tasks?include_completed=true&unlocked_only=false"
+            ).get_json()
+        ]
+        self.assertNotIn(pid, active_ids)
+        self.assertIn(other, active_ids)
+        pools = self.client.get("/api/gacha/pools/detail").get_json()
+        all_pool_ids = [
+            t["id"] for pdata in pools.values() for t in pdata.get("tasks", [])
+        ]
+        self.assertNotIn(pid, all_pool_ids)
+
+        # History & task row preserved in SQLite
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM tasks WHERE id = ?", (pid,)).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM task_tags WHERE task_id = ?", (pid,)).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM timer_sessions WHERE task_id = ?", (pid,)).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM task_feedback_events WHERE task_id = ?", (pid,)).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM gacha_records WHERE task_id = ?", (pid,)).fetchone()[0],
+                1,
+            )
+        finally:
+            conn.close()
+
+        # Repeated DELETE is idempotent and preserves original archive metadata
+        del_again = self.client.delete(f"/api/tasks/{pid}")
+        self.assertEqual(del_again.status_code, 200)
+        again_body = del_again.get_json()
+        self.assertTrue(again_body["archived"])
+        self.assertTrue(again_body["already_archived"])
+        self.assertEqual(again_body["archived_at"], first_archived_at)
+        self.assertEqual(again_body["archive_reason"], first_reason)
+
+        # Direct service delete_task_action also archives rather than physically deleting
+        with self.app.app_context():
+            self.assertTrue(tasks_service.delete_task_action(other))
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT is_archived FROM tasks WHERE id = ?", (other,)
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], 1)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

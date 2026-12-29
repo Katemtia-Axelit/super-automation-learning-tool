@@ -103,7 +103,163 @@ _FORBIDDEN_VAULT_COMMANDS = frozenset({
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TIMER_EVIDENCE_REF_RE = re.compile(r"^timer_session:([1-9]\d*)$")
+CONFIRMED_GOAL_EVIDENCE_SOURCES = frozenset({"timer_session", "timer_sync"})
+_MINUTE_UNITS = frozenset({"min", "minutes"})
 MAX_RANGE_DAYS = 366
+
+
+def _normalize_unit(unit: Optional[str]) -> str:
+    if not isinstance(unit, str):
+        return "unitless"
+    cleaned = unit.strip().lower()
+    if not cleaned:
+        return "unitless"
+    if cleaned in _MINUTE_UNITS:
+        return "minutes"
+    return cleaned
+
+
+def _verify_confirmed_goal_evidence(
+    conn,
+    *,
+    record_date: Optional[str],
+    task_id: Optional[int],
+    numeric_value: Any,
+    unit: Optional[str],
+    provenance_source: Optional[str],
+    provenance_ref: Optional[str],
+    exclude_chain_id: Optional[str] = None,
+    check_duplicate: bool = True,
+) -> Tuple[bool, Optional[str], Optional[str], int]:
+    """Verify confirmed goal contribution against real completed timer_sessions evidence.
+
+    Returns ``(ok, canonical_ref, error_message, http_status)``.
+    """
+    if provenance_source not in CONFIRMED_GOAL_EVIDENCE_SOURCES:
+        return (
+            False,
+            None,
+            "Confirmed goal_contribution requires a verifiable evidence source (timer_session/timer_sync)",
+            400,
+        )
+    if not isinstance(provenance_ref, str) or not provenance_ref.strip():
+        return (
+            False,
+            None,
+            "Confirmed goal_contribution requires provenance_ref (timer_session:<id>)",
+            400,
+        )
+    match = _TIMER_EVIDENCE_REF_RE.match(provenance_ref.strip())
+    if not match:
+        return (
+            False,
+            None,
+            "Unsupported provenance_ref for confirmed goal_contribution; expected timer_session:<id>",
+            400,
+        )
+    session_id = int(match.group(1))
+    canonical_ref = f"timer_session:{session_id}"
+
+    if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+        return (
+            False,
+            None,
+            "Confirmed goal_contribution requires task_id matching the timer session",
+            400,
+        )
+    if _normalize_unit(unit) != "minutes":
+        return (
+            False,
+            None,
+            "Confirmed timer_session goal_contribution unit must be minutes or min",
+            400,
+        )
+    if isinstance(numeric_value, bool) or not isinstance(numeric_value, (int, float)):
+        return (
+            False,
+            None,
+            "Confirmed goal_contribution requires a finite numeric_value",
+            400,
+        )
+    claimed_val = float(numeric_value)
+    if not math.isfinite(claimed_val):
+        return (
+            False,
+            None,
+            "Confirmed goal_contribution requires a finite numeric_value",
+            400,
+        )
+
+    if not _table_exists(conn, "timer_sessions"):
+        return False, None, "Timer evidence table is unavailable", 400
+
+    from server.repositories import timer_repo
+
+    session = timer_repo.get_session(conn, session_id)
+    if session is None:
+        return False, None, f"Evidence timer session not found: {canonical_ref}", 400
+    if session.get("status") != "ended" or session.get("result") != "completed":
+        return (
+            False,
+            None,
+            f"Evidence timer session is not completed: {canonical_ref}",
+            400,
+        )
+    session_task_id = session.get("task_id")
+    if session_task_id is None or int(session_task_id) != task_id:
+        return (
+            False,
+            None,
+            f"Evidence timer session task_id does not match: {canonical_ref}",
+            400,
+        )
+    session_date = str(session.get("ended_at") or session.get("started_at") or "")[:10]
+    if not session_date or session_date != record_date:
+        return (
+            False,
+            None,
+            f"Evidence timer session date ({session_date or 'missing'}) does not match record_date ({record_date})",
+            400,
+        )
+    actual_minutes = session.get("actual_minutes")
+    if (
+        isinstance(actual_minutes, bool)
+        or not isinstance(actual_minutes, (int, float))
+        or not math.isfinite(float(actual_minutes))
+        or float(actual_minutes) < 0
+    ):
+        return (
+            False,
+            None,
+            f"Evidence timer session missing valid actual_minutes: {canonical_ref}",
+            400,
+        )
+    if abs(claimed_val - float(actual_minutes)) > 1e-6:
+        return (
+            False,
+            None,
+            f"Claimed numeric_value ({claimed_val}) does not match session actual_minutes ({float(actual_minutes)})",
+            400,
+        )
+
+    if check_duplicate:
+        existing = record_repo.find_effective_by_evidence_ref(
+            conn,
+            record_type="goal_contribution",
+            contribution_status="confirmed",
+            provenance_ref=canonical_ref,
+            exclude_chain_id=exclude_chain_id,
+        )
+        if existing is not None:
+            return (
+                False,
+                None,
+                f"Evidence reference already credited by record {existing['id']}: {canonical_ref}",
+                409,
+            )
+
+    return True, canonical_ref, None, 200
 
 
 # ---------------------------------------------------------------------------
@@ -301,6 +457,21 @@ def append_record(
     if err:
         return None, err, 400
 
+    if record_type == "goal_contribution" and status == "confirmed":
+        ok, canonical_ref, ev_err, ev_status = _verify_confirmed_goal_evidence(
+            conn,
+            record_date=record_date,
+            task_id=task_id,
+            numeric_value=numeric_value,
+            unit=unit,
+            provenance_source=provenance_source,
+            provenance_ref=provenance_ref,
+            check_duplicate=True,
+        )
+        if not ok:
+            return None, ev_err, ev_status
+        provenance_ref = canonical_ref
+
     extra_payload = payload.get("payload")
     if extra_payload is None:
         extra_payload = {}
@@ -443,6 +614,22 @@ def correct_record(
     else:
         numeric_value = target.get("numeric_value")
 
+    if record_type == "goal_contribution" and status == "confirmed":
+        ok, canonical_ref, ev_err, ev_status = _verify_confirmed_goal_evidence(
+            conn,
+            record_date=record_date,
+            task_id=task_id,
+            numeric_value=numeric_value,
+            unit=unit,
+            provenance_source=provenance_source,
+            provenance_ref=provenance_ref,
+            exclude_chain_id=target["chain_id"],
+            check_duplicate=True,
+        )
+        if not ok:
+            return None, ev_err, ev_status
+        provenance_ref = canonical_ref
+
     if "payload" in payload:
         extra_payload = payload.get("payload")
         if extra_payload is None:
@@ -584,41 +771,113 @@ def query_records(
 
 def _empty_contribution_buckets() -> Dict[str, Dict[str, Any]]:
     return {
-        status: {"count": 0, "total_value": 0.0, "items": []}
+        status: {
+            "count": 0,
+            "total_value": 0.0,
+            "totals_by_unit": {},
+            "has_mixed_units": False,
+            "items": [],
+        }
         for status in CONTRIBUTION_STATUSES
     }
 
 
-def _aggregate_contributions(items: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """严格按 planned / self_reported / confirmed 分桶，绝不混算。"""
+def _finalize_bucket_totals(bucket: Dict[str, Any]) -> None:
+    totals = bucket["totals_by_unit"]
+    if not totals:
+        bucket["total_value"] = 0.0
+        bucket["has_mixed_units"] = False
+    elif len(totals) == 1:
+        bucket["total_value"] = next(iter(totals.values()))
+        bucket["has_mixed_units"] = False
+    else:
+        bucket["total_value"] = None
+        bucket["has_mixed_units"] = True
+
+
+def _aggregate_contributions(
+    items: List[Dict[str, Any]], *, conn=None
+) -> Dict[str, Any]:
+    """严格按 planned / self_reported / confirmed 分桶，按单位独立汇总，且校验 confirmed 证据。"""
     buckets = _empty_contribution_buckets()
     by_goal: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    seen_confirmed_refs = set()
+    duplicate_evidence_count = 0
+    reclassified_unverified_count = 0
 
-    for item in items:
+    for raw_item in items:
+        item = dict(raw_item)
         status = item.get("contribution_status")
         if status not in buckets:
             continue
+
+        if status == "confirmed" and conn is not None:
+            ok, canonical_ref, ev_err, _ev_status = _verify_confirmed_goal_evidence(
+                conn,
+                record_date=item.get("record_date"),
+                task_id=item.get("task_id"),
+                numeric_value=item.get("numeric_value"),
+                unit=item.get("unit"),
+                provenance_source=item.get("provenance_source"),
+                provenance_ref=item.get("provenance_ref"),
+                check_duplicate=False,
+            )
+            if not ok:
+                item["claimed_contribution_status"] = "confirmed"
+                item["evidence_verified"] = False
+                item["classification_reason"] = ev_err
+                status = "self_reported"
+                reclassified_unverified_count += 1
+            elif canonical_ref in seen_confirmed_refs:
+                item["evidence_verified"] = True
+                item["duplicate_evidence"] = True
+                duplicate_evidence_count += 1
+                continue
+            else:
+                seen_confirmed_refs.add(canonical_ref)
+                item["evidence_verified"] = True
+
         val = item.get("numeric_value")
         num = float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0.0
-        buckets[status]["count"] += 1
-        buckets[status]["total_value"] = round(buckets[status]["total_value"] + num, 4)
-        buckets[status]["items"].append(item)
+        unit_key = _normalize_unit(item.get("unit"))
+
+        bucket = buckets[status]
+        bucket["count"] += 1
+        bucket["totals_by_unit"][unit_key] = round(
+            bucket["totals_by_unit"].get(unit_key, 0.0) + num, 4
+        )
+        bucket["items"].append(item)
 
         goal_key = item.get("subject_key") or "unspecified"
         if goal_key not in by_goal:
             by_goal[goal_key] = {
-                s: {"count": 0, "total_value": 0.0} for s in CONTRIBUTION_STATUSES
+                s: {
+                    "count": 0,
+                    "total_value": 0.0,
+                    "totals_by_unit": {},
+                    "has_mixed_units": False,
+                }
+                for s in CONTRIBUTION_STATUSES
             }
-        by_goal[goal_key][status]["count"] += 1
-        by_goal[goal_key][status]["total_value"] = round(
-            by_goal[goal_key][status]["total_value"] + num, 4
+        goal_bucket = by_goal[goal_key][status]
+        goal_bucket["count"] += 1
+        goal_bucket["totals_by_unit"][unit_key] = round(
+            goal_bucket["totals_by_unit"].get(unit_key, 0.0) + num, 4
         )
+
+    for s in CONTRIBUTION_STATUSES:
+        _finalize_bucket_totals(buckets[s])
+    for goal_buckets in by_goal.values():
+        for s in CONTRIBUTION_STATUSES:
+            _finalize_bucket_totals(goal_buckets[s])
 
     return {
         "planned": buckets["planned"],
         "self_reported": buckets["self_reported"],
         "confirmed": buckets["confirmed"],
         "by_goal": by_goal,
+        "duplicate_evidence_count": duplicate_evidence_count,
+        "reclassified_unverified_count": reclassified_unverified_count,
     }
 
 
@@ -852,7 +1111,7 @@ def read_goal_contributions(
             include_superseded=include_superseded,
         )
     ]
-    aggregated = _aggregate_contributions(items)
+    aggregated = _aggregate_contributions(items, conn=conn)
     aggregated["start_date"] = s_date
     aggregated["end_date"] = e_date
     aggregated["superseded_count"] = record_repo.count_superseded(
@@ -975,7 +1234,7 @@ def get_cross_day_summary(
         cur_date = (s_dt + timedelta(days=offset)).strftime("%Y-%m-%d")
         day_recs = by_day_records.get(cur_date, [])
         day_goals = [r for r in day_recs if r["record_type"] == "goal_contribution"]
-        day_goal_agg = _aggregate_contributions(day_goals)
+        day_goal_agg = _aggregate_contributions(day_goals, conn=conn)
         daily_breakdown.append(
             {
                 "date": cur_date,
@@ -984,6 +1243,8 @@ def get_cross_day_summary(
                     s: {
                         "count": day_goal_agg[s]["count"],
                         "total_value": day_goal_agg[s]["total_value"],
+                        "totals_by_unit": day_goal_agg[s]["totals_by_unit"],
+                        "has_mixed_units": day_goal_agg[s]["has_mixed_units"],
                     }
                     for s in CONTRIBUTION_STATUSES
                 },

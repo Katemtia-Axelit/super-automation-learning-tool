@@ -19,6 +19,26 @@ from typing import Any, Dict, List, Optional
 # Timer session lookup helpers
 # =============================================================================
 
+def get_session(conn, session_id: int) -> Optional[Dict[str, Any]]:
+    """Return a single timer session joined with task metadata, or None."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT ts.id, ts.task_id, ts.started_at, ts.ended_at,
+               ts.planned_minutes, ts.actual_minutes, ts.paused_seconds,
+               ts.status, ts.result, ts.reason, ts.notes, ts.created_at,
+               t.name AS task_name, t.category AS task_category,
+               t.task_type AS task_type
+        FROM timer_sessions ts
+        LEFT JOIN tasks t ON ts.task_id = t.id
+        WHERE ts.id = ?
+        """,
+        (int(session_id),),
+    )
+    row = cur.fetchone()
+    return dict(row) if row else None
+
+
 def get_active_session(conn) -> Optional[Dict[str, Any]]:
     """Return the latest running or paused session joined with task name, or None.
 
@@ -289,6 +309,7 @@ def mark_resumed(conn, session_id: int, new_started_at_iso: str) -> bool:
 
 
 __all__ = [
+    "get_session",
     "get_active_session",
     "find_running_session",
     "find_paused_session",

@@ -401,8 +401,9 @@ def archive_task(
 
     already_archived = bool(task.get("is_archived"))
     now_iso = (now or datetime.now()).isoformat()
+    effective_reason = None if already_archived else clean_reason
     meta = task_repo.archive_task(
-        conn, task_id, archived_at=now_iso, reason=clean_reason
+        conn, task_id, archived_at=now_iso, reason=effective_reason
     )
     updated = get_task(conn, task_id)
     return (
@@ -421,11 +422,9 @@ def archive_task(
 
 
 def delete_task(conn, task_id: int) -> bool:
-    """删除任务；不存在返回 ``False``（→ 404）。"""
-    if task_repo.get_task(conn, task_id) is None:
-        return False
-    task_repo.delete_task(conn, task_id)
-    return True
+    """删除任务（统一收口为原子历史保留归档）；不存在返回 ``False``（→ 404）。"""
+    outcome, _payload, _error = archive_task(conn, task_id, reason="deleted")
+    return outcome == "archived"
 
 
 def complete_task(
@@ -683,7 +682,7 @@ def update_task_action(
 
 
 def delete_task_action(task_id: int) -> bool:
-    """删除任务（自持事务）。"""
+    """删除任务（自持事务；统一收口为原子历史保留归档）。"""
     with service_transaction() as conn:
         return delete_task(conn, task_id)
 

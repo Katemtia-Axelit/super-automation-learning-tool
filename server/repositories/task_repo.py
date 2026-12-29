@@ -27,6 +27,7 @@ SQL 与语义与迁移前 **逐条等价**：
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 __all__ = [
@@ -600,34 +601,31 @@ def archive_task(
     conn.execute(
         "UPDATE tasks SET is_archived = 1, "
         "archived_at = COALESCE(archived_at, ?), "
-        "archive_reason = COALESCE(?, archive_reason), "
-        "updated_at = ? "
+        "archive_reason = COALESCE(archive_reason, ?), "
+        "updated_at = CASE WHEN is_archived = 1 THEN updated_at ELSE ? END "
         "WHERE id = ?",
         (archived_at, reason, archived_at, task_id),
     )
     return {"detached_dependent_ids": detached_ids}
 
 
-def delete_task(conn, task_id: int) -> None:
-    """删除任务并清理所有依赖引用。
+def delete_task(
+    conn,
+    task_id: int,
+    *,
+    archived_at: Optional[str] = None,
+    reason: Optional[str] = "deleted",
+) -> None:
+    """删除任务已统一收口为原子保留历史归档（不再执行物理 DELETE）。
 
-    与 legacy ``delete_task`` 逐条等价：
-
-    1. 清 ``task_dependencies`` 里指向该任务的 **下游** 边，
-       并把这些下游的 ``prerequisite_ids`` 里的该 id 去掉，
-       然后 **重算** 它们的解锁状态；
-    2. 扫 ``prerequisite_ids`` JSON 列补齐 **未登记** 的下游（同样处理）；
-    3. 删掉该任务自身的依赖记录与标签关联；
-    4. 删掉该任务本身。
+    保留：
+    1. 全部历史表记录与 ``task_tags`` / 任务行本身；
+    2. 与 :func:`archive_task` 完全一致的下游 ``prerequisite_ids`` JSON 与
+       ``task_dependencies`` 清理及解锁重算语义；
+    3. 幂等性与事务原子性（由外层 ``service_transaction`` 提交或回滚）。
     """
-    _detach_all_dependents(conn, task_id)
-
-    conn.execute(
-        "DELETE FROM task_dependencies WHERE task_id = ? OR depends_on_task_id = ?",
-        (task_id, task_id),
-    )
-    conn.execute("DELETE FROM task_tags WHERE task_id = ?", (task_id,))
-    conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    ts = archived_at or datetime.now().isoformat()
+    archive_task(conn, task_id, archived_at=ts, reason=reason)
 
 
 def _detach_prerequisite(conn, dep_id: int, removed_prereq_id: int) -> None:
