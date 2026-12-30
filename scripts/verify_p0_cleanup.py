@@ -53,7 +53,8 @@ EXPECTED_ROUTE_COUNTS = {
     "index": 1,        # GET /
     "state": 11,
     "timer": 5,
-    "schedule": 8,
+    # 8 + GET/POST /api/schedule/reminders/settings + GET /api/schedule/reminders/due
+    "schedule": 11,
     "knowledge": 9,
     "feedback": 3,
     # + GET /api/agent-policy/context, POST /api/agent-policy/preview, GET /api/agent-policy/rollback-info

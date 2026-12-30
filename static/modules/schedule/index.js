@@ -68,6 +68,10 @@ export function createScheduleOwner(deps) {
   var slots = [];
   var weeklyData = {};
   var dailyData = [];
+  var reminderSettings = { enabled: false, lead_minutes: 10 };
+  var reminderTimerId = null;
+  var seenOccurrences = new Set();
+  var REMINDER_POLL_MS = 60000;
 
   function byId(id) {
     return document.getElementById(id);
@@ -120,6 +124,151 @@ export function createScheduleOwner(deps) {
     grid.querySelectorAll('.sched-slot').forEach(function (el) {
       el.addEventListener('click', function () { editSlot(el.getAttribute('data-slot'), el); });
     });
+    ensureReminderBar(grid);
+    loadReminderSettings();
+  }
+
+  /** 确保日程页存在本地可选提醒控制条（默认关闭，不改动 HTML 模板）。 */
+  function ensureReminderBar(grid) {
+    if (!grid || !grid.parentNode) return null;
+    var existing = byId('schedReminderBar');
+    if (existing) return existing;
+    var bar = document.createElement('div');
+    bar.id = 'schedReminderBar';
+    bar.className = 'flex gap8 ac wrap mb8';
+    bar.style.fontSize = '.85rem';
+    bar.innerHTML =
+      '<label class="flex gap8 ac" style="cursor:pointer">' +
+      '<input type="checkbox" id="schedReminderEnabled"> 本地日程提醒' +
+      '</label>' +
+      '<label class="flex gap8 ac">提前 ' +
+      '<input type="number" id="schedReminderLead" min="0" max="180" value="10" style="width:64px"> 分钟' +
+      '</label>' +
+      '<button type="button" class="btn sm" id="schedReminderSaveBtn">保存提醒</button>' +
+      '<span id="schedReminderStatus" style="color:var(--text-muted)">默认关闭</span>';
+    grid.parentNode.insertBefore(bar, grid);
+    var saveBtn = byId('schedReminderSaveBtn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function () { saveReminderSettings(); });
+    }
+    return bar;
+  }
+
+  function updateReminderUI() {
+    var cb = byId('schedReminderEnabled');
+    var leadInput = byId('schedReminderLead');
+    var statusEl = byId('schedReminderStatus');
+    if (cb) cb.checked = !!reminderSettings.enabled;
+    if (leadInput) leadInput.value = String(reminderSettings.lead_minutes);
+    if (statusEl) {
+      statusEl.textContent = reminderSettings.enabled
+        ? ('已开启 · 提前 ' + reminderSettings.lead_minutes + ' 分钟')
+        : '未开启（默认关闭）';
+    }
+  }
+
+  function stopReminderPolling() {
+    if (reminderTimerId !== null) {
+      clearInterval(reminderTimerId);
+      reminderTimerId = null;
+    }
+  }
+
+  function startReminderPolling() {
+    stopReminderPolling();
+    if (!reminderSettings.enabled) return;
+    reminderTimerId = setInterval(function () {
+      checkDueReminders();
+    }, REMINDER_POLL_MS);
+  }
+
+  /** 读取本地提醒设置；默认关闭，绝不阻塞或破坏日程网格渲染。 */
+  async function loadReminderSettings() {
+    try {
+      var res = await api('/api/schedule/reminders/settings');
+      if (res && typeof res === 'object') {
+        reminderSettings = {
+          enabled: !!res.enabled,
+          lead_minutes: Number.isInteger(res.lead_minutes) ? res.lead_minutes : 10
+        };
+      }
+      updateReminderUI();
+      if (reminderSettings.enabled) {
+        startReminderPolling();
+        checkDueReminders();
+      } else {
+        stopReminderPolling();
+      }
+    } catch (e) {
+      // 提醒接口不可用或被旧测试未 mock 时，保持默认关闭且不扰乱主流程
+      stopReminderPolling();
+      updateReminderUI();
+    }
+  }
+
+  /** 显式保存本地提醒开关与提前分钟数（启用才轮询，关闭立即停止）。 */
+  async function saveReminderSettings() {
+    var cb = byId('schedReminderEnabled');
+    var leadInput = byId('schedReminderLead');
+    var enabled = cb ? !!cb.checked : false;
+    var lead = leadInput ? parseInt(leadInput.value, 10) : 10;
+    if (!Number.isInteger(lead) || lead < 0 || lead > 180) {
+      toast('提前分钟数需在 0-180 之间', 'err');
+      return null;
+    }
+    try {
+      var saved = await api('/api/schedule/reminders/settings', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: enabled, lead_minutes: lead })
+      });
+      reminderSettings = {
+        enabled: !!(saved && saved.enabled),
+        lead_minutes: saved && Number.isInteger(saved.lead_minutes) ? saved.lead_minutes : lead
+      };
+      updateReminderUI();
+      if (reminderSettings.enabled) {
+        startReminderPolling();
+        await checkDueReminders();
+        toast('已开启日程提醒', 'suc');
+      } else {
+        stopReminderPolling();
+        toast('已关闭日程提醒', 'suc');
+      }
+      return reminderSettings;
+    } catch (e) {
+      toast((e && e.message) || '提醒设置保存失败', 'err');
+      return null;
+    }
+  }
+
+  /** 仅在开启状态下拉取到期提醒，按 occurrence_key 去重并复用 toast 提示。 */
+  async function checkDueReminders(nowIso) {
+    if (!reminderSettings.enabled) return [];
+    try {
+      var url = '/api/schedule/reminders/due' +
+        (nowIso ? ('?now=' + encodeURIComponent(nowIso)) : '');
+      var res = await api(url);
+      if (!res || !res.enabled) {
+        stopReminderPolling();
+        return [];
+      }
+      var list = Array.isArray(res.reminders) ? res.reminders : [];
+      var shown = [];
+      list.forEach(function (item) {
+        if (!item || !item.occurrence_key) return;
+        if (seenOccurrences.has(item.occurrence_key)) return;
+        seenOccurrences.add(item.occurrence_key);
+        toast(
+          '日程提醒：' + item.start_time + ' ' + item.activity +
+          '（提前 ' + item.lead_minutes + ' 分钟）',
+          'info'
+        );
+        shown.push(item);
+      });
+      return shown;
+    } catch (e) {
+      return [];
+    }
   }
 
   /**
@@ -233,7 +382,11 @@ export function createScheduleOwner(deps) {
     shiftDate: shiftDate,
     openActivityMgr: openActivityMgr,
     closeActivityMgr: closeActivityMgr,
-    addActivity: addActivity
+    addActivity: addActivity,
+    loadReminderSettings: loadReminderSettings,
+    saveReminderSettings: saveReminderSettings,
+    checkDueReminders: checkDueReminders,
+    stopReminderPolling: stopReminderPolling
   };
 }
 

@@ -125,6 +125,41 @@ def delete_activity(act_id):
     return jsonify(payload)
 
 
+# =============================================================================
+# local optional schedule reminders
+# =============================================================================
+
+@schedule_bp.route("/schedule/reminders/settings", methods=["GET"])
+def get_schedule_reminder_settings():
+    conn = _conn()
+    try:
+        return jsonify(schedule_service.get_reminder_settings(conn))
+    finally:
+        conn.close()
+
+
+@schedule_bp.route("/schedule/reminders/settings", methods=["POST"])
+def save_schedule_reminder_settings():
+    data = request.json or {}
+    payload, error = schedule_service.save_reminder_settings_action(
+        data.get("enabled"),
+        data.get("lead_minutes"),
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
+
+
+@schedule_bp.route("/schedule/reminders/due", methods=["GET"])
+def get_due_schedule_reminders():
+    payload, error = schedule_service.check_due_reminders_action(
+        request.args.get("now")
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(payload)
+
+
 __all__ = ["schedule_bp"]
 
 

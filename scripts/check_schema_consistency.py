@@ -144,6 +144,10 @@ DDL_WHITELIST: Dict[str, Set[str]] = {
     },
     "server/schema/feedback.py": {"task_feedback_events", "task_completion_feedback"},
     "server/schema/records.py": {"records"},
+    "server/schema/schedule.py": {
+        "schedule_reminder_settings",
+        "schedule_reminder_deliveries",
+    },
     "server/schema/notes.py": set(),  # 当前为 no-op 占位
     "server/services/free_task_events.py": {"free_task_events"},
     "server/services/free_task_session_ownership.py": {"free_task_session_ownership"},
