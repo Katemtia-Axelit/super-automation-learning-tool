@@ -11,7 +11,10 @@ Conventions:
 """
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Dict, List, Optional
+
+from server.schema import schedule as schedule_schema
 
 
 # =============================================================================
@@ -201,6 +204,104 @@ def delete_activity(conn, act_id: int) -> bool:
     return cur.rowcount > 0
 
 
+# =============================================================================
+# local optional schedule reminders
+# =============================================================================
+
+def _default_reminder_settings() -> Dict[str, Any]:
+    return {
+        "enabled": False,
+        "lead_minutes": schedule_schema.DEFAULT_LEAD_MINUTES,
+        "updated_at": None,
+    }
+
+
+def get_reminder_settings(conn) -> Dict[str, Any]:
+    """Read local reminder settings without mutating the database.
+
+    Defaults to ``enabled=False`` if the table or row does not exist yet.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT enabled, lead_minutes, updated_at "
+            "FROM schedule_reminder_settings WHERE id=1"
+        )
+        row = cur.fetchone()
+    except sqlite3.OperationalError:
+        return _default_reminder_settings()
+    if not row:
+        return _default_reminder_settings()
+    return {
+        "enabled": bool(row["enabled"]),
+        "lead_minutes": int(row["lead_minutes"]),
+        "updated_at": row["updated_at"],
+    }
+
+
+def save_reminder_settings(
+    conn, enabled: bool, lead_minutes: int, updated_at: str
+) -> Dict[str, Any]:
+    """Create reminder tables if needed and persist the single-row setting."""
+    schedule_schema.ensure_reminder_schema(conn)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO schedule_reminder_settings (id, enabled, lead_minutes, updated_at)
+        VALUES (1, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            enabled=excluded.enabled,
+            lead_minutes=excluded.lead_minutes,
+            updated_at=excluded.updated_at
+        """,
+        (1 if enabled else 0, int(lead_minutes), updated_at),
+    )
+    conn.commit()
+    return {
+        "enabled": bool(enabled),
+        "lead_minutes": int(lead_minutes),
+        "updated_at": updated_at,
+    }
+
+
+def list_delivered_occurrence_keys(conn, date_str: str) -> List[str]:
+    """Return already-delivered occurrence keys for ``date_str`` (pure read)."""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT occurrence_key FROM schedule_reminder_deliveries WHERE date=?",
+            (date_str,),
+        )
+        return [r["occurrence_key"] for r in cur.fetchall()]
+    except sqlite3.OperationalError:
+        return []
+
+
+def record_reminder_delivery(
+    conn,
+    occurrence_key: str,
+    date_str: str,
+    slot_id: str,
+    start_time: str,
+    activity: str,
+    source: str,
+    delivered_at: str,
+) -> bool:
+    """Record a delivered reminder once. Return False if already recorded."""
+    schedule_schema.ensure_reminder_schema(conn)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT OR IGNORE INTO schedule_reminder_deliveries
+            (occurrence_key, date, slot_id, start_time, activity, source, delivered_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (occurrence_key, date_str, slot_id, start_time, activity, source, delivered_at),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
 __all__ = [
     "get_weekly_schedule",
     "save_weekly_entry",
@@ -212,4 +313,8 @@ __all__ = [
     "find_activity_by_name",
     "insert_activity",
     "delete_activity",
+    "get_reminder_settings",
+    "save_reminder_settings",
+    "list_delivered_occurrence_keys",
+    "record_reminder_delivery",
 ]

@@ -10,8 +10,14 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
+
+
+DEFAULT_REMINDER_LEAD_MINUTES = 10
+MIN_REMINDER_LEAD_MINUTES = 0
+MAX_REMINDER_LEAD_MINUTES = 180
+ZERO_LEAD_GRACE_MINUTES = 5
 
 
 # 10 个时间槽常量 — 一天的时间块模板
@@ -193,18 +199,239 @@ def delete_activity_action(act_id: int) -> Tuple[Optional[Dict[str, Any]], Optio
     return {"deleted": act_id}, None
 
 
+# ---------------------------------------------------------------------------
+# 本地可选日程提醒（默认关闭、可配置提前量、按发生实例去重）
+# ---------------------------------------------------------------------------
+
+
+def _parse_now(now: Optional[Any]) -> datetime:
+    if now is None or now == "":
+        return datetime.now()
+    if isinstance(now, datetime):
+        return now
+    if isinstance(now, str):
+        text = now.strip()
+        if text.endswith("Z"):
+            text = text[:-1]
+        dt = datetime.fromisoformat(text)
+        return dt.replace(tzinfo=None)
+    raise ValueError("Invalid now timestamp")
+
+
+def _build_occurrence_key(date_str: str, slot_id: str, start_time: str) -> str:
+    return f"{date_str}:{slot_id}:{start_time}"
+
+
+def validate_reminder_settings(
+    enabled: Any, lead_minutes: Any
+) -> Tuple[Optional[bool], Optional[int], Optional[str]]:
+    if not isinstance(enabled, bool):
+        return None, None, "enabled must be a boolean"
+    if isinstance(lead_minutes, bool) or not isinstance(lead_minutes, int):
+        return None, None, "lead_minutes must be an integer"
+    if lead_minutes < MIN_REMINDER_LEAD_MINUTES or lead_minutes > MAX_REMINDER_LEAD_MINUTES:
+        return (
+            None,
+            None,
+            f"lead_minutes must be between {MIN_REMINDER_LEAD_MINUTES} and {MAX_REMINDER_LEAD_MINUTES}",
+        )
+    return enabled, lead_minutes, None
+
+
+def get_reminder_settings(conn) -> Dict[str, Any]:
+    from server.repositories import schedule_repo
+
+    return schedule_repo.get_reminder_settings(conn)
+
+
+def save_reminder_settings_action(
+    enabled: Any, lead_minutes: Any, now: Optional[Any] = None
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    valid_enabled, valid_lead, error = validate_reminder_settings(enabled, lead_minutes)
+    if error:
+        return None, error
+    try:
+        updated_at = _parse_now(now).isoformat(timespec="seconds")
+    except ValueError as exc:
+        return None, str(exc)
+
+    from server.repositories import schedule_repo
+    from server.repositories.db import service_transaction
+
+    with service_transaction() as conn:
+        saved = schedule_repo.save_reminder_settings(
+            conn, valid_enabled, valid_lead, updated_at
+        )
+    return saved, None
+
+
+def resolve_effective_day_entries(conn, date_str: str) -> List[Dict[str, Any]]:
+    """Resolve effective schedule entries for ``date_str``.
+
+    Precedence matches the existing schedule UI:
+    - If a daily row exists for ``slot_id``, it wins (an empty daily activity
+      suppresses the weekly entry for that day).
+    - Otherwise fall back to the weekly entry for that weekday.
+    """
+    from server.repositories import schedule_repo
+
+    weekday = datetime.strptime(date_str, "%Y-%m-%d").weekday()
+    daily_rows = {
+        row["slot_id"]: row for row in schedule_repo.get_daily_schedule(conn, date_str)
+    }
+    weekly_rows = {
+        row["slot_id"]: row for row in schedule_repo.list_weekly_by_day(conn, weekday)
+    }
+
+    resolved: List[Dict[str, Any]] = []
+    for slot in SCHEDULE_SLOTS:
+        slot_id = slot["slot_id"]
+        if slot_id in daily_rows:
+            activity = (daily_rows[slot_id].get("activity") or "").strip()
+            source = "daily"
+        elif slot_id in weekly_rows:
+            activity = (weekly_rows[slot_id].get("activity") or "").strip()
+            source = "weekly"
+        else:
+            continue
+        if not activity:
+            continue
+        resolved.append(
+            {
+                "date": date_str,
+                "slot_id": slot_id,
+                "slot_name": slot["name"],
+                "start_time": slot["start_time"],
+                "end_time": slot["end_time"],
+                "activity": activity,
+                "source": source,
+            }
+        )
+    return resolved
+
+
+def get_due_reminders(
+    conn, now: Optional[Any] = None, *, mark_delivered: bool = True
+) -> Dict[str, Any]:
+    """Compute due local schedule reminders for ``now`` with per-occurrence dedup."""
+    from server.repositories import schedule_repo
+
+    current_dt = _parse_now(now)
+    now_iso = current_dt.isoformat(timespec="seconds")
+    settings = schedule_repo.get_reminder_settings(conn)
+    lead_minutes = int(settings["lead_minutes"])
+
+    if not settings["enabled"]:
+        return {
+            "enabled": False,
+            "lead_minutes": lead_minutes,
+            "now": now_iso,
+            "reminders": [],
+            "deduped_count": 0,
+        }
+
+    date_str = current_dt.strftime("%Y-%m-%d")
+    entries = resolve_effective_day_entries(conn, date_str)
+    delivered_keys = set(schedule_repo.list_delivered_occurrence_keys(conn, date_str))
+
+    due_items: List[Dict[str, Any]] = []
+    deduped_count = 0
+
+    for entry in entries:
+        slot_start = datetime.strptime(
+            f"{date_str} {entry['start_time']}", "%Y-%m-%d %H:%M"
+        )
+        remind_at = slot_start - timedelta(minutes=lead_minutes)
+        if lead_minutes == 0:
+            window_end = slot_start + timedelta(minutes=ZERO_LEAD_GRACE_MINUTES)
+        else:
+            window_end = slot_start
+
+        if not (remind_at <= current_dt < window_end):
+            continue
+
+        occurrence_key = _build_occurrence_key(
+            date_str, entry["slot_id"], entry["start_time"]
+        )
+        if occurrence_key in delivered_keys:
+            deduped_count += 1
+            continue
+
+        if mark_delivered:
+            recorded = schedule_repo.record_reminder_delivery(
+                conn,
+                occurrence_key,
+                date_str,
+                entry["slot_id"],
+                entry["start_time"],
+                entry["activity"],
+                entry["source"],
+                now_iso,
+            )
+            if not recorded:
+                deduped_count += 1
+                continue
+            delivered_keys.add(occurrence_key)
+
+        due_items.append(
+            {
+                "occurrence_key": occurrence_key,
+                "date": date_str,
+                "slot_id": entry["slot_id"],
+                "slot_name": entry["slot_name"],
+                "start_time": entry["start_time"],
+                "end_time": entry["end_time"],
+                "activity": entry["activity"],
+                "source": entry["source"],
+                "remind_at": remind_at.isoformat(timespec="seconds"),
+                "lead_minutes": lead_minutes,
+            }
+        )
+
+    return {
+        "enabled": True,
+        "lead_minutes": lead_minutes,
+        "now": now_iso,
+        "reminders": due_items,
+        "deduped_count": deduped_count,
+    }
+
+
+def check_due_reminders_action(
+    now: Optional[Any] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    from server.repositories.db import service_transaction
+
+    try:
+        with service_transaction() as conn:
+            result = get_due_reminders(conn, now=now, mark_delivered=True)
+    except ValueError as exc:
+        return None, str(exc)
+    return result, None
+
+
 __all__ = [
+    "DEFAULT_REMINDER_LEAD_MINUTES",
+    "MAX_REMINDER_LEAD_MINUTES",
+    "MIN_REMINDER_LEAD_MINUTES",
     "SCHEDULE_SLOTS",
+    "ZERO_LEAD_GRACE_MINUTES",
     "add_activity_action",
+    "check_due_reminders_action",
     "delete_activity_action",
     "get_cross_day_schedule_read",
     "get_daily",
     "get_daily_schedule_read",
+    "get_due_reminders",
+    "get_reminder_settings",
     "get_weekly",
     "list_activities",
+    "resolve_effective_day_entries",
     "save_daily_action",
+    "save_reminder_settings_action",
     "save_weekly_action",
     "validate_activity_name",
     "validate_daily",
+    "validate_reminder_settings",
     "validate_weekly",
 ]
