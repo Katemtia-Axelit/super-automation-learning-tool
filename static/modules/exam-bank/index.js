@@ -50,7 +50,7 @@ var SYNTHETIC_SAMPLE_ITEMS = [
   }
 ];
 
-function defaultDeps() {
+function createExamBankDefaultDeps() {
   var win = typeof window !== 'undefined' ? window : {};
   var core = win.SAL && win.SAL.core ? win.SAL.core : {};
   var ui = core.ui || {};
@@ -89,7 +89,7 @@ function newIdempotencyKey(prefix) {
 }
 
 export function createExamBankOwner(deps) {
-  var d = Object.assign(defaultDeps(), deps || {});
+  var d = Object.assign(createExamBankDefaultDeps(), deps || {});
   var doc = d.documentRef;
   var api = d.api;
   var toast = d.toast;

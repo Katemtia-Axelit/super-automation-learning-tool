@@ -181,7 +181,9 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   expect((await importWait).status()).toBe(201);
 
   await expect(page.locator('#examBankQuestionList')).toContainText('synthetic.e2e:obj-1');
-  await expect(page.locator('#examBankQuestionList')).toContainText('未知版权 · 私有');
+  await expect(page.locator('#examBankQuestionList')).toContainText('版权状态：未知版权');
+  await expect(page.locator('#examBankQuestionList')).toContainText('可见性：私有');
+  await expect(page.locator('#examBankQuestionList')).not.toContainText('·');
   // XSS guard check: payload stays text, never executes
   expect(await page.evaluate(() => Boolean(window.__xss))).toBe(false);
 
@@ -211,11 +213,13 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   await objCard.locator('[data-eb-submit]').click();
   expect((await att1Wait).status()).toBe(201);
 
-  await expect(objCard).toContainText('回答错误');
+  await expect(objCard.locator('[data-eb-original-grading]')).toContainText('原始自动判分：回答错误（0 分）');
+  await expect(objCard.locator('[data-eb-original-grading] .badge.bg-red')).toContainText('回答错误（0 分）');
+  await expect(objCard.locator('[data-eb-effective-correction]')).toHaveCount(0);
   await expect(objCard).toContainText('independent');
   await expect(objCard).toContainText('SECRET_EXPLANATION_SHOULD_NOT_LEAK_BEFORE_SUBMIT');
-  await expect(objCard.locator('[data-eb-attempt-meta]')).toContainText('把握度 0');
-  await expect(objCard.locator('[data-eb-attempt-meta]')).toContainText('false（自评错误）');
+  await expect(objCard.locator('[data-eb-attempt-meta]')).toContainText('把握度：0');
+  await expect(objCard.locator('[data-eb-attempt-meta]')).toContainText('自评：false（自评错误）');
   await expect(objCard.locator('[data-eb-meta-reason]')).toContainText('<img src=x onerror=window.__metaXss=1> typo');
   expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
   // Second question still redacted before its submission
@@ -238,10 +242,12 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   );
   await subjCard.locator('[data-eb-submit]').click();
   expect((await att2Wait).status()).toBe(201);
-  await expect(subjCard).toContainText('待人工复核');
+  await expect(subjCard.locator('[data-eb-original-grading]')).toContainText('原始自动判分：待人工复核（未计客观分）');
+  await expect(subjCard.locator('[data-eb-original-grading] .badge')).toHaveCount(0);
   await expect(subjCard).toContainText('hinted');
-  await expect(subjCard.locator('[data-eb-attempt-meta]')).toContainText('把握度 未填写');
-  await expect(subjCard.locator('[data-eb-attempt-meta]')).toContainText('自评 未填写');
+  await expect(subjCard.locator('[data-eb-attempt-meta]')).toContainText('把握度：未填写');
+  await expect(subjCard.locator('[data-eb-attempt-meta]')).toContainText('自评：未填写');
+  await expect(page.locator('#examBankSessionPanel')).not.toContainText('·');
 
   // Reload page & verify server-backed session, metadata & M03 records survive restart/reload
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -252,8 +258,8 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
 
   // Append unique correction event via UI on objective card
   const objAfterReload = page.locator('[data-eb-session-question]').filter({ hasText: 'synthetic.e2e:obj-1' });
-  await expect(objAfterReload.locator('[data-eb-attempt-meta]')).toContainText('把握度 0');
-  await expect(objAfterReload.locator('[data-eb-attempt-meta]')).toContainText('false（自评错误）');
+  await expect(objAfterReload.locator('[data-eb-attempt-meta]')).toContainText('把握度：0');
+  await expect(objAfterReload.locator('[data-eb-attempt-meta]')).toContainText('自评：false（自评错误）');
   await expect(objAfterReload.locator('[data-eb-meta-reason]')).toContainText('<img src=x onerror=window.__metaXss=1> typo');
   expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
 
@@ -265,10 +271,13 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   );
   await objAfterReload.locator('[data-eb-correct-submit]').click();
   expect((await corrWait).status()).toBe(201);
-  await expect(objAfterReload).toContainText('回答正确');
-  await expect(objAfterReload).toContainText('e2e manual correction');
-  await expect(objAfterReload).toContainText('原元数据：把握度 0');
-  await expect(objAfterReload).toContainText('false（自评错误）');
+  await expect(objAfterReload.locator('[data-eb-original-grading]')).toContainText('原始自动判分：回答错误（0 分）');
+  await expect(objAfterReload.locator('[data-eb-original-grading] .badge')).toHaveCount(0);
+  await expect(objAfterReload.locator('[data-eb-effective-correction]')).toContainText('最新人工更正：标记为正确（1 分，人工更正，非确定性判分）');
+  await expect(objAfterReload.locator('[data-eb-effective-correction] .badge')).toHaveCount(0);
+  await expect(objAfterReload.locator('[data-eb-correction-history]')).toContainText('更正理由：e2e manual correction');
+  await expect(objAfterReload.locator('[data-eb-correction-history]')).toContainText('原记录把握度：0');
+  await expect(objAfterReload.locator('[data-eb-correction-history]')).toContainText('原记录自评：false（自评错误）');
   expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
 
   // DB invariants check: 2 attempts, 2+ M03 self_reported records, 1 correction event
@@ -290,5 +299,56 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   expect(dbCounts.subjMeta.confidence).toBeNull();
   expect(dbCounts.subjMeta.self_evaluation).toBeNull();
   expect(dbCounts.subjMeta.error_reason).toBeNull();
+
+  // Normal (ordinary correct) state: plain theme text, no badge or error emphasis, no middle-dot separator
+  const normalImport = {
+    items: [
+      {
+        namespace: 'synthetic.e2e',
+        external_id: 'obj-ok-1',
+        version: 1,
+        chapter: 'E2E-Ch2',
+        question_type: 'single',
+        stem: 'Synthetic E2E normal correct: 2 + 2 = ?',
+        options: [
+          { key: 'A', text: '3' },
+          { key: 'B', text: '4' },
+        ],
+        reference_answer: 'B',
+        explanation: '2 + 2 = 4',
+        provenance: { source_type: 'local_synthetic', source_ref: 'e2e://obj-ok-1' },
+        rights_status: 'self_authored',
+        tags: ['e2e', 'normal'],
+      },
+    ],
+  };
+  await page.fill('#examBankImportInput', JSON.stringify(normalImport));
+  const normalImportWait = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/exam-bank/import' && r.request().method() === 'POST',
+  );
+  await page.click('#examBankImportBtn');
+  expect((await normalImportWait).status()).toBe(201);
+
+  await page.selectOption('#examBankMode', 'chapter');
+  await page.fill('#examBankSessionChapter', 'E2E-Ch2');
+  const normalSessWait = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/exam-bank/sessions' && r.request().method() === 'POST',
+  );
+  await page.click('#examBankStartBtn');
+  expect((await normalSessWait).status()).toBe(201);
+
+  const normalCard = page.locator('[data-eb-session-question]').filter({ hasText: 'synthetic.e2e:obj-ok-1' });
+  await normalCard.locator('input[type="radio"][value="B"]').check();
+  const normalAttWait = page.waitForResponse(
+    (r) => r.url() === baseUrl + '/api/exam-bank/attempts' && r.request().method() === 'POST',
+  );
+  await normalCard.locator('[data-eb-submit]').click();
+  expect((await normalAttWait).status()).toBe(201);
+
+  await expect(normalCard.locator('[data-eb-original-grading]')).toContainText('原始自动判分：回答正确（1 分）');
+  await expect(normalCard.locator('[data-eb-original-grading] .badge')).toHaveCount(0);
+  await expect(normalCard.locator('[data-eb-effective-correction]')).toHaveCount(0);
+  await expect(page.locator('#examBankSessionPanel .badge')).toHaveCount(0);
+  await expect(page.locator('#examBankSessionPanel')).not.toContainText('·');
   expect(pageErrors).toEqual([]);
 });
