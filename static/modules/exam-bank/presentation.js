@@ -145,7 +145,7 @@ function renderMetadataInputs(q, escapeHtml) {
     '<div class="card-meta mb8">可选自报元数据（不影响确定性判分或提示状态，留空表示未填写）</div>' +
     '<div class="flex gap8 wrap ac">' +
     '<label for="eb_conf_' + qid + '">把握度(0-1)：' +
-    '<input type="number" id="eb_conf_' + qid + '" min="0" max="1" step="0.05" placeholder="留空" style="width:90px">' +
+    '<input type="number" id="eb_conf_' + qid + '" min="0" max="1" step="0.05" placeholder="留空">' +
     '</label>' +
     '<label for="eb_self_eval_' + qid + '">自评：' +
     '<select id="eb_self_eval_' + qid + '">' +
@@ -154,7 +154,7 @@ function renderMetadataInputs(q, escapeHtml) {
     '<option value="false">自评错误 (false)</option>' +
     '</select>' +
     '</label>' +
-    '<input type="text" id="eb_err_reason_' + qid + '" maxlength="500" placeholder="错因/备注（可选，最多500字）" style="flex:1;min-width:180px">' +
+    '<input type="text" id="eb_err_reason_' + qid + '" class="grow" maxlength="500" placeholder="错因/备注（可选，最多500字）">' +
     '</div>' +
     '</div>';
 }
