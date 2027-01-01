@@ -70,11 +70,9 @@ function formatTagsText(tags, esc) {
   return tags.map(function (t) { return esc(t); }).join('，');
 }
 
-function describeOriginalGrading(attempt, hasCorrections) {
-  var origStatus = attempt.grading_status || (hasCorrections ? 'unscored' : attempt.effective_grading_status) || 'unscored';
-  var origIsCorrect = attempt.is_correct !== undefined
-    ? attempt.is_correct
-    : (hasCorrections ? undefined : attempt.effective_is_correct);
+function describeOriginalGrading(attempt) {
+  var origStatus = attempt.original_grading_status || 'unscored';
+  var origIsCorrect = attempt.original_is_correct;
   if (origStatus !== 'graded') {
     return {
       text: GRADING_STATUS_LABELS[origStatus] || origStatus,
@@ -229,7 +227,7 @@ function renderAttemptResult(q, attempt, escapeHtml) {
   var esc = function (v) { return safeEscape(escapeHtml, v); };
   var corrections = Array.isArray(attempt.corrections) ? attempt.corrections : [];
   var hasCorrections = corrections.length > 0;
-  var orig = describeOriginalGrading(attempt, hasCorrections);
+  var orig = describeOriginalGrading(attempt);
   var corrSummary = hasCorrections ? describeHumanCorrection(attempt) : null;
 
   var origValueHtml = (!hasCorrections && orig.isError)

@@ -280,6 +280,39 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   await expect(objAfterReload.locator('[data-eb-correction-history]')).toContainText('原记录自评：false（自评错误）');
   expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
 
+  // Reload after correction and verify real session API shape + separate original vs human correction rendering
+  const sessionAfterCorrWait = page.waitForResponse(
+    (r) => r.url().startsWith(baseUrl + '/api/exam-bank/sessions/') &&
+      r.request().method() === 'GET' &&
+      !r.url().endsWith('/hint'),
+  );
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const sessionAfterCorrRes = await sessionAfterCorrWait;
+  expect(sessionAfterCorrRes.status()).toBe(200);
+  const sessionAfterCorr = await sessionAfterCorrRes.json();
+  const objAttempt = (sessionAfterCorr.questions || [])
+    .find((q) => q.question_key === 'synthetic.e2e:obj-1')?.attempt;
+  expect(objAttempt).toBeTruthy();
+  expect(objAttempt.original_grading_status).toBe('graded');
+  expect(objAttempt.original_is_correct).toBe(0);
+  expect(objAttempt.effective_grading_status).toBe('graded');
+  expect(objAttempt.effective_is_correct).toBe(1);
+  expect('grading_status' in objAttempt).toBe(false);
+  expect('is_correct' in objAttempt).toBe(false);
+
+  await expect(page.locator('#salBootstrapOverlay')).toBeHidden({ timeout: 15000 });
+  await page.click('.nav-btn[data-page="exam-bank"]');
+  const objAfterCorrReload = page.locator('[data-eb-session-question]').filter({ hasText: 'synthetic.e2e:obj-1' });
+  await expect(objAfterCorrReload.locator('[data-eb-original-grading]')).toContainText('原始自动判分：回答错误（0 分）');
+  await expect(objAfterCorrReload.locator('[data-eb-original-grading] .badge')).toHaveCount(0);
+  await expect(objAfterCorrReload.locator('[data-eb-effective-correction]')).toContainText('最新人工更正：标记为正确（1 分，人工更正，非确定性判分）');
+  await expect(objAfterCorrReload.locator('[data-eb-effective-correction] .badge')).toHaveCount(0);
+  await expect(objAfterCorrReload.locator('[data-eb-correction-history]')).toContainText('更正理由：e2e manual correction');
+  await expect(objAfterCorrReload.locator('[data-eb-attempt-meta]')).toContainText('把握度：0');
+  await expect(objAfterCorrReload.locator('[data-eb-attempt-meta]')).toContainText('自评：false（自评错误）');
+  await expect(objAfterCorrReload.locator('[data-eb-meta-reason]')).toContainText('<img src=x onerror=window.__metaXss=1> typo');
+  expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
+
   // DB invariants check: 2 attempts, 2+ M03 self_reported records, 1 correction event
   const dbCounts = withDb((db) => ({
     attempts: db.prepare('SELECT COUNT(*) AS n FROM exam_attempts').get().n,
