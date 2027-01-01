@@ -136,6 +136,9 @@ CREATE TABLE IF NOT EXISTS exam_attempts (
     idempotency_key TEXT NOT NULL UNIQUE,
     payload_hash TEXT NOT NULL,
     m03_record_id INTEGER,
+    confidence REAL,
+    self_evaluation INTEGER,
+    error_reason TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (session_id) REFERENCES exam_practice_sessions(session_id),
     FOREIGN KEY (question_id) REFERENCES exam_questions(id)
@@ -156,6 +159,9 @@ EXAM_ATTEMPTS_COLUMNS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("idempotency_key", "TEXT", None),
     ("payload_hash", "TEXT", None),
     ("m03_record_id", "INTEGER", None),
+    ("confidence", "REAL", None),
+    ("self_evaluation", "INTEGER", None),
+    ("error_reason", "TEXT", None),
     ("created_at", "TEXT", "CURRENT_TIMESTAMP"),
 )
 

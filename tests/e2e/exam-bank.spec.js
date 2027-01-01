@@ -199,9 +199,12 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   expect(preSubmitText).not.toContain('SECRET_EXPLANATION_SHOULD_NOT_LEAK_BEFORE_SUBMIT');
   expect(preSubmitText).not.toContain('SECRET_SHORT_EXPLANATION');
 
-  // Submit objective question wrong ('A') independently
+  // Submit objective question wrong ('A') independently with optional metadata (0, false, XSS reason)
   const objCard = page.locator('[data-eb-session-question]').filter({ hasText: 'synthetic.e2e:obj-1' });
   await objCard.locator('input[type="radio"][value="A"]').check();
+  await objCard.locator('input[id^="eb_conf_"]').fill('0');
+  await objCard.locator('select[id^="eb_self_eval_"]').selectOption('false');
+  await objCard.locator('input[id^="eb_err_reason_"]').fill('<img src=x onerror=window.__metaXss=1> typo');
   const att1Wait = page.waitForResponse(
     (r) => r.url() === baseUrl + '/api/exam-bank/attempts' && r.request().method() === 'POST',
   );
@@ -211,6 +214,10 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   await expect(objCard).toContainText('回答错误');
   await expect(objCard).toContainText('independent');
   await expect(objCard).toContainText('SECRET_EXPLANATION_SHOULD_NOT_LEAK_BEFORE_SUBMIT');
+  await expect(objCard.locator('[data-eb-attempt-meta]')).toContainText('把握度 0');
+  await expect(objCard.locator('[data-eb-attempt-meta]')).toContainText('false（自评错误）');
+  await expect(objCard.locator('[data-eb-meta-reason]')).toContainText('<img src=x onerror=window.__metaXss=1> typo');
+  expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
   // Second question still redacted before its submission
   expect(await page.locator('#examBankSessionPanel').innerText()).not.toContain('SECRET_SHORT_EXPLANATION');
 
@@ -224,7 +231,7 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   await expect(page.locator('#ebSessionHintBadge')).toContainText('已使用提示');
   await expect(subjCard.locator('[data-eb-hint-cue]')).toBeVisible();
 
-  // Submit subjective answer -> pending_review (unscored)
+  // Submit subjective answer with omitted metadata -> pending_review (unscored) + 未填写
   await subjCard.locator('textarea').fill('Preserves audit trail.');
   const att2Wait = page.waitForResponse(
     (r) => r.url() === baseUrl + '/api/exam-bank/attempts' && r.request().method() === 'POST',
@@ -233,8 +240,10 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   expect((await att2Wait).status()).toBe(201);
   await expect(subjCard).toContainText('待人工复核');
   await expect(subjCard).toContainText('hinted');
+  await expect(subjCard.locator('[data-eb-attempt-meta]')).toContainText('把握度 未填写');
+  await expect(subjCard.locator('[data-eb-attempt-meta]')).toContainText('自评 未填写');
 
-  // Reload page & verify server-backed session & M03 records survive restart/reload
+  // Reload page & verify server-backed session, metadata & M03 records survive restart/reload
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('#salBootstrapOverlay')).toBeHidden({ timeout: 15000 });
   await page.click('.nav-btn[data-page="exam-bank"]');
@@ -243,6 +252,11 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
 
   // Append unique correction event via UI on objective card
   const objAfterReload = page.locator('[data-eb-session-question]').filter({ hasText: 'synthetic.e2e:obj-1' });
+  await expect(objAfterReload.locator('[data-eb-attempt-meta]')).toContainText('把握度 0');
+  await expect(objAfterReload.locator('[data-eb-attempt-meta]')).toContainText('false（自评错误）');
+  await expect(objAfterReload.locator('[data-eb-meta-reason]')).toContainText('<img src=x onerror=window.__metaXss=1> typo');
+  expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
+
   await objAfterReload.locator('[data-eb-correct-toggle]').click();
   await objAfterReload.locator('select[id^="ebCorrCorrect_"]').selectOption('1');
   await objAfterReload.locator('input[id^="ebCorrReason_"]').fill('e2e manual correction');
@@ -253,6 +267,9 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
   expect((await corrWait).status()).toBe(201);
   await expect(objAfterReload).toContainText('回答正确');
   await expect(objAfterReload).toContainText('e2e manual correction');
+  await expect(objAfterReload).toContainText('原元数据：把握度 0');
+  await expect(objAfterReload).toContainText('false（自评错误）');
+  expect(await page.evaluate(() => Boolean(window.__metaXss))).toBe(false);
 
   // DB invariants check: 2 attempts, 2+ M03 self_reported records, 1 correction event
   const dbCounts = withDb((db) => ({
@@ -260,10 +277,18 @@ test('synthetic import -> redacted practice -> hint transition -> grade & pendin
     corrections: db.prepare("SELECT COUNT(*) AS n FROM exam_bank_events WHERE event_type='attempt_corrected'").get().n,
     confirmedM03: db.prepare("SELECT COUNT(*) AS n FROM records WHERE contribution_status='confirmed' AND provenance_source='exam_bank'").get().n,
     selfReportedM03: db.prepare("SELECT COUNT(*) AS n FROM records WHERE contribution_status='self_reported' AND provenance_source='exam_bank'").get().n,
+    objMeta: db.prepare("SELECT confidence, self_evaluation, error_reason FROM exam_attempts WHERE question_key='synthetic.e2e:obj-1'").get(),
+    subjMeta: db.prepare("SELECT confidence, self_evaluation, error_reason FROM exam_attempts WHERE question_key='synthetic.e2e:subj-1'").get(),
   }));
   expect(dbCounts.attempts).toBe(2);
   expect(dbCounts.corrections).toBe(1);
   expect(dbCounts.confirmedM03).toBe(0);
   expect(dbCounts.selfReportedM03).toBe(3);
+  expect(dbCounts.objMeta.confidence).toBe(0);
+  expect(dbCounts.objMeta.self_evaluation).toBe(0);
+  expect(dbCounts.objMeta.error_reason).toBe('<img src=x onerror=window.__metaXss=1> typo');
+  expect(dbCounts.subjMeta.confidence).toBeNull();
+  expect(dbCounts.subjMeta.self_evaluation).toBeNull();
+  expect(dbCounts.subjMeta.error_reason).toBeNull();
   expect(pageErrors).toEqual([]);
 });

@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import random
 import re
 import sqlite3
@@ -91,6 +92,22 @@ _FORBIDDEN_CLIENT_HINT_FIELDS = frozenset(
     }
 )
 
+_FORBIDDEN_CLIENT_SCORE_FIELDS = frozenset(
+    {
+        "score",
+        "is_correct",
+        "grading_status",
+        "effective_score",
+        "effective_is_correct",
+        "effective_grading_status",
+        "contribution_status",
+        "confirmed",
+        "m03_record_id",
+    }
+)
+
+ERROR_REASON_MAX_LEN = 500
+
 
 class ExamBankError(Exception):
     """题库领域错误（fail closed，携带稳定错误码与 HTTP 状态码）。"""
@@ -153,6 +170,77 @@ def _reject_forged_hint_fields(payload: Dict[str, Any]) -> None:
             f"Client cannot assert hint/independence fields: {', '.join(present)}",
             status_code=400,
         )
+
+
+def _reject_forged_score_fields(payload: Dict[str, Any]) -> None:
+    present = sorted(k for k in _FORBIDDEN_CLIENT_SCORE_FIELDS if k in payload)
+    if present:
+        raise ExamBankError(
+            "forged_score_assertion",
+            f"Client cannot assert grading/score/confirmation fields: {', '.join(present)}",
+            status_code=400,
+        )
+
+
+def _normalize_confidence(value: Any) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExamBankError(
+            "confidence_invalid",
+            "confidence must be a number between 0 and 1 (booleans rejected)",
+        )
+    fval = float(value)
+    if not math.isfinite(fval) or fval < 0.0 or fval > 1.0:
+        raise ExamBankError(
+            "confidence_out_of_range",
+            "confidence must be a finite number between 0 and 1",
+        )
+    return fval
+
+
+def _normalize_self_evaluation(value: Any) -> Optional[bool]:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ExamBankError(
+            "self_evaluation_invalid",
+            "self_evaluation must be a boolean or null",
+        )
+    return value
+
+
+def _encode_self_evaluation(value: Optional[bool]) -> Optional[int]:
+    if value is None:
+        return None
+    return 1 if value else 0
+
+
+def _decode_self_evaluation(value: Any) -> Optional[bool]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return None
+
+
+def _normalize_error_reason(value: Any) -> Optional[str]:
+    return _clean_text(
+        value,
+        field_name="error_reason",
+        required=False,
+        max_len=ERROR_REASON_MAX_LEN,
+    )
+
+
+def _metadata_is_all_absent(
+    confidence: Any,
+    self_evaluation: Any,
+    error_reason: Any,
+) -> bool:
+    return confidence is None and self_evaluation is None and error_reason is None
 
 
 def _normalize_options(qtype: str, raw_options: Any) -> List[Dict[str, str]]:
@@ -570,6 +658,7 @@ def _effective_attempt_state(
                     "m03_record_id": ev["m03_record_id"],
                     "reason": p.get("correction_reason"),
                     "review_note": p.get("review_note"),
+                    "original_attempt_metadata": p.get("original_attempt_metadata"),
                     "created_at": ev["created_at"],
                 }
             )
@@ -590,6 +679,9 @@ def _effective_attempt_state(
         "effective_grading_status": grading_status,
         "effective_is_correct": is_correct,
         "effective_score": score,
+        "confidence": attempt.get("confidence"),
+        "self_evaluation": _decode_self_evaluation(attempt.get("self_evaluation")),
+        "error_reason": attempt.get("error_reason"),
         "hint_state_snapshot": attempt["hint_state_snapshot"],
         "session_trust_snapshot": attempt["session_trust_snapshot"],
         "m03_record_id": attempt["m03_record_id"],
@@ -640,6 +732,7 @@ def create_session(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ExamBankError("invalid_payload", "Request body must be a JSON object")
     _reject_forged_hint_fields(payload)
+    _reject_forged_score_fields(payload)
 
     mode = payload.get("mode")
     if not isinstance(mode, str) or mode not in PRACTICE_MODES:
@@ -929,8 +1022,9 @@ def submit_attempt(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ExamBankError("invalid_payload", "Request body must be a JSON object")
 
-    # 拒绝任何客户端伪造的独立性/提示状态字段
+    # 拒绝任何客户端伪造的独立性/提示状态/判分字段
     _reject_forged_hint_fields(payload)
+    _reject_forged_score_fields(payload)
 
     question_id = payload.get("question_id")
     if isinstance(question_id, bool) or not isinstance(question_id, int) or question_id <= 0:
@@ -939,6 +1033,10 @@ def submit_attempt(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
     if "answer" not in payload or payload.get("answer") is None:
         raise ExamBankError("answer_required", "answer is required")
     raw_answer = payload.get("answer")
+
+    confidence = _normalize_confidence(payload.get("confidence"))
+    self_evaluation = _normalize_self_evaluation(payload.get("self_evaluation"))
+    error_reason = _normalize_error_reason(payload.get("error_reason"))
 
     raw_session_id = payload.get("session_id")
     if raw_session_id is not None and not isinstance(raw_session_id, str):
@@ -958,17 +1056,41 @@ def submit_attempt(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
         payload.get("actor"), field_name="actor", required=False, max_len=128
     ) or "exam_bank_user"
 
-    request_hash = _sha256_json(
+    legacy_request_hash = _sha256_json(
         {
             "session_id": requested_session_id,
             "question_id": question_id,
             "answer": raw_answer,
         }
     )
+    request_hash = _sha256_json(
+        {
+            "session_id": requested_session_id,
+            "question_id": question_id,
+            "answer": raw_answer,
+            "confidence": confidence,
+            "self_evaluation": self_evaluation,
+            "error_reason": error_reason,
+        }
+    )
 
     existing = exam_bank_repo.find_attempt_by_idempotency_key(conn, idempotency_key)
     if existing is not None:
-        if existing["payload_hash"] != request_hash:
+        stored_meta_absent = _metadata_is_all_absent(
+            existing.get("confidence"),
+            existing.get("self_evaluation"),
+            existing.get("error_reason"),
+        )
+        req_meta_absent = _metadata_is_all_absent(
+            confidence, self_evaluation, error_reason
+        )
+        is_exact_match = existing["payload_hash"] == request_hash
+        is_legacy_match = (
+            stored_meta_absent
+            and req_meta_absent
+            and existing["payload_hash"] == legacy_request_hash
+        )
+        if not is_exact_match and not is_legacy_match:
             raise ExamBankError(
                 "idempotency_conflict",
                 f"idempotency_key {idempotency_key!r} already exists with different payload",
@@ -1051,6 +1173,9 @@ def submit_attempt(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
             "is_correct": is_correct,
             "hint_state": hint_state_snapshot,
             "session_trust": session_trust_snapshot,
+            "confidence": confidence,
+            "self_evaluation": self_evaluation,
+            "error_reason": error_reason,
         },
     }
     m03_record, m03_err, m03_status = records_service.append_record(conn, m03_payload)
@@ -1078,6 +1203,9 @@ def submit_attempt(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
         idempotency_key=idempotency_key,
         payload_hash=request_hash,
         m03_record_id=m03_record_id,
+        confidence=confidence,
+        self_evaluation=_encode_self_evaluation(self_evaluation),
+        error_reason=error_reason,
     )
 
     event_payload = {
@@ -1092,6 +1220,9 @@ def submit_attempt(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
         "grading_status": grading_status,
         "is_correct": is_correct,
         "score": score,
+        "confidence": confidence,
+        "self_evaluation": self_evaluation,
+        "error_reason": error_reason,
         "hint_state_snapshot": hint_state_snapshot,
         "session_trust_snapshot": session_trust_snapshot,
         "m03_record_id": m03_record_id,
@@ -1262,6 +1393,11 @@ def correct_event(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
             "is_correct must be null unless grading_status is 'graded'",
         )
     next_score = float(next_is_correct) if next_is_correct is not None else None
+    original_attempt_metadata = {
+        "confidence": attempt.get("confidence"),
+        "self_evaluation": _decode_self_evaluation(attempt.get("self_evaluation")),
+        "error_reason": attempt.get("error_reason"),
+    }
 
     new_m03_record_id: Optional[int] = None
     target_m03_id = target.get("m03_record_id")
@@ -1284,6 +1420,7 @@ def correct_event(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
                     "grading_status": next_status,
                     "is_correct": next_is_correct,
                     "review_note": review_note,
+                    "original_attempt_metadata": original_attempt_metadata,
                 },
             },
         )
@@ -1306,6 +1443,7 @@ def correct_event(conn, payload: Dict[str, Any]) -> Dict[str, Any]:
         "corrected_is_correct": next_is_correct,
         "corrected_score": next_score,
         "review_note": review_note,
+        "original_attempt_metadata": original_attempt_metadata,
         "m03_record_id": new_m03_record_id,
         "duplicate": False,
     }

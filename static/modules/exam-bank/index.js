@@ -295,6 +295,33 @@ export function createExamBankOwner(deps) {
     return area ? area.value.trim() : '';
   }
 
+  function readMetadataForQuestion(questionId) {
+    var meta = {};
+    if (!doc) return { meta: meta, error: null };
+
+    var confEl = byId('eb_conf_' + questionId);
+    if (confEl && typeof confEl.value === 'string' && confEl.value.trim() !== '') {
+      var parsedConf = Number(confEl.value.trim());
+      if (!Number.isFinite(parsedConf) || parsedConf < 0 || parsedConf > 1) {
+        return { meta: null, error: '把握度必须是 0 到 1 之间的数字' };
+      }
+      meta.confidence = parsedConf;
+    }
+
+    var selfEvalEl = byId('eb_self_eval_' + questionId);
+    if (selfEvalEl) {
+      if (selfEvalEl.value === 'true') meta.self_evaluation = true;
+      else if (selfEvalEl.value === 'false') meta.self_evaluation = false;
+    }
+
+    var reasonEl = byId('eb_err_reason_' + questionId);
+    if (reasonEl && typeof reasonEl.value === 'string' && reasonEl.value.trim() !== '') {
+      meta.error_reason = reasonEl.value.trim();
+    }
+
+    return { meta: meta, error: null };
+  }
+
   async function submitQuestionAttempt(questionId, qtype) {
     if (!api) return null;
     var answer = readAnswerForQuestion(questionId, qtype);
@@ -306,11 +333,16 @@ export function createExamBankOwner(deps) {
       toast('请先填写或选择答案再提交', 'err');
       return null;
     }
-    var payload = {
+    var metaResult = readMetadataForQuestion(questionId);
+    if (metaResult.error) {
+      toast(metaResult.error, 'err');
+      return null;
+    }
+    var payload = Object.assign({
       question_id: questionId,
       answer: answer,
       idempotency_key: newIdempotencyKey('att')
-    };
+    }, metaResult.meta);
     if (state.activeSession && state.activeSession.session_id) {
       payload.session_id = state.activeSession.session_id;
     }

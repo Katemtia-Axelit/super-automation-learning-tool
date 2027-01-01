@@ -815,5 +815,525 @@ class ExamBankWorkflowTests(unittest.TestCase):
         self.assertEqual(m_item["latest_attempt"]["correction_count"], 1)
 
 
+class ExamBankMetadataTests(unittest.TestCase):
+    """Attempt metadata closure: boundaries, null/0/false, migration, replay, rollback, parity."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory(prefix="lt_exam_meta_")
+        self.root = Path(self.tmp.name)
+        self.db_path = self.root / "data" / "synthetic_exam_meta.sqlite3"
+        self.cfg = _make_cfg(self.root, self.db_path)
+        self.app = create_app(self.cfg)
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _import_and_start_ch1(self):
+        imp = self.client.post("/api/exam-bank/import", json={"items": _synthetic_batch()})
+        self.assertEqual(imp.status_code, 201, imp.get_json())
+        sess = self.client.post(
+            "/api/exam-bank/sessions",
+            json={"mode": "chapter", "chapter": "Ch1", "count": 10},
+        )
+        self.assertEqual(sess.status_code, 201, sess.get_json())
+        return sess.get_json()
+
+    def test_metadata_validation_boundaries_and_forged_score_rejection(self):
+        sess = self._import_and_start_ch1()
+        sid = sess["session_id"]
+        q_single = next(
+            q for q in sess["questions"] if q["question_key"] == "synthetic.math:q-single-1"
+        )
+
+        # Invalid confidence values (out of range, bool, string, non-finite)
+        for idx, bad_conf in enumerate((-0.01, 1.01, True, False, "0.5", ["0.5"], {})):
+            resp = self.client.post(
+                "/api/exam-bank/attempts",
+                json={
+                    "session_id": sid,
+                    "question_id": q_single["id"],
+                    "answer": "B",
+                    "confidence": bad_conf,
+                    "idempotency_key": f"bad-conf-{idx}",
+                },
+            )
+            self.assertEqual(resp.status_code, 400, (bad_conf, resp.get_json()))
+            self.assertIn(
+                resp.get_json()["code"],
+                ("confidence_invalid", "confidence_out_of_range"),
+            )
+
+        # Non-finite floats tested at service layer (JSON cannot encode NaN/Inf strictly)
+        with self.app.app_context():
+            for bad_nf in (float("nan"), float("inf"), float("-inf")):
+                with self.assertRaises(exam_bank_service.ExamBankError) as ctx:
+                    exam_bank_service.submit_attempt_action(
+                        {
+                            "session_id": sid,
+                            "question_id": q_single["id"],
+                            "answer": "B",
+                            "confidence": bad_nf,
+                            "idempotency_key": f"bad-nf-{bad_nf}",
+                        }
+                    )
+                self.assertEqual(ctx.exception.code, "confidence_out_of_range")
+
+        # Invalid self_evaluation values (int 0/1, string, list)
+        for idx, bad_se in enumerate((0, 1, "true", "false", "correct", [])):
+            resp = self.client.post(
+                "/api/exam-bank/attempts",
+                json={
+                    "session_id": sid,
+                    "question_id": q_single["id"],
+                    "answer": "B",
+                    "self_evaluation": bad_se,
+                    "idempotency_key": f"bad-se-{idx}",
+                },
+            )
+            self.assertEqual(resp.status_code, 400, (bad_se, resp.get_json()))
+            self.assertEqual(resp.get_json()["code"], "self_evaluation_invalid")
+
+        # Invalid error_reason (too long, control chars, non-string)
+        for idx, bad_reason in enumerate(("a" * 501, "bad\x00text", 123)):
+            resp = self.client.post(
+                "/api/exam-bank/attempts",
+                json={
+                    "session_id": sid,
+                    "question_id": q_single["id"],
+                    "answer": "B",
+                    "error_reason": bad_reason,
+                    "idempotency_key": f"bad-reason-{idx}",
+                },
+            )
+            self.assertEqual(resp.status_code, 400, resp.get_json())
+            self.assertIn(
+                resp.get_json()["code"],
+                ("error_reason_invalid", "error_reason_too_long"),
+            )
+
+        # Forged score/grading/confirmed fields rejected with zero writes
+        for forged_field, forged_val in (
+            ("score", 1.0),
+            ("is_correct", 1),
+            ("grading_status", "graded"),
+            ("contribution_status", "confirmed"),
+            ("confirmed", True),
+            ("hint_state", "independent"),
+        ):
+            resp = self.client.post(
+                "/api/exam-bank/attempts",
+                json={
+                    "session_id": sid,
+                    "question_id": q_single["id"],
+                    "answer": "A",
+                    forged_field: forged_val,
+                    "idempotency_key": f"forged-{forged_field}",
+                },
+            )
+            self.assertEqual(resp.status_code, 400, (forged_field, resp.get_json()))
+
+        # Valid boundary values: confidence=0, confidence=1, self_evaluation=False, max 500 chars
+        max_reason = "r" * 500
+        ok0 = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": sid,
+                "question_id": q_single["id"],
+                "answer": "A",  # wrong; self_report MUST NOT alter grading/score
+                "confidence": 0,
+                "self_evaluation": True,
+                "error_reason": max_reason,
+                "idempotency_key": "ok-bound-0",
+            },
+        )
+        self.assertEqual(ok0.status_code, 201, ok0.get_json())
+        att0 = ok0.get_json()["attempt"]
+        self.assertEqual(att0["effective_grading_status"], "graded")
+        self.assertEqual(att0["effective_is_correct"], 0)
+        self.assertEqual(att0["effective_score"], 0.0)
+        self.assertEqual(att0["confidence"], 0.0)
+        self.assertIs(att0["self_evaluation"], True)
+        self.assertEqual(att0["error_reason"], max_reason)
+
+        ok1 = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": sid,
+                "question_id": q_single["id"],
+                "answer": "B",  # right; self_evaluation=False MUST NOT alter grading/score
+                "confidence": 1,
+                "self_evaluation": False,
+                "error_reason": "   ",  # whitespace normalized to None
+                "idempotency_key": "ok-bound-1",
+            },
+        )
+        self.assertEqual(ok1.status_code, 201, ok1.get_json())
+        att1 = ok1.get_json()["attempt"]
+        self.assertEqual(att1["effective_is_correct"], 1)
+        self.assertEqual(att1["effective_score"], 1.0)
+        self.assertEqual(att1["confidence"], 1.0)
+        self.assertIs(att1["self_evaluation"], False)
+        self.assertIsNone(att1["error_reason"])
+
+        # M03 records remain self_reported and carry metadata
+        m03_1 = self.client.get(f"/api/records/{att1['m03_record_id']}").get_json()
+        self.assertEqual(m03_1["contribution_status"], "self_reported")
+        self.assertEqual(m03_1["payload"]["confidence"], 1.0)
+        self.assertIs(m03_1["payload"]["self_evaluation"], False)
+        self.assertIsNone(m03_1["payload"]["error_reason"])
+
+    def test_null_vs_zero_vs_false_idempotency_and_correction_provenance(self):
+        sess = self._import_and_start_ch1()
+        sid = sess["session_id"]
+        q_single = next(
+            q for q in sess["questions"] if q["question_key"] == "synthetic.math:q-single-1"
+        )
+
+        # Submit with explicit 0 and False
+        r1 = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": sid,
+                "question_id": q_single["id"],
+                "answer": "A",
+                "confidence": 0,
+                "self_evaluation": False,
+                "error_reason": "misread <tag>",
+                "idempotency_key": "meta-idem-1",
+                "event_id": "ev-meta-1",
+            },
+        )
+        self.assertEqual(r1.status_code, 201, r1.get_json())
+        att_id = r1.get_json()["attempt"]["attempt_id"]
+
+        # Replay with 0.0 (equivalent normalized float) -> 200 duplicate
+        r_dup = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": sid,
+                "question_id": q_single["id"],
+                "answer": "A",
+                "confidence": 0.0,
+                "self_evaluation": False,
+                "error_reason": " misread <tag> ",
+                "idempotency_key": "meta-idem-1",
+            },
+        )
+        self.assertEqual(r_dup.status_code, 200)
+        self.assertTrue(r_dup.get_json()["duplicate"])
+
+        # Replay omitting confidence (None != 0.0) -> 409 conflict
+        r_conflict_conf = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": sid,
+                "question_id": q_single["id"],
+                "answer": "A",
+                "self_evaluation": False,
+                "error_reason": "misread <tag>",
+                "idempotency_key": "meta-idem-1",
+            },
+        )
+        self.assertEqual(r_conflict_conf.status_code, 409)
+        self.assertEqual(r_conflict_conf.get_json()["code"], "idempotency_conflict")
+
+        # Replay omitting self_evaluation (None != False) -> 409 conflict
+        r_conflict_se = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": sid,
+                "question_id": q_single["id"],
+                "answer": "A",
+                "confidence": 0,
+                "error_reason": "misread <tag>",
+                "idempotency_key": "meta-idem-1",
+            },
+        )
+        self.assertEqual(r_conflict_se.status_code, 409)
+
+        # GET attempt & GET session preserve 0.0, False, exact error_reason
+        att_get = self.client.get(f"/api/exam-bank/attempts/{att_id}").get_json()
+        self.assertEqual(att_get["confidence"], 0.0)
+        self.assertIs(att_get["self_evaluation"], False)
+        self.assertEqual(att_get["error_reason"], "misread <tag>")
+
+        # Correction appends original_attempt_metadata provenance without altering original
+        corr = self.client.post(
+            "/api/exam-bank/events/correct",
+            json={
+                "correction_of_event_id": "ev-meta-1",
+                "event_id": "ev-meta-corr-1",
+                "correction_reason": "override to correct",
+                "corrected_grading_status": "graded",
+                "corrected_is_correct": 1,
+            },
+        )
+        self.assertEqual(corr.status_code, 201, corr.get_json())
+        corr_att = corr.get_json()["attempt"]
+        self.assertEqual(corr_att["confidence"], 0.0)
+        self.assertIs(corr_att["self_evaluation"], False)
+        self.assertEqual(corr_att["error_reason"], "misread <tag>")
+        self.assertEqual(
+            corr_att["corrections"][0]["original_attempt_metadata"],
+            {
+                "confidence": 0.0,
+                "self_evaluation": False,
+                "error_reason": "misread <tag>",
+            },
+        )
+        m03_corr_id = corr.get_json()["m03_record_id"]
+        m03_corr = self.client.get(f"/api/records/{m03_corr_id}").get_json()
+        self.assertEqual(
+            m03_corr["payload"]["original_attempt_metadata"],
+            {
+                "confidence": 0.0,
+                "self_evaluation": False,
+                "error_reason": "misread <tag>",
+            },
+        )
+        self.assertEqual(m03_corr["contribution_status"], "self_reported")
+
+    def test_legacy_migration_and_safe_legacy_hash_replay(self):
+        # Build a pre-metadata legacy SQLite schema lacking the 3 columns
+        legacy_db = self.root / "data" / "legacy_exam.sqlite3"
+        conn = sqlite3.connect(legacy_db)
+        conn.row_factory = sqlite3.Row
+        try:
+            ensure_all(conn)
+            conn.executescript(
+                """
+                DROP TRIGGER IF EXISTS trg_exam_attempts_no_update;
+                DROP TRIGGER IF EXISTS trg_exam_attempts_no_delete;
+                CREATE TABLE exam_attempts_old (
+                    attempt_id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    question_id INTEGER NOT NULL,
+                    question_key TEXT NOT NULL,
+                    question_version INTEGER NOT NULL,
+                    submitted_answer_json TEXT NOT NULL,
+                    grading_status TEXT NOT NULL,
+                    is_correct INTEGER,
+                    score REAL,
+                    hint_state_snapshot TEXT NOT NULL,
+                    session_trust_snapshot TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    payload_hash TEXT NOT NULL,
+                    m03_record_id INTEGER,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                DROP TABLE exam_attempts;
+                ALTER TABLE exam_attempts_old RENAME TO exam_attempts;
+                """
+            )
+            conn.commit()
+            # Idempotent migration adds nullable columns twice cleanly
+            ensure_all(conn)
+            ensure_all(conn)
+            cols = {
+                r[1] for r in conn.execute("PRAGMA table_info(exam_attempts)").fetchall()
+            }
+            self.assertTrue({"confidence", "self_evaluation", "error_reason"}.issubset(cols))
+        finally:
+            conn.close()
+
+        legacy_cfg = _make_cfg(self.root, legacy_db)
+        legacy_app = create_app(legacy_cfg)
+        legacy_client = legacy_app.test_client()
+        legacy_client.post("/api/exam-bank/import", json={"items": _synthetic_batch()})
+        q_list = legacy_client.get("/api/exam-bank/questions").get_json()["items"]
+        q_single = next(q for q in q_list if q["question_key"] == "synthetic.math:q-single-1")
+
+        # Insert an old-hash attempt directly with NULL metadata
+        old_hash = exam_bank_service._sha256_json(
+            {"session_id": None, "question_id": q_single["id"], "answer": "B"}
+        )
+        conn = sqlite3.connect(legacy_db)
+        try:
+            conn.execute(
+                """
+                INSERT INTO exam_attempts (
+                    attempt_id, session_id, question_id, question_key, question_version,
+                    submitted_answer_json, grading_status, is_correct, score,
+                    hint_state_snapshot, session_trust_snapshot, idempotency_key,
+                    payload_hash, m03_record_id
+                ) VALUES (?, NULL, ?, ?, 1, '"B"', 'graded', 1, 1.0, 'unknown', 'missing', 'legacy-k1', ?, NULL)
+                """,
+                ("legacy-att-1", q_single["id"], q_single["question_key"], old_hash),
+            )
+            conn.execute(
+                """
+                INSERT INTO exam_bank_events (
+                    event_id, event_type, attempt_id, session_id, correction_of_event_id,
+                    m03_record_id, payload_hash, payload_json
+                ) VALUES ('legacy-ev-1', 'attempt_submitted', 'legacy-att-1', NULL, NULL, NULL, ?, '{}')
+                """,
+                (old_hash,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Legacy replay with ALL metadata omitted -> 200 duplicate
+        replay_ok = legacy_client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "question_id": q_single["id"],
+                "answer": "B",
+                "idempotency_key": "legacy-k1",
+            },
+        )
+        self.assertEqual(replay_ok.status_code, 200, replay_ok.get_json())
+        self.assertTrue(replay_ok.get_json()["duplicate"])
+        self.assertIsNone(replay_ok.get_json()["attempt"]["confidence"])
+        self.assertIsNone(replay_ok.get_json()["attempt"]["self_evaluation"])
+        self.assertIsNone(replay_ok.get_json()["attempt"]["error_reason"])
+
+        # Legacy replay adding confidence=0, self_evaluation=False, or error_reason -> 409
+        for extra in (
+            {"confidence": 0},
+            {"self_evaluation": False},
+            {"error_reason": "late note"},
+        ):
+            conflict = legacy_client.post(
+                "/api/exam-bank/attempts",
+                json={
+                    "question_id": q_single["id"],
+                    "answer": "B",
+                    "idempotency_key": "legacy-k1",
+                    **extra,
+                },
+            )
+            self.assertEqual(conflict.status_code, 409, (extra, conflict.get_json()))
+            self.assertEqual(conflict.get_json()["code"], "idempotency_conflict")
+
+    def test_subjective_unscored_and_atomic_rollback_with_metadata(self):
+        self.client.post("/api/exam-bank/import", json={"items": _synthetic_batch()})
+        ch2 = self.client.post(
+            "/api/exam-bank/sessions",
+            json={"mode": "chapter", "chapter": "Ch2", "count": 10},
+        ).get_json()
+        q_short = next(
+            q for q in ch2["questions"] if q["question_key"] == "synthetic.math:q-short-1"
+        )
+
+        # Rollback when insert_event crashes after M03 append + attempt insert
+        with self.app.app_context():
+            with mock.patch.object(
+                exam_bank_repo,
+                "insert_event",
+                side_effect=RuntimeError("simulated event crash"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    exam_bank_service.submit_attempt_action(
+                        {
+                            "session_id": ch2["session_id"],
+                            "question_id": q_short["id"],
+                            "answer": "draft",
+                            "confidence": 0.25,
+                            "self_evaluation": False,
+                            "error_reason": "unsure",
+                            "idempotency_key": "meta-rb-1",
+                        }
+                    )
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM exam_attempts").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM exam_bank_events").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        # Subjective submission with metadata remains pending_review / unscored
+        sub = self.client.post(
+            "/api/exam-bank/attempts",
+            json={
+                "session_id": ch2["session_id"],
+                "question_id": q_short["id"],
+                "answer": "Monotonic preserves order.",
+                "confidence": 0.0,
+                "self_evaluation": False,
+                "error_reason": "forgot proof",
+                "idempotency_key": "meta-subj-1",
+            },
+        )
+        self.assertEqual(sub.status_code, 201, sub.get_json())
+        att = sub.get_json()["attempt"]
+        self.assertEqual(att["effective_grading_status"], "pending_review")
+        self.assertIsNone(att["effective_is_correct"])
+        self.assertIsNone(att["effective_score"])
+        self.assertEqual(att["confidence"], 0.0)
+        self.assertIs(att["self_evaluation"], False)
+        self.assertEqual(att["error_reason"], "forgot proof")
+
+    def test_both_entry_points_return_consistent_metadata(self):
+        with TemporaryDirectory(prefix="lt_exam_meta_parity_") as tmp:
+            root = materialize(Path(tmp) / "sandbox", available_port())
+            seed(root)
+            probe_code = """
+import json, runpy, sys
+from pathlib import Path
+from flask import Flask
+Flask.run = lambda self, *args, **kwargs: None
+root = Path(__file__).resolve().parent
+sys.path.insert(0, str(root))
+from server.app import create_app
+
+f_app = create_app()
+f_cli = f_app.test_client()
+l_ns = runpy.run_path(str(root / "server" / "backend_api.py"), run_name="meta_parity_probe")
+l_cli = l_ns["app"].test_client()
+
+item = {
+    "namespace": "synthetic.parity",
+    "external_id": "p-1",
+    "version": 1,
+    "chapter": "P1",
+    "question_type": "single",
+    "stem": "Parity 1+1=?",
+    "options": [{"key": "A", "text": "2"}, {"key": "B", "text": "3"}],
+    "reference_answer": "A",
+    "provenance": {"source_type": "local_synthetic", "source_ref": "syn://p1"},
+    "rights_status": "self_authored",
+}
+imp = f_cli.post("/api/exam-bank/import", json={"items": [item]}).get_json()
+qid = imp["items"][0]["id"]
+sub = f_cli.post("/api/exam-bank/attempts", json={
+    "question_id": qid,
+    "answer": "B",
+    "confidence": 0,
+    "self_evaluation": False,
+    "error_reason": "parity <check>",
+    "idempotency_key": "parity-meta-1",
+}).get_json()
+aid = sub["attempt"]["attempt_id"]
+f_get = f_cli.get(f"/api/exam-bank/attempts/{aid}").get_json()
+l_get = l_cli.get(f"/api/exam-bank/attempts/{aid}").get_json()
+print("META_PARITY=" + json.dumps({
+    "factory": {k: f_get[k] for k in ("confidence", "self_evaluation", "error_reason", "effective_is_correct", "effective_score", "hint_state_snapshot")},
+    "legacy": {k: l_get[k] for k in ("confidence", "self_evaluation", "error_reason", "effective_is_correct", "effective_score", "hint_state_snapshot")},
+}))
+"""
+            probe_path = root / "_exam_meta_parity_probe.py"
+            probe_path.write_text(probe_code, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-I", str(probe_path)],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("META_PARITY=")]
+            self.assertEqual(len(lines), 1, proc.stdout)
+            snap = json.loads(lines[0][len("META_PARITY="):])
+            self.assertEqual(snap["factory"], snap["legacy"])
+            self.assertEqual(snap["factory"]["confidence"], 0.0)
+            self.assertIs(snap["factory"]["self_evaluation"], False)
+            self.assertEqual(snap["factory"]["error_reason"], "parity <check>")
+
+
 if __name__ == "__main__":
     unittest.main()

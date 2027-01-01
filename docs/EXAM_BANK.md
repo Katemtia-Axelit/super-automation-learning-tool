@@ -23,8 +23,9 @@
 
 1. **事务所有权**：`server/services/exam_bank.py` 通过 `service_transaction()` + `BEGIN IMMEDIATE` 在单一连接上原子执行所有多表写操作；`exam_bank_repo.py` 只接收显式 `conn`，不自行建连或提交。
 2. **M03 同事务联写**：`submit_attempt` 先调用 `records.append_record(conn, ...)`（`record_type="task_behavior"`、`contribution_status="self_reported"`、`provenance_source="exam_bank"`、`provenance_ref="exam_attempt:<attempt_id>"`），再写 `exam_attempts` 与 `exam_bank_events`；`correct_event` 同步调用 `records.correct_record(conn, ...)`。任一步报错均整笔回滚，绝不伪造 `confirmed` 目标贡献。
-3. **受信任提示状态**：拒绝客户端传入 `hint_state` / `independent` / `is_independent` / `session_trust`（HTTP 400）；会话缺失或未知时快照恒为 `hint_state_snapshot="unknown"`、`session_trust_snapshot="missing"`，绝不标为 `independent`。
+3. **受信任提示状态与防伪造**：拒绝客户端传入 `hint_state` / `independent` / `is_independent` / `session_trust` 以及 `score` / `is_correct` / `grading_status` / `contribution_status` / `confirmed` / `m03_record_id`（HTTP 400）；会话缺失或未知时快照恒为 `hint_state_snapshot="unknown"`、`session_trust_snapshot="missing"`，绝不标为 `independent`。
 4. **判分与防泄题**：仅 `single` / `multiple` / `boolean` 且有可信参考答案时自动判分；`short_answer` / `essay` / `material` 及缺参考答案题目保持 `pending_review`（`is_correct=None`），绝不采信模型判断作为真值。`GET /questions`、`POST /sessions`、`POST /sessions/<id>/hint` 与未作答的 `GET /sessions/<id>` 严格剥离 `reference_answer` 与 `explanation`。
+5. **可选作答自报元数据**：`exam_attempts` 幂等新增可空列 `confidence REAL`（`0`–`1` 有限数值，拒绝 bool）、`self_evaluation INTEGER`（严格 boolean `true`/`false` 映射为 `1`/`0`，`NULL` 表示未填写）、`error_reason TEXT`（去首尾空白、禁止控制字符、最长 500 字，空白归一化为 `NULL`）。全程区分 `NULL`/未填写与 `0`/`false`，绝不改变确定性判分、`is_correct`、`score` 或 M03 `self_reported` 状态；幂等哈希纳入归一化元数据，仅当已存与请求元数据**全部缺失**时才兼容旧哈希回放；更正事件与 M03 更正记录附加 `original_attempt_metadata` 溯源且不修改不可变原记录。UI 全部字段转义渲染并沿用既有 CSS。
 
 ## 4. HTTP 接口
 

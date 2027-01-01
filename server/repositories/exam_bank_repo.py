@@ -351,6 +351,9 @@ def insert_attempt(
     idempotency_key: str,
     payload_hash: str,
     m03_record_id: Optional[int],
+    confidence: Optional[float] = None,
+    self_evaluation: Optional[int] = None,
+    error_reason: Optional[str] = None,
 ) -> None:
     conn.execute(
         """
@@ -358,9 +361,9 @@ def insert_attempt(
             attempt_id, session_id, question_id, question_key, question_version,
             submitted_answer_json, grading_status, is_correct, score,
             hint_state_snapshot, session_trust_snapshot, idempotency_key,
-            payload_hash, m03_record_id
+            payload_hash, m03_record_id, confidence, self_evaluation, error_reason
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             attempt_id,
@@ -377,6 +380,9 @@ def insert_attempt(
             idempotency_key,
             payload_hash,
             m03_record_id,
+            confidence,
+            self_evaluation,
+            error_reason,
         ),
     )
 

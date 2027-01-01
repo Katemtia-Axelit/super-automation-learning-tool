@@ -38,6 +38,23 @@ function formatAnswerDisplay(ans) {
   return String(ans);
 }
 
+function formatConfidenceDisplay(val) {
+  if (val === null || val === undefined || val === '') return '未填写';
+  return String(val);
+}
+
+function formatSelfEvaluationDisplay(val) {
+  if (val === null || val === undefined) return '未填写';
+  if (val === true) return 'true（自评正确）';
+  if (val === false) return 'false（自评错误）';
+  return String(val);
+}
+
+function formatErrorReasonDisplay(val, escapeHtml) {
+  if (val === null || val === undefined || val === '') return '未填写';
+  return safeEscape(escapeHtml, val);
+}
+
 export function renderQuestionList(questions, escapeHtml) {
   if (!Array.isArray(questions) || !questions.length) {
     return '<div class="empty-state"><i class="fa-solid fa-inbox"></i><p>暂无已导入题目，可粘贴本地 JSON 导入或载入合成示例</p></div>';
@@ -121,6 +138,27 @@ function renderAnswerInput(q, escapeHtml) {
     '</div>';
 }
 
+function renderMetadataInputs(q, escapeHtml) {
+  var esc = function (v) { return safeEscape(escapeHtml, v); };
+  var qid = esc(q.id);
+  return '<div class="mt8" data-eb-meta-inputs="' + qid + '">' +
+    '<div class="card-meta mb8">可选自报元数据（不影响确定性判分或提示状态，留空表示未填写）</div>' +
+    '<div class="flex gap8 wrap ac">' +
+    '<label for="eb_conf_' + qid + '">把握度(0-1)：' +
+    '<input type="number" id="eb_conf_' + qid + '" min="0" max="1" step="0.05" placeholder="留空" style="width:90px">' +
+    '</label>' +
+    '<label for="eb_self_eval_' + qid + '">自评：' +
+    '<select id="eb_self_eval_' + qid + '">' +
+    '<option value="">未填写</option>' +
+    '<option value="true">自评正确 (true)</option>' +
+    '<option value="false">自评错误 (false)</option>' +
+    '</select>' +
+    '</label>' +
+    '<input type="text" id="eb_err_reason_' + qid + '" maxlength="500" placeholder="错因/备注（可选，最多500字）" style="flex:1;min-width:180px">' +
+    '</div>' +
+    '</div>';
+}
+
 function renderAttemptResult(q, attempt, escapeHtml) {
   var esc = function (v) { return safeEscape(escapeHtml, v); };
   var status = attempt.effective_grading_status || attempt.grading_status;
@@ -135,11 +173,24 @@ function renderAttemptResult(q, attempt, escapeHtml) {
   var corrections = Array.isArray(attempt.corrections) ? attempt.corrections : [];
   var corrHtml = corrections.length
     ? '<div class="mt8">' + corrections.map(function (c) {
+      var origMeta = c.original_attempt_metadata;
+      var origMetaHtml = origMeta && typeof origMeta === 'object'
+        ? '（原元数据：把握度 ' + esc(formatConfidenceDisplay(origMeta.confidence)) +
+          ' / 自评 ' + esc(formatSelfEvaluationDisplay(origMeta.self_evaluation)) +
+          ' / 错因 ' + formatErrorReasonDisplay(origMeta.error_reason, escapeHtml) + '）'
+        : '';
       return '<div class="card-meta">更正事件 <code>' + esc(c.event_id) +
         '</code>（原事件 <code>' + esc(c.correction_of_event_id) + '</code>）：' +
-        esc(c.reason || '') + (c.review_note ? (' — ' + esc(c.review_note)) : '') + '</div>';
+        esc(c.reason || '') + (c.review_note ? (' — ' + esc(c.review_note)) : '') + origMetaHtml + '</div>';
     }).join('') + '</div>'
     : '';
+
+  var metaHtml = '<div class="card-meta mt8" data-eb-attempt-meta="' + esc(attempt.attempt_id) + '">' +
+    '自报元数据：把握度 <code>' + esc(formatConfidenceDisplay(attempt.confidence)) + '</code>' +
+    ' · 自评 <code>' + esc(formatSelfEvaluationDisplay(attempt.self_evaluation)) + '</code>' +
+    ' · 错因 <span data-eb-meta-reason="' + esc(attempt.attempt_id) + '">' +
+    formatErrorReasonDisplay(attempt.error_reason, escapeHtml) + '</span>' +
+    '</div>';
 
   var latestEventId = attempt.latest_event_id || attempt.root_event_id || '';
   var canCorrect = !!latestEventId;
@@ -156,6 +207,7 @@ function renderAttemptResult(q, attempt, escapeHtml) {
     '<div><strong>参考答案（仅提交后揭晓）：</strong>' +
     (q.reference_answer != null ? esc(formatAnswerDisplay(q.reference_answer)) : '无参考答案（待人工复核）') + '</div>' +
     (q.explanation ? ('<div><strong>解析：</strong>' + esc(q.explanation) + '</div>') : '') +
+    metaHtml +
     '</div>' +
     corrHtml +
     (canCorrect ? (
@@ -225,6 +277,7 @@ export function renderSessionPanel(session, hintCuesByQuestion, escapeHtml) {
         ? renderAttemptResult(q, attempt, escapeHtml)
         : (
           renderAnswerInput(q, escapeHtml) +
+          renderMetadataInputs(q, escapeHtml) +
           '<div class="card-actions">' +
           '<button type="button" class="btn sm" data-eb-hint="' + esc(qid) + '"><i class="fa-solid fa-lightbulb"></i> 请求提示</button>' +
           '<button type="button" class="btn pri sm" data-eb-submit="' + esc(qid) + '" data-eb-qtype="' + esc(q.question_type) + '"><i class="fa-solid fa-paper-plane"></i> 提交作答</button>' +
