@@ -29,6 +29,7 @@ from . import agent_bp
 from . import agent_policy_bp
 from . import config_bp
 from . import discard_bp
+from . import exam_bank_bp
 from . import feedback_bp
 from . import gacha_bp
 from . import health_bp
@@ -60,6 +61,7 @@ __all__ = [
     "discard_bp",
     "agent_bp",
     "records_bp",
+    "exam_bank_bp",
 ]
 
 # PEP 562 lazy attribute resolution for stub BP modules.

@@ -4,7 +4,7 @@ AR03-SCHEMA-G01 / Issue #58 + #62。
 
 本模块 **不含任何 DDL**：它只做三件事 ——
 
-1. 导出 ``REQUIRED_TABLES``（17 张集中业务表的权威清单）；
+1. 导出 ``REQUIRED_TABLES``（22 张集中业务表的权威清单）；
 2. 把编排委托给各 **域模块** 的 ``ensure_schema()``；
 3. 保留历史函数名（``ensure_indexes`` / ``ensure_task_dependency_schema`` /
    ``ensure_schedule_schema`` / ``ensure_timer_schema`` /
@@ -25,6 +25,9 @@ AR03-SCHEMA-G01 / Issue #58 + #62。
                         ``user_schedule`` ``daily_schedules`` ``activities``
 ``schema/feedback.py``  ``task_feedback_events`` ``task_completion_feedback``
 ``schema/records.py``   ``records``
+``schema/exam_bank.py`` ``exam_questions`` ``exam_question_tags``
+                        ``exam_practice_sessions`` ``exam_attempts``
+                        ``exam_bank_events``
 ======================  ====================================================
 
 另有两张表由 **专用 Store** 自主管理，**不在** 集中 Schema 内：
@@ -37,6 +40,7 @@ from __future__ import annotations
 
 from typing import FrozenSet, Tuple
 
+from . import exam_bank as _exam_bank
 from . import feedback as _feedback
 from . import gacha as _gacha
 from . import records as _records
@@ -44,7 +48,7 @@ from . import state as _state
 from . import tasks as _tasks
 from . import timer as _timer
 
-#: 集中 Schema 管理的 **17** 张业务表（与门禁
+#: 集中 Schema 管理的 **22** 张业务表（与门禁
 #: ``scripts/check_schema_consistency.py`` 的 ``CENTRAL_TABLES`` 逐字一致）。
 #:
 #: 类型为 ``frozenset``：调用方既需要 **集合语义**（差集/包含判断），
@@ -75,6 +79,12 @@ REQUIRED_TABLES: FrozenSet[str] = frozenset(
         "task_completion_feedback",
         # 记录域（M03）
         "records",
+        # 题库域
+        "exam_questions",
+        "exam_question_tags",
+        "exam_practice_sessions",
+        "exam_attempts",
+        "exam_bank_events",
     )
 )
 
@@ -98,6 +108,11 @@ REQUIRED_TABLES_ORDERED: Tuple[str, ...] = (
     "task_feedback_events",
     "task_completion_feedback",
     "records",
+    "exam_questions",
+    "exam_question_tags",
+    "exam_practice_sessions",
+    "exam_attempts",
+    "exam_bank_events",
 )
 
 
@@ -117,6 +132,7 @@ def ensure_all(conn) -> None:
     _state.ensure_schema(conn)
     _feedback.ensure_schema(conn)
     _records.ensure_schema(conn)
+    _exam_bank.ensure_schema(conn)
     _tasks.ensure_indexes(conn)
 
 
@@ -169,12 +185,18 @@ def ensure_records_schema(conn) -> None:
     _records.ensure_schema(conn)
 
 
+def ensure_exam_bank_schema(conn) -> None:
+    """转发到 ``server.schema.exam_bank.ensure_schema``。"""
+    _exam_bank.ensure_schema(conn)
+
+
 __all__ = [
     "REQUIRED_TABLES",
     "REQUIRED_TABLES_ORDERED",
     "ensure_all",
     "ensure_assessment_schema",
     "ensure_daily_state_schema",
+    "ensure_exam_bank_schema",
     "ensure_indexes",
     "ensure_records_schema",
     "ensure_schedule_schema",

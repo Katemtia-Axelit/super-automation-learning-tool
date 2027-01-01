@@ -35,6 +35,7 @@
     <button class="nav-btn" data-page="tasks" title="管理你的任务"><i class="fa-solid fa-list-check"></i> 任务</button>
     <button class="nav-btn" data-page="schedule" title="查看和安排日程"><i class="fa-solid fa-calendar-days"></i> 日程</button>
     <button class="nav-btn" data-page="knowledge" title="浏览知识库笔记"><i class="fa-solid fa-book"></i> 知识库</button>
+    <button class="nav-btn" data-page="exam-bank" title="本地题库与练习"><i class="fa-solid fa-graduation-cap"></i> 题库</button>
     <button class="nav-btn" data-page="config" title="系统设置"><i class="fa-solid fa-gear"></i> 设置</button>
   </nav>
   <div class="header-status">
@@ -185,6 +186,70 @@
         </div>
         <div id="knowContent" class="md-content"></div>
       </div>
+    </div>
+  </section>
+
+  <section class="page" id="page-exam-bank">
+    <div class="section-title"><i class="fa-solid fa-graduation-cap"></i> 本地授权题库与练习</div>
+    <div class="g2 mb16">
+      <div class="card">
+        <div class="section-title"><i class="fa-solid fa-file-import"></i> 本地 JSON 导入</div>
+        <div class="form-group">
+          <label for="examBankImportInput">题目数据（仅本地授权或合成题库；未知版权强制私有）</label>
+          <textarea id="examBankImportInput" class="full-width" rows="5" placeholder='{"items":[{"namespace":"synthetic.demo","external_id":"q1","version":1,"chapter":"第一章","question_type":"single","stem":"...","options":["A","B"],"reference_answer":"A","provenance":{"source_type":"local_synthetic","source_ref":"demo"},"rights_status":"self_authored","tags":["示例"]}]}'></textarea>
+        </div>
+        <div class="flex gap8 wrap">
+          <button type="button" class="btn sm" id="examBankLoadSampleBtn"><i class="fa-solid fa-flask"></i> 载入合成示例</button>
+          <button type="button" class="btn pri sm" id="examBankImportBtn"><i class="fa-solid fa-upload"></i> 导入题库</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="section-title"><i class="fa-solid fa-play"></i> 发起练习会话</div>
+        <div class="flex gap8 wrap ac mb8">
+          <select id="examBankMode" style="min-width:120px">
+            <option value="chapter">按章节练习</option>
+            <option value="random" selected>随机练习</option>
+            <option value="mistake">错题巩固</option>
+          </select>
+          <input type="text" id="examBankSessionChapter" placeholder="章节（章节模式必填）" style="flex:1;min-width:120px">
+          <input type="text" id="examBankSessionTag" placeholder="知识点标签（可选）" style="flex:1;min-width:110px">
+          <input type="number" id="examBankSessionCount" value="5" min="1" max="50" title="题量">
+        </div>
+        <div class="flex gap8 wrap">
+          <button type="button" class="btn pri sm" id="examBankStartBtn"><i class="fa-solid fa-play"></i> 开始练习</button>
+          <button type="button" class="btn sm" id="examBankMistakePracticeBtn"><i class="fa-solid fa-rotate-left"></i> 错题巩固</button>
+          <button type="button" class="btn sm" id="examBankRefreshBtn"><i class="fa-solid fa-rotate"></i> 刷新</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mb16">
+      <div class="section-title"><i class="fa-solid fa-pen-to-square"></i> 当前练习会话（作答前隐藏参考答案；可选把握度/自评/错因不改变判分）</div>
+      <div id="examBankSessionPanel"></div>
+    </div>
+
+    <div class="card mb16">
+      <div class="section-title"><i class="fa-solid fa-database"></i> 题目列表</div>
+      <div class="flex gap8 wrap ac mb8">
+        <input type="text" id="examBankFilterChapter" placeholder="按章节筛选" style="min-width:140px">
+        <input type="text" id="examBankFilterTag" placeholder="按标签筛选" style="min-width:140px">
+        <select id="examBankFilterType">
+          <option value="">全部题型</option>
+          <option value="single">单选</option>
+          <option value="multiple">多选</option>
+          <option value="boolean">判断</option>
+          <option value="short_answer">简答</option>
+          <option value="essay">论述</option>
+          <option value="material">材料</option>
+        </select>
+        <button type="button" class="btn sm" id="examBankFilterBtn"><i class="fa-solid fa-filter"></i> 筛选</button>
+      </div>
+      <div id="examBankQuestionList"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title"><i class="fa-solid fa-triangle-exclamation"></i> 错题列表</div>
+      <div id="examBankMistakesList"></div>
     </div>
   </section>
 
@@ -575,5 +640,6 @@
 <!-- ⑤ ESM 入口（静态 import 必须最后） -->
 <script type="module" src="/static/app.entry.js"></script>
 <script type="module" src="/static/modules/agent/index.js"></script>
+<script type="module" src="/static/modules/exam-bank/index.js"></script>
 </body>
 </html>

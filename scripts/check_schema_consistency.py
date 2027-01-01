@@ -78,7 +78,7 @@ if str(PROJECT_ROOT) not in sys.path:
 # 常量 —— 权威口径
 # ---------------------------------------------------------------------------
 
-#: 集中 Schema 管理的 **17** 张业务表（与 ``server.schema.REQUIRED_TABLES`` 对齐）。
+#: 集中 Schema 管理的 **22** 张业务表（与 ``server.schema.REQUIRED_TABLES`` 对齐）。
 CENTRAL_TABLES: Tuple[str, ...] = (
     # 任务域
     "tasks",
@@ -103,6 +103,12 @@ CENTRAL_TABLES: Tuple[str, ...] = (
     "task_completion_feedback",
     # 记录域（M03）
     "records",
+    # 题库域
+    "exam_questions",
+    "exam_question_tags",
+    "exam_practice_sessions",
+    "exam_attempts",
+    "exam_bank_events",
 )
 
 #: 由 **专用 Store** 自主管理的表 —— ``ensure_all()`` **不得**创建它们。
@@ -144,6 +150,13 @@ DDL_WHITELIST: Dict[str, Set[str]] = {
     },
     "server/schema/feedback.py": {"task_feedback_events", "task_completion_feedback"},
     "server/schema/records.py": {"records"},
+    "server/schema/exam_bank.py": {
+        "exam_questions",
+        "exam_question_tags",
+        "exam_practice_sessions",
+        "exam_attempts",
+        "exam_bank_events",
+    },
     "server/schema/schedule.py": {
         "schedule_reminder_settings",
         "schedule_reminder_deliveries",
@@ -180,6 +193,13 @@ DOMAIN_TABLE_MAP: Dict[str, Set[str]] = {
         "task_completion_feedback",
     },
     "server/schema/records.py": {"records"},
+    "server/schema/exam_bank.py": {
+        "exam_questions",
+        "exam_question_tags",
+        "exam_practice_sessions",
+        "exam_attempts",
+        "exam_bank_events",
+    },
 }
 
 #: 生产数据库家族 —— 本脚本 **绝不** 触碰。
@@ -797,7 +817,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
         else:
-            print("\nPASS —— Schema 一致性全部通过（17 集中 + 2 专用 Store）。")
+            print(
+                f"\nPASS —— Schema 一致性全部通过（{len(CENTRAL_TABLES)} 集中 + {len(DEDICATED_STORES)} 专用 Store）。"
+            )
 
     return 1 if report.failed else 0
 
